@@ -18,10 +18,6 @@ the viewport draws what Blender evaluated after each change. Modifiers,
 sculpting, rendering and file formats are Blender's, not copies of them.
 Everything runs on the device, offline.
 
-**[docs/blender-local.md](docs/blender-local.md)** is the reference for the app:
-where the files are, how the pieces fit, how each feature was measured, and the
-landmines worth knowing before touching any of it.
-
 ## How it works
 
 - **Blender owns the scene.** CPython 3.14 is embedded in the app, and Blender's
@@ -40,8 +36,7 @@ landmines worth knowing before touching any of it.
 - **Blender's names.** Tools, menus, panels and commands Blender has are
   called what Blender 5.2 calls them, checked against Blender's own menus,
   toolbar and RNA; what Blender has no equivalent for keeps a name of the
-  app's own, and docs/blender-names.md lists both and the places the app
-  still differs. An operator's undo step is the one Blender's own history
+  app's own. An operator's undo step is the one Blender's own history
   records for the same call — measured in desktop 5.2.1 and in the app's own
   bpy. A field edit's step is named by the field's text, the way Blender's
   source names one, which no headless Blender can measure; a modifier
@@ -188,16 +183,11 @@ stay as they are, as Blender keeps them.
 - Import and export of glTF, OBJ, USD, STL, PLY, FBX and Alembic.
 - The app's Documents folder appears in the Files app.
 
-## Testing
+## Release checks
 
-Every feature has host test suites (`scripts/run-*-tests.sh`) and checks that
-run in desktop Blender 5.2.1 with the app's context
-(`scripts/run-*-blender-check.sh`): its undo stack, `gpu.init()`, and the main
-thread's window. Changes are also run in the real app on a Mac, as Designed for
-iPad, through DEBUG launch hooks (`-window-size <w>x<h>` holds the window at an
-exact size for App Store screenshots). Release builds are scanned so that no
-hook ships (`scripts/scan-app.py`), and `push-appstore.sh` checks that every
-bundled OpenSSL framework carries a privacy manifest before it uploads.
+Release builds are scanned so that no debug hook ships (`scripts/scan-app.py`),
+and `push-appstore.sh` checks that every bundled OpenSSL framework carries a
+privacy manifest before it uploads.
 
 ## Build
 
@@ -230,9 +220,8 @@ Sources/BlenderLocalApp/     app entry, keyboard and menu-bar commands
 Sources/BlenderLocalBridge/  the bridge to bpy: scene mirror, operators, undo
 Sources/BlenderLocalUI/      Metal viewport, Layout and Scripting, editors
 Resources/python/site/       the app's Python side (_blenderkit_*.py) and the simulator's stand-in
-tests/                       host suites and desktop-Blender checks
-scripts/                     build, staging, test runners, release
-docs/                        the app's reference (blender-local.md)
+scripts/                     build, staging, release
+docs/                        how the interpreter is embedded
 ```
 
 ## License

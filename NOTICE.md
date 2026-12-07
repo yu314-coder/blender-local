@@ -1,7 +1,7 @@
 # What the licence covers
 
 This repository's own code is MIT-licensed (`LICENSE`): `Sources/`,
-`Resources/`, `scripts/`, `tests/` and `docs/`, except for the third-party
+`Resources/`, `scripts/` and `docs/`, except for the third-party
 files listed below.
 
 It does NOT cover Blender's `bpy`, which builds of this app may bundle from

@@ -1,6 +1,6 @@
 # The embedded interpreter
 
-**Historical baseline:** device builds now stage real Blender bpy and use framework-wrapped extensions. See [the current integration notes](blender-local.md#september-10-upgrade). The shim-only layout and migration proposal below describe the earlier implementation.
+**Historical baseline:** device builds now stage real Blender bpy and use framework-wrapped extensions. The shim-only layout and migration proposal below describe the earlier implementation.
 
 Blender Local runs **real CPython 3.14**, staged into the app bundle at build time.
 Nothing is fetched at build time or at runtime: the stdlib, the 67 extension
