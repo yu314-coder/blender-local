@@ -29,6 +29,10 @@ struct HelpStep {
     /// Every card, in order. The names of Blender's parts are Blender's own
     /// (5.2.1); the app's own parts (Image to 3D, the Shift/Ctrl/Alt keys,
     /// More) keep the app's names.
+    /// The Toolbar card where Image to 3D Model is not offered (`RegionGate`).
+    static let toolbarTextWithoutImageTo3D =
+        "Pick a tool, then use it in the 3D Viewport. The first button holds the select tools: Tweak, Select Box, Select Circle and Select Lasso. Move, Rotate and Scale drag what is selected."
+
     static let all: [HelpStep] = [
         HelpStep(spot: nil, icon: "cube.transparent", title: "Welcome to Blender Local",
                  text: "Real Blender, made for touch. This tour lights each part of the screen and says how to use it. "
@@ -159,7 +163,12 @@ private struct HelpTourOverlay: View {
 
     /// The cards whose part is on screen, and the welcome card.
     private var steps: [HelpStep] {
-        HelpStep.all.filter { step in
+        HelpStep.all.map { step in
+            guard step.spot == .toolbar, RegionGate.shared.hidesImageTo3D else { return step }
+            var step = step
+            step.text = HelpStep.toolbarTextWithoutImageTo3D
+            return step
+        }.filter { step in
             guard let spot = step.spot else { return true }
             guard let anchor = anchors[spot] else { return false }
             let r = proxy[anchor]

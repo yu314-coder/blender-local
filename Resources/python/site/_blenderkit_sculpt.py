@@ -100,6 +100,18 @@ MAX_OPEN_DABS = 64
 # on a 99,840-triangle sphere a chunk took 80-105 ms, 45-54 of them in the
 # rewind, and a budget that counted only the replay never cut it.
 REPLAY_BUDGET_MS = 25.0
+# A stroke that was cut is made again whole when it ends, where that is
+# expected to take no longer than this (`_make_whole`): a cut stroke is not
+# Blender's stroke. Measured in desktop 5.2.1 against Blender's own stroke by
+# the mouse (the same 50 points on a 91 x 91 grid, farthest a vertex moved):
+# Layer 0.0500 by the mouse and whole, 0.0999 cut once; Clay Thumb 0.0777 and
+# 0.0526 cut twice; Stretch/Move Cloth 0.1243 and 0.0058 cut eight times (the
+# cloth simulation starts again at every cut); Push Cloth 0.0302 and 0.0351.
+# The budget is for a stroke that would hold the app for a long while, and
+# nothing less: a stroke left in pieces is not Blender's (measured in the app
+# against desktop 5.2.1's mouse, 400 moves: Bend/Twist Cloth left in 134
+# pieces moved 0.27 of what Blender's stroke did, Twist Boundary Cloth 0.06).
+WHOLE_BUDGET_MS = 30000.0
 
 # Sculpting on a Multires level costs what its BASE mesh costs, not what the
 # level costs: every re-evaluation of the sculpted object (after a stroke is
@@ -419,6 +431,10 @@ def state():
                       strategy=strategy(brush))
     steps = _undo.blender_steps()
     report['undo_stack'] = len(steps) if steps is not None else None
+    if obj is not None and obj.mode == 'SCULPT':
+        # Where the gizmo of Move, Rotate and Scale stands.
+        at = pivot_now()
+        report['pivot'] = [round(c, 6) for c in at] if at is not None else None
     sculpt = _sculpt_settings()
     report.update(detail_type=sculpt.detail_type_method, detail_size=round(sculpt.detail_size, 4),
                   detail_percent=round(sculpt.detail_percent, 4),
@@ -614,12 +630,48 @@ def _require_brush_fits(obj, brush):
         raise Refusal("The " + brush.name + " brush is only supported in multiresolution "
                       "mode: " + obj.name + " has no Multires level to sculpt. Add one first: "
                       "Remesh ▸ Add Multires and Subdivide, in the header.")
+    # On a plain mesh the bundled bpy lets a Boundary brush work with no open
+    # edge near it (sculpt_boundary.cc, `ios_virtual`: the vertex under the
+    # brush stands in for the edge). Multires and Dynamic Topology still need
+    # a real one, as in Blender.
+    if kind == 'BOUNDARY' and active_multires(obj) is not None and not _has_open_edge(obj):
+        # Blender's stroke does nothing here and says nothing (measured in
+        # the app, 2026-12-09: a cube and a 40,962-vertex sphere, no vertex
+        # moved, 28 ms a dab on the sphere all the same). The sentence is the
+        # app's own, so the brush does not look broken.
+        # A Plane after the header's Remesh is one of these (the user's
+        # screenshot, 2026-12-09): voxel remeshing wraps an open surface in a
+        # closed skin, here and on desktop.
+        raise Refusal("The " + brush.name + " brush works on an open edge of the mesh, and "
+                      + obj.name + " has none: it is closed all round, as every mesh is after "
+                      "the Remesh button (voxel remeshing closes an open surface). To add "
+                      "detail and keep the edges, undo the Remesh and use Remesh ▸ Add Multires "
+                      "and Subdivide. On a closed mesh, hide some faces to make an edge.")
     if kind not in ATTRIBUTE_TYPES:
         key = obj.active_shape_key
         if key is not None and getattr(key, 'lock_shape', False):
             raise Refusal("The active shape key of " + obj.name + " is locked.")
         if key is not None and key.mute:
             raise Refusal("The active shape key of " + obj.name + " is muted.")
+
+
+def _has_open_edge(obj):
+    """Whether the mesh has an edge the Boundary brushes can take: one used
+    by a single face, which is what hidden faces leave too
+    (`boundary::is_vert_in_editable_boundary`). True whenever it cannot be
+    told cheaply (dynamic topology, hidden faces), so nothing is refused that
+    Blender would sculpt."""
+    mesh = obj.data
+    try:
+        if obj.use_dynamic_topology_sculpting or mesh.attributes.get('.hide_poly') is not None:
+            return True
+        import numpy as np
+        edges = np.empty(len(mesh.loops), dtype=np.int32)
+        mesh.loops.foreach_get('edge_index', edges)
+        uses = np.bincount(edges, minlength=len(mesh.edges))
+        return bool((uses == 1).any())
+    except Exception:
+        return True
 
 
 def _ensure_mask_layer(obj):
@@ -733,12 +785,175 @@ def aim(space, rv3d, region, camera, view):
 
 
 # --------------------------------------------------------------------------
+# Adjust Strength for Spacing
+
+def _falloff_strength(brush, distance):
+    """BKE_brush_curve_strength(brush, distance, 1): the brush's falloff at a
+    distance from its centre, in radii."""
+    if distance >= 1.0:
+        return 0.0
+    p = 1.0 - distance
+    preset = getattr(brush, 'curve_distance_falloff_preset', None) or getattr(brush, 'curve_preset', 'SMOOTH')
+    if preset == 'CUSTOM':
+        curve = getattr(brush, 'curve_distance_falloff', None) or getattr(brush, 'curve', None)
+        if curve is None:
+            return p
+        curve.initialize()
+        return curve.evaluate(curve.curves[0], distance)
+    if preset == 'SHARP':
+        return p * p
+    if preset == 'SMOOTH':
+        return 3.0 * p * p - 2.0 * p * p * p
+    if preset == 'SMOOTHER':
+        return p ** 3 * (p * (p * 6.0 - 15.0) + 10.0)
+    if preset == 'ROOT':
+        return math.sqrt(p)
+    if preset == 'LIN':
+        return p
+    if preset == 'CONSTANT':
+        return 1.0
+    if preset == 'SPHERE':
+        return math.sqrt(2.0 * p - p * p)
+    if preset == 'POW4':
+        return p ** 4
+    if preset == 'INVSQUARE':
+        return p * (2.0 - p)
+    return p
+
+
+_PATCHED = None
+
+
+def patched():
+    """Whether this Blender carries the app's three changes to Sculpt Mode
+    (blender_ios/bpy_ios_sculpt.patch in python-ios-lib): a stroke run by
+    `brush_stroke`'s exec is given the spacing factor and the cursor location
+    a stroke drawn with the mouse has, a filter's drag is replayed with no
+    window, and Cloth Filter can be executed. The Cloth Filter operator says
+    so by a property the patch adds."""
+    global _PATCHED
+    if _PATCHED is None:
+        try:
+            _PATCHED = 'replay' in bpy.ops.sculpt.cloth_filter.get_rna_type().properties
+        except Exception:
+            _PATCHED = False
+    return _PATCHED
+
+
+def overlap_factor(brush):
+    """paint_stroke_integrate_overlap(brush, 1): what Blender's stroke
+    multiplies a dab's strength by when the brush has Adjust Strength for
+    Spacing on, so that dabs laid closer together are each weaker."""
+    spacing = float(brush.spacing)
+    if not (getattr(brush, 'use_space_attenuation', False) and spacing < 100):
+        return 1.0
+    spacing = max(spacing, 0.1)
+    count = int(100 / spacing)
+    step = spacing / 50.0
+    most = 0.0
+    for i in range(10):
+        start = i * 0.1 - 1.0
+        total = sum(_falloff_strength(brush, abs(start + k * step)) for k in range(count))
+        most = max(most, abs(total))
+    return 1.0 / most if most else 1.0
+
+
+# How each kind of brush takes the factor (brush_strength, sculpt.cc): 'full'
+# multiplies the squared strength by it, 'half' by (1 + factor) / 2, and the
+# rest leave it out.
+_OVERLAP_FULL = {'DRAW', 'DRAW_SHARP', 'LAYER', 'DISPLACEMENT_ERASER', 'DRAW_FACE_SETS', 'TOPOLOGY',
+                 'SMEAR', 'BLUR', 'DISPLACEMENT_SMEAR', 'CLAY_STRIPS', 'CLAY_THUMB',
+                 'INFLATE', 'PINCH', 'SCENE_PROJECT'}
+_OVERLAP_HALF = {'CLAY', 'MULTIPLANE_SCRAPE', 'NUDGE'}
+
+
+def _spacing_attenuation(brush, mode):
+    """(strength scale, pressure scale) that give a stroke made by
+    `brush_stroke`'s exec the strength Blender's own stroke has.
+
+    Blender sets the factor above on every dab of a stroke it spaces itself
+    (PaintStroke::space_stroke, and its first dab), and a stroke run by
+    EXEC_DEFAULT is left at 1 (PaintStroke's start). Measured in desktop
+    5.2.1 with the same 50 points on a 91 x 91 grid: Draw moved vertices at
+    most 0.0212 stroked by the mouse and 0.0775 by exec. The factor cannot be
+    handed to the operator, so the brush's Strength is scaled for the length
+    of the call to what gives the same product: the strength enters squared,
+    so by the factor's root."""
+    if patched():
+        # Blender sets the factor itself there, dab by dab.
+        return 1.0, 1.0
+    if brush.stroke_method not in ('SPACE', 'LINE') or _is_grab_tool(brush):
+        return 1.0, 1.0
+    factor = overlap_factor(brush)
+    if factor == 1.0:
+        return 1.0, 1.0
+    kind = brush.sculpt_brush_type
+    half = (1.0 + factor) / 2.0
+    if kind in ('CREASE', 'BLOB'):
+        # These divide their pinch by the Strength squared, to take it out
+        # (do_crease_brush), so a scaled Strength pinches harder: measured,
+        # Crease Polish moved 4.29 times what the mouse's stroke did. Their
+        # strength follows the pressure in a straight line, which carries the
+        # factor instead where the brush has Strength Pressure on.
+        if getattr(brush, 'use_pressure_strength', False):
+            return 1.0, factor
+        return math.sqrt(factor), 1.0
+    if kind in _OVERLAP_FULL:
+        return math.sqrt(factor), 1.0
+    if kind in _OVERLAP_HALF:
+        return math.sqrt(half), 1.0
+    if kind == 'MASK':
+        return (math.sqrt(half) if brush.mask_tool == 'DRAW' else 1.0), 1.0
+    if kind == 'PLANE':
+        items = [item.identifier for item in brush.bl_rna.properties['direction'].enum_items]
+        inward = bool(items) and brush.direction != items[0]
+        flipped = inward != (mode == 'INVERT')
+        swap = getattr(brush, 'plane_inversion_mode', '') == 'SWAP_DEPTH_AND_HEIGHT'
+        return math.sqrt(factor if flipped and not swap else half), 1.0
+    if kind == 'CLOTH':
+        # Snake Hook takes the strength as it is, the others squared.
+        return (factor if brush.cloth_deform_type == 'SNAKE_HOOK' else math.sqrt(factor)), 1.0
+    if kind == 'PAINT':
+        # The Paint brush's strength is its pressure squared times the factor,
+        # and its Strength is the colour's opacity: the factor goes into the
+        # pressure where the brush's strength follows it.
+        if getattr(brush, 'use_pressure_strength', False):
+            return 1.0, math.sqrt(factor)
+        return 1.0, 1.0
+    return 1.0, 1.0
+
+
+# --------------------------------------------------------------------------
 # The stroke
 
 _stroke = None
 
 
-def _stroke_elements(dabs, location=None):
+_OPEN = None
+# Off, every stroke is made the way it was before Blender could keep one
+# open: for comparing the two.
+OPEN_STROKES = True
+
+
+def keeps_strokes_open():
+    """Whether this Blender's `brush_stroke` can leave its stroke open for the
+    next call to go on with (its `open` property, bpy_ios_sculpt.patch): the
+    finger's stroke is then Blender's one stroke, given its dabs as they come
+    as the mouse gives them to the modal operator, where otherwise every chunk
+    takes the stroke back and makes it again with the dabs that came since
+    (`chunk`). Measured in the app before it (2026-12-09), Drag Cloth on a
+    40,962-vertex sphere: the stroke cut into 27 strokes, each its own
+    simulation, and 715 ms at the lift to make it again whole."""
+    global _OPEN
+    if _OPEN is None:
+        try:
+            _OPEN = 'open' in bpy.ops.sculpt.brush_stroke.get_rna_type().properties
+        except Exception:
+            _OPEN = False
+    return _OPEN and OPEN_STROKES
+
+
+def _stroke_elements(dabs, location=None, start=True):
     names = ('name', 'location', 'mouse', 'mouse_event', 'pressure', 'size', 'time',
              'is_start', 'x_tilt', 'y_tilt', 'pen_flip')
     known = {p.identifier for p in bpy.types.OperatorStrokeElement.bl_rna.properties}
@@ -747,22 +962,67 @@ def _stroke_elements(dabs, location=None):
         x, y, pressure, when = dab
         element = dict(name='', location=tuple(location) if location is not None else (0.0, 0.0, 0.0),
                        mouse=(x, y), mouse_event=(x, y), pressure=pressure,
-                       size=float(_size_owner().size), time=when, is_start=i == 0,
+                       size=float(_size_owner().size), time=when, is_start=start and i == 0,
                        x_tilt=0.0, y_tilt=0.0, pen_flip=False)
         elements.append({k: v for k, v in element.items() if k in names and k in known})
     return elements
 
 
-def _spacing(stroke, pressure):
+def _size_factor(brush, pressure):
+    """The brush's Size pressure curve at `pressure` (`curve_size`)."""
+    curve = getattr(brush, 'curve_size', None)
+    if curve is None:
+        return pressure
+    try:
+        return curve.evaluate(curve.curves[0], pressure)
+    except Exception:
+        curve.initialize()
+        return curve.evaluate(curve.curves[0], pressure)
+
+
+def _spacing(stroke, pressure, delta=0.0, length=0.0):
     """PaintStroke::space_stroke's step, in region pixels: the brush radius
     (at least a pixel) times its spacing percentage over 50, with the
-    spacing-pressure term Blender applies for a Space stroke."""
+    spacing-pressure term Blender applies for a Space stroke.
+
+    A brush whose Size follows the pressure is spaced by the size it has
+    (`paint_space_stroke_spacing_variable`): the mean of the step at the last
+    dab's size and at the size the next one will have, `delta` being the
+    pressure still to come over the `length` still to go. Measured against
+    desktop 5.2.1 with a pen pressing from 0.25 to 1: Clay Thumb was 24% off
+    while this spaced it by the full size."""
     brush = _brush()
-    radius = max(1.0, _size_owner().size / 2.0)
     spacing = brush.spacing
     if brush.stroke_method in ('SPACE', 'LINE') and getattr(brush, 'use_pressure_spacing', False):
         spacing = spacing * (1.5 - pressure)
-    return max(1.0, radius * spacing / 50.0)
+    full = _size_owner().size / 2.0
+
+    def step(size_factor):
+        return max(1.0, max(1.0, full * size_factor) * spacing / 50.0)
+
+    if not getattr(brush, 'use_pressure_size', False) or length <= 0.0:
+        return step(1.0)
+    q = step(_size_factor(brush, 1.0)) * delta / (2.0 * length)
+    if q >= 1.0:
+        return step(1.0)
+    grown = pressure * (1.0 + q) / (1.0 - q)
+    return 0.5 * (step(_size_factor(brush, pressure)) + step(_size_factor(brush, grown)))
+
+
+def _is_spaced(brush):
+    return brush.stroke_method == 'LINE' or (
+        brush.stroke_method == 'SPACE' and (brush.sculpt_brush_type == 'CLOTH' or not _is_grab_tool(brush)))
+
+
+# A brush that is not spaced makes a dab for every pointer event, and a slow
+# one cannot keep up with a finger's: the events wait, each chunk brings more
+# of them than the last, and the stroke falls seconds behind the finger.
+# Measured in the app on a 40,962-vertex sphere (2026-12-09), Grab Cloth at
+# about 33 ms a dab: chunks of 2, 5, 10, 19 and 24 dabs, the last 760 ms.
+# Desktop Blender never sees those events: while it is busy the system folds
+# the mouse's moves into the latest one. So a chunk that arrives while the
+# stroke is slower than this is taken as its newest point alone.
+COALESCE_OVER_MS = 12.0
 
 
 def _space(stroke, points):
@@ -774,8 +1034,12 @@ def _space(stroke, points):
     # cloth brush is spaced whatever it deforms). A Line is spaced too, at
     # its end (`paint_stroke_line_end` calls `paint_space_stroke` without
     # asking): it used to send the line's two ends alone (round 4's review).
-    spaced = brush.stroke_method == 'LINE' or (
-        brush.stroke_method == 'SPACE' and (brush.sculpt_brush_type == 'CLOTH' or not _is_grab_tool(brush)))
+    spaced = _is_spaced(brush)
+    if stroke.get('air'):
+        # Already the timer's dabs (`_airbrush`), some where the last one was.
+        if points:
+            stroke['last'] = points[-1]
+        return list(points)
     for point in points:
         last = stroke['last']
         if last is None:
@@ -795,7 +1059,7 @@ def _space(stroke, points):
         x, y, pressure, when = last
         remaining = length
         while True:
-            step = _spacing(stroke, pressure)
+            step = _spacing(stroke, pressure, point[2] - pressure, remaining)
             if remaining < step:
                 break
             x, y = x + ux * step, y + uy * step
@@ -822,6 +1086,7 @@ def _surface_location(obj, region, rv3d, point):
     evaluated mesh is the subdivided one (0.003 to 0.011 off on the dinosaur's
     body). Without modifiers the evaluated mesh is the sculpted one."""
     from bpy_extras import view3d_utils
+    _tag_moved()
     origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, point[:2])
     direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, point[:2])
     inverse = obj.matrix_world.inverted()
@@ -831,9 +1096,99 @@ def _surface_location(obj, region, rv3d, point):
     if tree is not None:
         location, _, _, _ = tree.ray_cast(local_origin, local_direction)
         return Vector(location) if location is not None else None
+    own = _own_surface_hit(obj, local_origin, local_direction)
+    if own is not NotImplemented:
+        return own
     depsgraph = bpy.context.evaluated_depsgraph_get()
     hit, location, _, _ = obj.evaluated_get(depsgraph).ray_cast(local_origin, local_direction)
     return Vector(location) if hit else None
+
+
+# From this many vertices, `_surface_location` finds the surface of a mesh
+# sculpted in place with `_ray_hit` and not with Blender's ray cast.
+RAY_HIT_FROM = 20000
+
+
+def _ray_hit(mesh, origin, direction):
+    """Where the ray from `origin` along `direction` first meets one of the
+    mesh's triangles, as three floats in the mesh's space, or None.
+
+    What `Object.ray_cast` answers, without the tree it builds first.
+    Blender builds a BVH of every triangle for one ray and builds it again
+    after every stroke, since every stroke moves the mesh: measured in the
+    app on a 378,008-vertex mesh (2026-12-04), 392 to 402 ms for the first
+    ray after a change, on top of 47 to 66 ms evaluating the mesh, so every
+    Grab began with the app standing still for nearly half a second.
+
+    Here every vertex is put in a frame around the ray (two axes across it,
+    one along it), a triangle is a candidate when its corners are on both
+    sides of the ray on both axes across, and only the candidates — a few
+    hundred of 756,012 — are tested exactly, by the edge functions of the ray's
+    point in the triangle seen along the ray."""
+    import numpy as np
+
+    count = len(mesh.vertices)
+    layer = mesh.attributes.get('position')
+    corner = mesh.attributes.get('.corner_vert')
+    if layer is None or corner is None or len(layer.data) != count:
+        raise ValueError("the mesh's arrays cannot be read whole")
+    mesh.calc_loop_triangles()
+    triangles = len(mesh.loop_triangles)
+    if count == 0 or triangles == 0:
+        return None
+    co = np.empty(count * 3, dtype=np.float32)
+    layer.data.foreach_get('vector', co)
+    co = co.reshape(count, 3)
+    along = np.array(direction, dtype=np.float64)
+    along /= np.linalg.norm(along)
+    start = np.array(origin, dtype=np.float64)
+    helper = np.array((1.0, 0.0, 0.0) if abs(along[0]) < 0.9 else (0.0, 1.0, 0.0))
+    across = np.cross(along, helper)
+    across /= np.linalg.norm(across)
+    other = np.cross(along, across)
+    u = co @ across - start @ across
+    v = co @ other - start @ other
+    loops = np.empty(3 * triangles, dtype=np.uint32)
+    mesh.loop_triangles.foreach_get('loops', loops)
+    of_corner = np.empty(len(mesh.loops), dtype=np.int32)
+    corner.data.foreach_get('value', of_corner)
+    corners = of_corner[loops].reshape(triangles, 3)
+    right = (u > 0)[corners]
+    above = (v > 0)[corners]
+    candidates = corners[(right.any(axis=1) & ~right.all(axis=1)) & (above.any(axis=1) & ~above.all(axis=1))]
+    if len(candidates) == 0:
+        return None
+    cu, cv = u[candidates], v[candidates]
+    e0 = cu[:, 1] * cv[:, 2] - cu[:, 2] * cv[:, 1]
+    e1 = cu[:, 2] * cv[:, 0] - cu[:, 0] * cv[:, 2]
+    e2 = cu[:, 0] * cv[:, 1] - cu[:, 1] * cv[:, 0]
+    total = e0 + e1 + e2
+    inside = (total != 0) & (((e0 >= 0) & (e1 >= 0) & (e2 >= 0)) | ((e0 <= 0) & (e1 <= 0) & (e2 <= 0)))
+    if not inside.any():
+        return None
+    weights = np.stack((e0, e1, e2), axis=1)[inside] / total[inside][:, None]
+    depth = co[candidates[inside]].astype(np.float64) @ along - start @ along
+    distance = (weights * depth).sum(axis=1)
+    distance = distance[distance >= 0]
+    if len(distance) == 0:
+        return None
+    return tuple(start + along * distance.min())
+
+
+def _own_surface_hit(obj, origin, direction):
+    """`_surface_location`'s answer from the mesh itself, for a mesh Blender
+    sculpts in place (no modifier, shape key or Dynamic Topology: its own
+    positions are the surface, the evaluated mesh's to the bit) and big
+    enough for Blender's tree to be felt; NotImplemented for any other."""
+    mesh = obj.data
+    if (len(mesh.vertices) < RAY_HIT_FROM or obj.use_dynamic_topology_sculpting
+            or len(obj.modifiers) or mesh.shape_keys is not None):
+        return NotImplemented
+    try:
+        location = _ray_hit(mesh, origin, direction)
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError, KeyError):
+        return NotImplemented
+    return Vector(location) if location is not None else None
 
 
 # The BVH of the surface a Grab starts on, when it is not the evaluated
@@ -903,9 +1258,22 @@ def begin(name, camera, view, mode='NORMAL'):
         # leaving them under it where the next Undo would stop short.
         if _orphan_mark is None:
             _orphan_mark = _stroke['mark']
+        try:
+            _close_open(_stroke)
+        except RuntimeError:
+            pass
         _stroke = None
     if mode not in ('NORMAL', 'INVERT', 'SMOOTH'):
         raise Refusal("A stroke is NORMAL, INVERT or SMOOTH, not " + repr(mode) + ".")
+    try:
+        offered = {item.identifier for item in
+                   bpy.ops.sculpt.brush_stroke.get_rna_type().properties['mode'].enum_items}
+    except Exception:
+        offered = {mode}
+    if mode not in offered:
+        # This Blender's stroke has no SMOOTH of its own (Shift takes the
+        # Smooth brush instead): said in words, where it was a TypeError.
+        raise Refusal("Blender's stroke has no " + mode.capitalize() + " mode here. Take the Smooth brush.")
     # _require makes Blender's undo stack if there is none, before the mark:
     # the step that starts it is the one the stroke is undone back to.
     steps = _undo.blender_steps()
@@ -935,12 +1303,69 @@ def begin(name, camera, view, mode='NORMAL'):
                    last=None, dabs=[], open=[], first=None, current=None, location=None,
                    rewindable=False, loads=getattr(_undo, '_loads', 0), segments=0, total=0,
                    anchor=None, mark=mark, top=_undo.mark(), moved=False, rewind_ms=0.0,
-                   chunks=0, pushed=0, timings=[], fresh=fresh)
+                   chunks=0, pushed=0, timings=[], fresh=fresh,
+                   all=[], location0=None, has_location0=False, steps=0, cut_ms=0.0, last_ms=0.0,
+                   samples=[], sample_at=0, input_samples=_input_samples(brush),
+                   continuing=(not deferred and keeps_strokes_open()
+                               and strategy(brush) in ('replay', 'anchored')),
+                   is_open=False)
     return dict(strategy='deferred' if deferred else _stroke['strategy'], brush=brush.name,
                 scale=mapped[0], region=[mapped[1], mapped[2]])
 
 
-def _run(stroke, elements, override_location):
+def _input_samples(brush):
+    """BKE_brush_input_samples_get: the brush's Input Samples, or the scene's
+    where they are unified."""
+    unified = _unified()
+    if getattr(unified, 'use_unified_input_samples', False):
+        count = unified.input_samples
+    else:
+        count = getattr(brush, 'input_samples', 1)
+    return min(max(int(count), 1), 64)
+
+
+def _average_samples(stroke, converted):
+    """Blender's Input Samples (PaintStroke::add_sample and
+    calc_average_sample): the stroke goes through the mean of the last so
+    many places the pointer was reported at, pressure too, so it trails the
+    pointer and is smoother. Clay Strips ships with 6. Measured in desktop
+    5.2.1 with the mouse moved in 2 steps of 400 px: Clay Strips reached half
+    of the way, and all of it once this was done here."""
+    count = stroke['input_samples']
+    if count <= 1:
+        return converted
+    ring = stroke['samples']
+    averaged = []
+    for x, y, pressure, when in converted:
+        if len(ring) < count:
+            ring.append((x, y, pressure))
+        else:
+            ring[stroke['sample_at']] = (x, y, pressure)
+        stroke['sample_at'] = (stroke['sample_at'] + 1) % count
+        n = float(len(ring))
+        averaged.append((sum(sample[0] for sample in ring) / n, sum(sample[1] for sample in ring) / n,
+                         sum(sample[2] for sample in ring) / n, when))
+    return averaged
+
+
+def _close_open(stroke):
+    """Ends the stroke Blender was keeping open for `stroke`, which is when
+    it pushes its undo step. Returns whether it pushed one."""
+    if not stroke.get('is_open'):
+        return False
+    stroke['is_open'] = False
+    window, area, region = _knife.view3d(WHAT)
+    space = area.spaces.active
+    with bpy.context.temp_override(window=window, area=area, region=region):
+        aim(space, space.region_3d, region, stroke['camera'], stroke['view'])
+        pushed = _run(stroke, [], stroke['location'] is None, opening=2)
+    if pushed:
+        stroke['pushed'] += 1
+        stroke['steps'] += 1
+    return pushed
+
+
+def _run(stroke, elements, override_location, opening=0):
     """One `brush_stroke`, and whether it pushed an undo step.
 
     Whether it did is read from Blender's stack, not from what the operator
@@ -953,11 +1378,48 @@ def _run(stroke, elements, override_location):
     # past `undo_steps` when one is pushed, which could be the history's.
     _undo.reserve(stroke['pushed'] + 2)
     before = _undo.mark()
-    result = bpy.ops.sculpt.brush_stroke('EXEC_DEFAULT', True, stroke=elements,
-                                         mode=stroke['mode'],
-                                         override_location=override_location)
+    brush = _brush()
+    strength_scale, pressure_scale = _spacing_attenuation(brush, stroke['mode'])
+    if pressure_scale != 1.0:
+        elements = [dict(element, pressure=element['pressure'] * pressure_scale) for element in elements]
+    owner = _strength_owner()
+    kept = owner.strength
+    # A cloth brush with a Local simulation area simulates around the place
+    # Blender's own brush cursor was last drawn (`ss.cursor_location`, set by
+    # paint_cursor.cc and by nothing a script can call), which here is the
+    # object's origin (no operator sets it either: each reaches
+    # `cursor_geometry_info_update` without the sampled normal, which returns
+    # before the cursor's location is written; Sample Detail Size was tried
+    # for it and left Grab Cloth moving nothing): measured in desktop 5.2.1 under -b, Grab Cloth moved
+    # nothing at all away from the origin, where the mouse's stroke moved
+    # vertices 0.2522. A Dynamic area is taken from the dab's own location,
+    # which for Grab Cloth is where the stroke began: the same area.
+    # (A patched Blender keeps the cursor's location itself: see `patched`.)
+    local_area = (not patched()
+                  and (brush.sculpt_brush_type == 'CLOTH'
+                       or getattr(brush, 'deform_target', 'GEOMETRY') == 'CLOTH_SIM')
+                  and getattr(brush, 'cloth_simulation_area_type', '') == 'LOCAL')
+    try:
+        if local_area:
+            brush.cloth_simulation_area_type = 'DYNAMIC'
+        if strength_scale != 1.0:
+            owner.strength = kept * strength_scale
+        # `opening`: 1 leaves the stroke open after these elements, 2 ends
+        # the open one (`keeps_strokes_open`).
+        more = dict(open=opening) if opening else {}
+        result = bpy.ops.sculpt.brush_stroke('EXEC_DEFAULT', True, stroke=elements,
+                                             mode=stroke['mode'],
+                                             override_location=override_location, **more)
+    finally:
+        if strength_scale != 1.0:
+            _strength_owner().strength = kept
+        if local_area:
+            _brush().cloth_simulation_area_type = 'LOCAL'
     if 'FINISHED' not in result:
         return False
+    if opening == 1:
+        # Open, the stroke has pushed nothing yet: FINISHED says it started.
+        return True
     if before is None:
         return True
     return _undo.mark() != before
@@ -1034,6 +1496,42 @@ def _start_location(stroke, obj, region, rv3d, dabs):
             return hit
         dabs.pop(0)
     return None
+
+
+REACH_MESH_LIMIT = 15000
+
+
+def _under_brush(obj, region, rv3d, dab):
+    """How many of the mesh's vertices lie inside the brush where the stroke
+    starts, or None where that is not worth asking (a mesh already dense, a
+    Multires level, Dynamic Topology, a dab off the surface). A 110 px Grab on
+    a cube remeshed at Blender's default 0.1 voxel, seen close, reaches six:
+    pulled far they come out as spikes, in desktop Blender too (measured,
+    2026-12-03), and the app says so once the stroke is in."""
+    try:
+        import numpy as np
+        from bpy_extras import view3d_utils
+        mesh = obj.data
+        count = len(mesh.vertices)
+        if (count >= REACH_MESH_LIMIT or obj.use_dynamic_topology_sculpting
+                or active_multires(obj) is not None):
+            return None
+        hit = _surface_location(obj, region, rv3d, dab)
+        if hit is None:
+            return None
+        world = obj.matrix_world @ hit
+        centre = view3d_utils.location_3d_to_region_2d(region, rv3d, world)
+        if centre is None:
+            return None
+        rim = view3d_utils.region_2d_to_location_3d(
+            region, rv3d, (centre.x + _size_owner().size / 2.0, centre.y), world)
+        radius = (obj.matrix_world.inverted() @ rim - hit).length
+        co = np.empty(count * 3, dtype=np.float32)
+        mesh.vertices.foreach_get('co', co)
+        offset = co.reshape(-1, 3) - np.array(hit, dtype=np.float32)
+        return int(((offset * offset).sum(axis=1) < radius * radius).sum())
+    except Exception:
+        return None
 
 
 def _carried_location(stroke, obj, region, rv3d):
@@ -1175,6 +1673,33 @@ def _place_anchor(stroke, count):
         stroke['pushed'] += count
 
 
+def _airbrush(stroke, converted):
+    """An Airbrush stroke's dabs. Blender's modal stroke makes one at the
+    press and then one on each tick of a timer that fires every `rate`
+    seconds, where the pointer is by then; moving the pointer makes none
+    (PaintStroke::modal). The ticks are counted from the points' own times,
+    so the same points make the same stroke; a point where the pointer
+    already is only says how long it has been held there. Each tick is an
+    Input Samples sample, as each move is."""
+    rate = max(float(_brush().rate), 0.0001)
+    dabs = []
+    for point in converted:
+        at = stroke.get('air_at')
+        if at is None:
+            stroke['air_at'] = point
+            stroke['air_next'] = point[3] + rate
+            dabs.extend(_average_samples(stroke, [point]))
+            continue
+        while stroke['air_next'] <= point[3]:
+            tick = (at[0], at[1], at[2], stroke['air_next'])
+            dabs.extend(_average_samples(stroke, [tick]))
+            stroke['air_next'] += rate
+        if (point[0], point[1]) != (at[0], at[1]):
+            _average_samples(stroke, [point])
+        stroke['air_at'] = point
+    return dabs
+
+
 def _gather(stroke, converted):
     """A deferred stroke's points, spaced as they come (see `begin`)."""
     if stroke['strategy'] == 'line':
@@ -1227,6 +1752,58 @@ def _make_deferred(stroke):
         _changes[0] += 1
 
 
+def _make_whole(stroke):
+    """A stroke that was cut, made again as Blender's one stroke.
+
+    While the finger moves, a long stroke is kept in pieces so that each
+    chunk stays quick (`chunk`), and the pieces are not what Blender's one
+    stroke makes: a Layer stroke starts its height again at a cut, Clay Thumb
+    its pressure, a cloth brush its simulation. So when the stroke ends its
+    pieces are taken back and all its dabs are stroked once. Not under
+    Dynamic Topology, where a rewind rebuilds the mesh, and not where it would
+    take longer than WHOLE_BUDGET_MS, reckoned from what the pieces took.
+    Returns whether it was made."""
+    if stroke['strategy'] != 'replay' or stroke['deferred'] or not stroke['segments']:
+        return False
+    dabs = stroke['all']
+    if stroke['steps'] < 1 or not dabs:
+        return False
+    if stroke['cut_ms'] + stroke['last_ms'] > WHOLE_BUDGET_MS:
+        return False
+    obj = _check_between_chunks(stroke)
+    _check_history(stroke)
+    if obj.use_dynamic_topology_sculpting or active_multires(obj) is not None:
+        return False
+    window, area, region = _knife.view3d(WHAT)
+    space = area.spaces.active
+    steps = stroke['steps']
+    with bpy.context.temp_override(window=window, area=area, region=region):
+        aim(space, space.region_3d, region, stroke['camera'], stroke['view'])
+        for _ in range(steps):
+            _undo_last()
+        location = stroke['location0'] if stroke['has_location0'] else None
+        ran = time.perf_counter()
+        pushed = _run(stroke, _stroke_elements(dabs, location), location is None)
+        ran = round((time.perf_counter() - ran) * 1000, 2)
+        if not pushed:
+            # Nothing was made of the whole: the pieces are put back.
+            for _ in range(steps):
+                _redo_last()
+            return False
+    stroke['pushed'] -= steps - 1
+    stroke['steps'] = 1
+    stroke['timings'].append((len(dabs), ran, 0.0))
+    stroke['whole_ms'] = ran
+    obj = bpy.data.objects[stroke['object']]
+    _changes[0] += 1
+    # As a chunk is mirrored: only what moved, where that is all the stroke
+    # can have changed. Mirrored whole, this was most of the 136 to 162 ms a
+    # cut stroke's lift took on a 655,362-vertex mesh (2026-12-09).
+    _mirror(obj, final=False, stroke=stroke)
+    _tag_moved()
+    return True
+
+
 def chunk(points):
     """Streams the stroke's next points to Blender and mirrors what it made.
 
@@ -1250,6 +1827,16 @@ def chunk(points):
         when = float(point[3]) if len(point) > 3 else time.perf_counter()
         converted.append((x, y, pressure, when))
     kind = stroke['strategy']
+    stroke['air'] = kind != 'line' and brush.stroke_method == 'AIRBRUSH'
+    if stroke['air']:
+        converted = _airbrush(stroke, converted)
+    elif kind != 'line':
+        # A Line stroke runs from the press to the pointer itself.
+        converted = _average_samples(stroke, converted)
+    if (len(converted) > 1 and stroke['continuing'] and stroke['is_open'] and not stroke['air']
+            and stroke['last_ms'] > COALESCE_OVER_MS and not _is_spaced(brush)):
+        stroke['folded'] = stroke.get('folded', 0) + len(converted) - 1
+        converted = converted[-1:]
     if stroke['deferred']:
         _gather(stroke, converted)
         result = dict(dabs=0, applied=False, strategy='deferred', replayed=0,
@@ -1270,11 +1857,21 @@ def chunk(points):
                 stroke['total'] = len(dabs)
         else:
             new = _space(stroke, converted)
+            if new and 'under' not in stroke:
+                stroke['under'] = _under_brush(obj, region, rv3d, new[0])
             stroke['total'] += len(new)
             growing = stroke['dabs'] if kind == 'anchored' else stroke['open']
             growing.extend(new)
+            if kind == 'replay':
+                stroke['all'].extend(new)
             if new and stroke['location'] is None and not _needs_location(brush):
                 stroke['location'] = _start_location(stroke, obj, region, rv3d, growing)
+                if not stroke['has_location0'] and stroke['location'] is not None:
+                    stroke['location0'] = stroke['location'].copy()
+                    stroke['has_location0'] = True
+                    # The dabs dropped before the stroke could start are not
+                    # the whole stroke's either.
+                    stroke['all'] = list(growing)
             if new and growing:
                 dabs = growing if kind == 'replay' else [growing[0], growing[-1]]
                 if len(dabs) == 2 and dabs[0] == dabs[1]:
@@ -1286,7 +1883,26 @@ def chunk(points):
             # stroke begun off the mesh has come onto it by now), and where a
             # zero-strength dab lands changes nothing.
             stroke['anchor'] = _anchor(stroke, dabs[-1])
-        if dabs:
+        if dabs and stroke['continuing']:
+            # Blender keeps the stroke: it is given only what came since.
+            if stroke['is_open']:
+                send = new if kind == 'replay' else growing[-1:]
+            else:
+                send = dabs
+            location = stroke['location']
+            ran = time.perf_counter()
+            started_now = _run(stroke, _stroke_elements(send, location, start=not stroke['is_open']),
+                               location is None, opening=1)
+            ran = (time.perf_counter() - ran) * 1000
+            result['run_ms'] = round(ran, 2)
+            result['dabs'] = len(send)
+            stroke['last_ms'] = ran
+            # A stroke that has not come onto the mesh is not kept open, and
+            # one that was open stays so whatever its last dabs met.
+            if started_now or stroke['is_open']:
+                stroke['is_open'] = True
+                result['applied'] = True
+        elif dabs:
             rewound = False
             if stroke['rewindable']:
                 undone = time.perf_counter()
@@ -1295,6 +1911,7 @@ def chunk(points):
                 stroke['rewind_ms'] = (time.perf_counter() - undone) * 1000
                 result['undo_ms'] = round(stroke['rewind_ms'], 2)
                 stroke['pushed'] -= 1
+                stroke['steps'] -= 1
                 stroke['rewindable'] = False
                 # An Undo onto a memfile step reads the scene back, and the
                 # Python objects from before it are gone.
@@ -1305,8 +1922,10 @@ def chunk(points):
             ran = (time.perf_counter() - ran) * 1000
             result['run_ms'] = round(ran, 2)
             result['dabs'] = len(dabs)
+            stroke['last_ms'] = ran
             if pushed:
                 stroke['pushed'] += 1
+                stroke['steps'] += 1
                 stroke['rewindable'] = True
                 result['applied'] = True
             elif rewound:
@@ -1321,6 +1940,7 @@ def chunk(points):
                 _redo_last()
                 obj = bpy.data.objects[stroke['object']]
                 stroke['pushed'] += 1
+                stroke['steps'] += 1
                 stroke['rewindable'] = True
                 result['kept'] = True
             # The next chunk would pay a rewind as dear as the last one and a
@@ -1335,12 +1955,14 @@ def chunk(points):
                 stroke['open'] = []
                 stroke['rewindable'] = False
                 stroke['segments'] += 1
+                stroke['cut_ms'] += ran
+                stroke['last_ms'] = 0.0
                 result['cut'] = True
     stroked = time.perf_counter()
     if result['applied']:
         stroke['chunks'] += 1
         _changes[0] += 1
-        _mirror(obj, final=False)
+        _mirror(obj, final=False, stroke=stroke)
     stroke['top'] = _undo.mark()
     finished = time.perf_counter()
     result['stroke_ms'] = round((stroked - started) * 1000, 2)
@@ -1548,11 +2170,198 @@ _display_cache = {}
 _changes = [0]
 
 
-def _mirror(obj, final=True):
+# Brushes that change what `push_mask` sends — the mask, the face sets, the
+# colour attribute — and so are mirrored whole after every chunk.
+_PAINTING_BRUSHES = {'MASK', 'DRAW_FACE_SETS', 'PAINT', 'SMEAR'}
+
+# Set False to mirror every chunk whole, as before `_mirror_moved`.
+MOVED_ONLY = True
+
+
+def _mirror_moved(obj, stroke):
+    """A chunk's mirror when the stroke can only have moved vertices: their
+    positions and normals, read from the mesh being sculpted itself, and
+    nothing else. True when the viewport took them.
+
+    A chunk mirrored whole cost 44 to 57 ms on a 378,008-vertex mesh, measured
+    in the app (2026-12-04): 11 re-evaluating the mesh, 15 reading every
+    face's `hide` to find none hidden, 8 for the viewport to check and copy
+    756,012 triangles that had not changed, and the brush itself 7 to 14.
+
+    Blender sculpts a mesh without modifiers or shape keys in place: its own
+    `position` attribute and `vertex_normals` are the sculpted ones after
+    every stroke the operator makes (the same values as the evaluated mesh's;
+    `tests/sculpt` holds them against each other). Dynamic Topology and a
+    Multires level change other things than positions, the brushes of
+    `_PAINTING_BRUSHES` change what `push_mask` sends, and a mesh under
+    modifiers is drawn from the evaluated one: all those go whole."""
+    if not MOVED_ONLY or stroke is None:
+        return False
+    try:
+        import numpy
+        import _blenderkit
+        import _blenderkit_sync
+    except ImportError:
+        return False
+    move = getattr(_blenderkit, 'anim_move_mesh', None)
+    mesh = obj.data
+    if (move is None or obj.use_dynamic_topology_sculpting or len(obj.modifiers)
+            or mesh.shape_keys is not None or active_multires(obj) is not None):
+        return False
+    brush = _brush()
+    if brush is None or brush.sculpt_brush_type in _PAINTING_BRUSHES:
+        return False
+    try:
+        count = len(mesh.vertices)
+        layer = mesh.attributes.get('position')
+        if layer is None or len(layer.data) != count or len(mesh.vertex_normals) != count:
+            return False
+        # The two arrays are the stroke's, read into again each chunk: made
+        # new each time, every page of them was faulted in first.
+        held = stroke.get('moved_arrays')
+        if held is None or len(held[0]) != count * 3:
+            held = (numpy.empty(count * 3, dtype=numpy.float32),
+                    numpy.empty(count * 3, dtype=numpy.float32))
+            stroke['moved_arrays'] = held
+        co, normals = held
+        layer.data.foreach_get('vector', co)
+        mesh.vertex_normals.foreach_get('vector', normals)
+        # A flat mesh of triangles and quads: the GPU works its face
+        # normals out from the positions (`_flat_faces`), and a chunk sends
+        # none. Read, repeated to every loop, gathered and uploaded each
+        # chunk, they were 67 of a chunk's 86 ms on a flat 655,362-vertex
+        # mesh (2026-12-09).
+        faces = stroke.get('flat_faces')
+        if faces is None:
+            # The faces a stroke before this one gave the viewport are still
+            # its mesh's unless a mirroring pass has replaced them since (a
+            # remesh, Shade Smooth, a face hidden): asked for with no table,
+            # which the viewport refuses when it holds none. Building the
+            # table took 113 ms on that mesh, at every stroke's first chunk.
+            faces = False
+            keep = getattr(_blenderkit, 'sync_shading', None)
+            if keep is not None:
+                try:
+                    keep(obj.name, 3, b'', b'')
+                    faces = True
+                    stroke['shading_domain'] = 3
+                except ValueError:
+                    faces = _flat_faces(mesh, numpy, _blenderkit_sync)
+            stroke['flat_faces'] = faces
+        if faces is not False:
+            domain, sculpted = 3, None
+        else:
+            domain, sculpted = _blenderkit_sync._sculpt_shading(mesh)
+        loops = None
+        if domain and domain != 3:
+            # Which loop is behind each triangle corner drawn: the stroke
+            # cannot change it, so it is worked out once a stroke.
+            loops = stroke.get('shading_loops')
+            if loops is None:
+                mesh.calc_loop_triangles()
+                _blenderkit_sync._corners.clear()
+                try:
+                    loops = _blenderkit_sync._unhidden_triangles(
+                        mesh, _blenderkit_sync._triangle_loops(mesh))
+                finally:
+                    _blenderkit_sync._corners.clear()
+                stroke['shading_loops'] = loops
+    except (AttributeError, RuntimeError, TypeError, ValueError, KeyError):
+        return False
+    if move(obj.name, co, normals) != 1:
+        return False
+    push = getattr(_blenderkit, 'sync_shading', None)
+    if domain == 3:
+        if push is None:
+            return False
+        if stroke.get('shading_domain') != 3:
+            try:
+                push(obj.name, 3, faces, b'')
+            except ValueError as error:
+                print(f"[Blender Local] {obj.name}: flat faces not mirrored: {error}")
+                stroke['flat_faces'] = False
+    elif push is not None and (domain or stroke.get('shading_domain', 1)):
+        try:
+            if domain:
+                push(obj.name, domain, loops, sculpted)
+            else:
+                push(obj.name, 0, b'', b'')
+        except ValueError as error:
+            print(f"[Blender Local] {obj.name}: shading normals not mirrored: {error}")
+    stroke['shading_domain'] = domain
+    # The evaluated mesh is stale now. It is tagged when something is about
+    # to read it (`_tag_moved`) and not here: tagged after every chunk, the
+    # next chunk's operator evaluated it (11 ms of 378,008 vertices, measured
+    # in the app), and a replayed stroke went over `REPLAY_BUDGET_MS` and was
+    # cut at 11 of its 12 chunks where it had been cut at 2.
+    _moved[0] = obj.name
+    return True
+
+
+def _flat_faces(mesh, np, sync):
+    """Four vertices per drawn triangle, the corners of its face in the face's
+    order with a triangle's third given twice, as bytes of uint32: what the
+    viewport's shader makes each flat face's normal from, as Blender makes it
+    (`normal_tri_v3`, `normal_quad_v3`). False unless every face is sharp
+    (Shade Flat) and has three or four corners."""
+    count = len(mesh.polygons)
+    sharp = mesh.attributes.get('sharp_face')
+    if not count or sharp is None or sharp.domain != 'FACE':
+        return False
+    flags = np.zeros(count, dtype=bool)
+    sharp.data.foreach_get('value', flags)
+    if not flags.all():
+        return False
+    totals = np.empty(count, dtype=np.int32)
+    mesh.polygons.foreach_get('loop_total', totals)
+    if totals.min() < 3 or totals.max() > 4:
+        return False
+    starts = np.empty(count, dtype=np.int32)
+    mesh.polygons.foreach_get('loop_start', starts)
+    corners = np.empty(len(mesh.loops), dtype=np.int32)
+    mesh.attributes['.corner_vert'].data.foreach_get('value', corners)
+    mesh.calc_loop_triangles()
+    sync._corners.clear()
+    try:
+        loops = sync._unhidden_triangles(mesh, sync._triangle_loops(mesh))
+    finally:
+        sync._corners.clear()
+    first = np.frombuffer(loops, dtype=np.uint32)[0::3]
+    of_loop = np.repeat(np.arange(count, dtype=np.int32), totals)
+    face = of_loop[first]
+    start = starts[face]
+    last = start + totals[face] - 1
+    table = np.empty((len(face), 4), dtype=np.uint32)
+    table[:, 0] = corners[start]
+    table[:, 1] = corners[start + 1]
+    table[:, 2] = corners[start + 2]
+    table[:, 3] = corners[last]
+    return table.tobytes()
+
+
+# The object whose evaluated mesh a chunk left stale (`_mirror_moved`).
+_moved = [None]
+
+
+def _tag_moved():
+    """Tags the mesh `_mirror_moved` left untagged, before anything reads its
+    evaluated copy: a ray cast for where a stroke goes on, and the stroke's
+    end, after which the mirroring pass and everything else read it."""
+    name, _moved[0] = _moved[0], None
+    obj = bpy.data.objects.get(name) if name else None
+    if obj is not None and obj.type == 'MESH':
+        obj.data.update_tag()
+
+
+def _mirror(obj, final=True, stroke=None):
     """The sculpted object, and only it, back to the viewport: the same
     extraction as the mirroring pass, through the one-mesh entry point a frame
     change uses. The mask travels with it (`push_mask`). A Multires object is
-    mirrored only when `final` (see `multires_display`)."""
+    mirrored only when `final` (see `multires_display`). With `stroke`, a
+    chunk of it: only what it moved when that is all it can have changed
+    (`_mirror_moved`)."""
+    if not final and (_mirror_moved(obj, stroke) or _mirror_painted(obj, stroke)):
+        return
     try:
         import _blenderkit
         import _blenderkit_anim
@@ -1592,16 +2401,242 @@ def push_mask(obj, depsgraph=None):
         send(obj.name, b'')
         return
     depsgraph = depsgraph or bpy.context.evaluated_depsgraph_get()
+    _push_colour(obj, depsgraph, _blenderkit)
     evaluated = obj.evaluated_get(depsgraph)
     mesh = evaluated.to_mesh()
     try:
-        values = _attribute_values(mesh, '.sculpt_mask', 'POINT') if mesh is not None else None
-        if values is None or not any(values):
-            send(obj.name, b'')
-        else:
-            send(obj.name, values.tobytes())
+        _send_mask(send, obj.name, mesh)
     finally:
         evaluated.to_mesh_clear()
+
+
+def _send_mask(send, name, mesh, tints=NotImplemented):
+    """`mesh`'s mask and face set colours to the viewport: the mask per
+    vertex, then, when the mesh has more than one face set, a colour per
+    triangle drawn (`tints`, worked out here unless given)."""
+    values = _attribute_values(mesh, '.sculpt_mask', 'POINT') if mesh is not None else None
+    if tints is NotImplemented:
+        tints = _triangle_tints(mesh) if mesh is not None else None
+    if tints is not None:
+        import numpy
+        count = len(mesh.vertices)
+        mask = numpy.zeros(count, dtype=numpy.float32)
+        if values is not None and len(values) == count:
+            mask = numpy.clip(numpy.frombuffer(values.tobytes(), dtype=numpy.float32), 0.0, 1.0)
+        send(name, mask.tobytes() + tints.astype(numpy.float32).tobytes())
+    elif values is None or not any(values):
+        send(name, b'')
+    else:
+        send(name, values.tobytes())
+
+
+def _to_srgb(np, linear):
+    """Blender's `linearrgb_to_srgb` on an array of colour channels."""
+    linear = linear.astype(np.float32, copy=False)
+    with np.errstate(invalid='ignore'):
+        curve = 1.055 * np.power(np.maximum(linear, 0.0), np.float32(1.0 / 2.4)) - 0.055
+    return np.where(linear < 0.0031308, np.maximum(linear, 0.0) * 12.92, curve).astype(np.float32)
+
+
+def _painted_colours(np, mesh, layer, stroke):
+    """A float colour attribute per vertex in sRGB, as `_blenderkit_vwpaint.
+    values` sends it, for a chunk: only the colours the chunk changed are
+    converted. None for any other layer, which goes the usual way.
+
+    Reading `color_srgb` has Blender convert every element one at a time:
+    30.4 ms for 378,008 vertices, measured in the app (2026-12-05), which was
+    most of a Paint chunk's mirror. `color` is the stored linear floats
+    themselves, read whole, and a dab changes a small part of them."""
+    count = len(mesh.vertices)
+    if layer.domain != 'POINT' or layer.data_type != 'FLOAT_COLOR' or len(layer.data) != count:
+        return None
+    linear = np.empty(4 * count, dtype=np.float32)
+    layer.data.foreach_get('color', linear)
+    linear = linear.reshape(count, 4)
+    kept = stroke.get('colours')
+    if kept is not None and kept[0] == layer.name and kept[1].shape == linear.shape:
+        _, before, shown = kept
+        changed = np.flatnonzero((linear != before).any(axis=1))
+        if len(changed):
+            shown[changed, :3] = _to_srgb(np, linear[changed, :3])
+            shown[changed, 3] = linear[changed, 3]
+    else:
+        shown = np.empty_like(linear)
+        shown[:, :3] = _to_srgb(np, linear[:, :3])
+        shown[:, 3] = linear[:, 3]
+    stroke['colours'] = (layer.name, linear, shown)
+    return shown.tobytes()
+
+
+# Whether a chunk of a painting brush mirrors only what it painted
+# (`_mirror_painted`); off, it mirrors the mesh whole, for comparing the two.
+PAINTED_ONLY = True
+
+
+def _mirror_painted(obj, stroke):
+    """A chunk's mirror for a brush that paints and moves nothing: the mask
+    for Mask, the face sets' colours for Face Set Paint, the colour attribute
+    for the Paint brushes, read from the mesh being sculpted itself. True
+    when the viewport took it.
+
+    Mirrored whole, each chunk re-evaluated the mesh, sent every vertex and
+    triangle again, and read the mask, the face sets and the colours from the
+    evaluated copy: measured in the app on a 378,008-vertex mesh (2026-12-05),
+    44 ms a chunk for Face Set Paint and 77 for Paint Hard, of which the brush
+    itself took 14 and 9. The same meshes as `_mirror_moved`: one Blender
+    sculpts in place, whose own attributes are what the stroke paints."""
+    if not PAINTED_ONLY or stroke is None:
+        return False
+    try:
+        import _blenderkit
+    except ImportError:
+        return False
+    mesh = obj.data
+    if (obj.use_dynamic_topology_sculpting or len(obj.modifiers)
+            or mesh.shape_keys is not None or active_multires(obj) is not None):
+        return False
+    brush = _brush()
+    kind = brush.sculpt_brush_type if brush is not None else None
+    try:
+        if kind in ('PAINT', 'SMEAR'):
+            send = getattr(_blenderkit, 'sync_paint', None)
+            layer = mesh.color_attributes.active_color
+            if send is None or layer is None or layer.domain not in ('POINT', 'CORNER'):
+                return False
+            import _blenderkit_vwpaint
+            np = _blenderkit_vwpaint._numpy()
+            if np is None:
+                return False
+            data = _painted_colours(np, mesh, layer, stroke)
+            if data is None:
+                data = _blenderkit_vwpaint._colours_numpy(np, mesh, layer, len(mesh.vertices))
+            send(obj.name, 'COLOR', data)
+        elif kind in ('MASK', 'DRAW_FACE_SETS'):
+            send = getattr(_blenderkit, 'sync_mask', None)
+            if send is None:
+                return False
+            if kind == 'MASK':
+                # The face sets' colours are not the Mask brush's to change.
+                if 'tints' not in stroke:
+                    stroke['tints'] = _triangle_tints(mesh)
+                _send_mask(send, obj.name, mesh, stroke['tints'])
+            else:
+                _send_mask(send, obj.name, mesh)
+        else:
+            return False
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError, KeyError):
+        return False
+    _moved[0] = obj.name
+    return True
+
+
+def _push_colour(obj, depsgraph, bridge):
+    """The active colour attribute, which the Paint brushes paint, for Sculpt
+    Mode's viewport to draw on the surface (`_blenderkit.sync_paint`, the
+    values Vertex Paint sends); nothing for a mesh with no colour attribute."""
+    send = getattr(bridge, 'sync_paint', None)
+    if send is None:
+        return
+    data = b''
+    if len(obj.data.color_attributes):
+        import _blenderkit_vwpaint
+        data = _blenderkit_vwpaint.values(obj, 'VERTEX_PAINT', depsgraph) or b''
+    send(obj.name, 'COLOR', data)
+
+
+def _hash_01(value):
+    """BLI_hash_int_01: Blender's integer hash, as a number from 0 to 1."""
+    full = 0xFFFFFFFF
+
+    def rot(x, k):
+        return ((x << k) | (x >> (32 - k))) & full
+
+    a = b = c = (0xdeadbeef + (2 << 2) + 13) & full
+    a = (a + (value & full)) & full
+    c ^= b; c = (c - rot(b, 14)) & full
+    a ^= c; a = (a - rot(c, 11)) & full
+    b ^= a; b = (b - rot(a, 25)) & full
+    c ^= b; c = (c - rot(b, 16)) & full
+    a ^= c; a = (a - rot(c, 4)) & full
+    b ^= a; b = (b - rot(a, 14)) & full
+    c ^= b; c = (c - rot(b, 24)) & full
+    return c / float(full)
+
+
+def face_set_colour(face_set, seed=0):
+    """BKE_paint_face_set_overlay_color_get: the colour Blender's Face Sets
+    overlay multiplies a face set's faces by. The seed is the mesh's
+    `face_sets_color_seed`, which Python cannot read and Blender starts at
+    random (two runs of desktop 5.2.1 coloured face set 2 two different
+    greens), so the hue is not desktop's; the saturation and value are of the
+    same family."""
+    import colorsys
+    hue = (0.618033988749895 * (face_set + (seed % 10))) % 1.0
+    return colorsys.hsv_to_rgb(hue, 0.6 + _hash_01(face_set + seed + 1) * 0.25,
+                               1.0 - _hash_01(face_set + seed + 2) * 0.35)
+
+
+def _triangle_tints(mesh, hiding=True):
+    """A colour for each triangle the viewport draws, three floats each, as
+    Blender's Face Sets overlay tints the surface: every face of a face set
+    its colour, the default set (1) none. None when the mesh has one face set
+    or none. Blender colours whole faces; a colour per vertex, which this
+    replaces, blurred every border across the faces along it."""
+    attribute = mesh.attributes.get('.sculpt_face_set')
+    if attribute is None or attribute.domain != 'FACE' or len(mesh.polygons) == 0:
+        return None
+    import numpy
+    faces = numpy.empty(len(mesh.polygons), dtype=numpy.int32)
+    attribute.data.foreach_get('value', faces)
+    if faces.min() == faces.max():
+        return None
+    low = int(faces.min())
+    if int(faces.max()) - low < (1 << 20):
+        # The sets present and each face's place among them, by counting:
+        # `numpy.unique` sorts every face (most of 10.9 ms on 378,006 faces,
+        # measured in the app; a Face Set Paint chunk pays it every time).
+        shifted = faces - low
+        present = numpy.flatnonzero(numpy.bincount(shifted))
+        place = numpy.zeros(int(present[-1]) + 1, dtype=numpy.intp)
+        place[present] = numpy.arange(len(present))
+        ids, inverse = present + low, place[shifted]
+    else:
+        ids, inverse = numpy.unique(faces, return_inverse=True)
+    palette = numpy.array([(1.0, 1.0, 1.0) if int(i) == 1 else face_set_colour(abs(int(i))) for i in ids],
+                          dtype=numpy.float32)
+    mesh.calc_loop_triangles()
+    of_triangle = numpy.empty(len(mesh.loop_triangles), dtype=numpy.int32)
+    mesh.loop_triangle_polygons.foreach_get('value', of_triangle)
+    if hiding:
+        hide = mesh.attributes.get('.hide_poly')
+        if hide is not None and hide.domain == 'FACE':
+            hidden = numpy.zeros(len(mesh.polygons), dtype=bool)
+            hide.data.foreach_get('value', hidden)
+            of_triangle = of_triangle[~hidden[of_triangle]]
+    return palette[inverse[of_triangle]]
+
+
+def _vertex_face_sets(mesh):
+    """Each vertex's face set, as a small number (1…), for the viewport to
+    colour as Blender's Face Sets overlay does — or None when the mesh has
+    one face set or none, which Blender draws uncoloured."""
+    attribute = mesh.attributes.get('.sculpt_face_set')
+    if attribute is None or attribute.domain != 'FACE' or len(mesh.polygons) == 0:
+        return None
+    import numpy
+    faces = numpy.empty(len(mesh.polygons), dtype=numpy.int32)
+    attribute.data.foreach_get('value', faces)
+    if faces.min() == faces.max():
+        return None
+    corners = numpy.empty(len(mesh.loops), dtype=numpy.int32)
+    mesh.loops.foreach_get('vertex_index', corners)
+    totals = numpy.empty(len(mesh.polygons), dtype=numpy.int32)
+    mesh.polygons.foreach_get('loop_total', totals)
+    per_corner = numpy.repeat(faces, totals)
+    sets = numpy.zeros(len(mesh.vertices), dtype=numpy.float32)
+    # 1…1023, kept apart from 0 (no colour); the first face set stays white.
+    sets[corners] = ((numpy.abs(per_corner) - 1) % 1023 + 1).astype(numpy.float32)
+    return sets
 
 
 def end():
@@ -1612,13 +2647,26 @@ def end():
     made, and `refused` says why for the banner."""
     global _stroke
     stroke, _stroke = _stroke, None
+    closing = None
+    if stroke is not None:
+        try:
+            _close_open(stroke)
+        except RuntimeError as error:
+            closing = str(error)
+    _tag_moved()
     if stroke is None:
         return dict(pushed=0, counted=False, chunks=0, cuts=0, strategy='', dabs=0,
                     stroke_ms=[], mirror_ms=[])
-    refused = None
+    refused = closing
     if stroke['deferred']:
         try:
             _make_deferred(stroke)
+        except RuntimeError as error:
+            refused = str(error)
+    whole = False
+    if not stroke['deferred']:
+        try:
+            whole = _make_whole(stroke)
         except RuntimeError as error:
             refused = str(error)
     obj = bpy.data.objects.get(stroke['object'])
@@ -1649,6 +2697,12 @@ def end():
                   strategy='deferred' if stroke['deferred'] else stroke['strategy'],
                   dabs=stroke['total'],
                   stroke_ms=[t[1] for t in timings], mirror_ms=[t[2] for t in timings])
+    if stroke.get('under') is not None:
+        report['under'] = stroke['under']
+    if stroke.get('folded'):
+        report['folded'] = stroke['folded']
+    if whole:
+        report['whole_ms'] = stroke.get('whole_ms', 0.0)
     if refused is not None:
         report['refused'] = refused
     if pushed:
@@ -1890,11 +2944,64 @@ def voxel_remesh():
         result = bpy.ops.object.voxel_remesh()
     if 'FINISHED' not in result:
         raise Refusal("Blender could not remesh " + obj.name + ".")
+    # Shaded smooth, which is not Blender's doing (its remesh keeps a flat
+    # mesh flat): the user sculpts cubes, and every face of a flat remesh
+    # shows as a square under each stroke ("the real one won't", 2026-12-03).
+    # Shade Flat, in the same popover, puts the squares back.
+    obj = bpy.data.objects[obj.name]
+    obj.data.shade_smooth()
     _mirror(obj)
     return len(obj.data.vertices)
 
 
-def refuse_voxel_remesh(obj):
+def shade(smooth):
+    """Shade Smooth or Shade Flat on the mesh being sculpted, from Sculpt
+    Mode (Blender has them in Object Mode's Object menu)."""
+    obj = _require_sculpt_mode("Shade Smooth" if smooth else "Shade Flat")
+    _refuse_during_stroke("Shade Smooth" if smooth else "Shade Flat")
+    if smooth:
+        obj.data.shade_smooth()
+    else:
+        obj.data.shade_flat()
+    obj.data.update()
+    _mirror(obj)
+    return bool(smooth)
+
+
+SCULPT_READY_VERTICES = 60000
+
+
+def remesh_for_sculpting():
+    """The too-few-vertices card's Remesh: Blender's Voxel Remesh at the voxel
+    size that gives the mesh enough vertices for a brush to shape it smoothly
+    (an estimate of SCULPT_READY_VERTICES, which makes about half that: a 2 m
+    cube gets a voxel of about 2.5 cm), then Shade Smooth. A cube under
+    Dynamic Topology and the Grab brush, which adds no vertices in Blender
+    either, came out as a few huge triangles pulled into spikes (the user's
+    pictures, 2026-11-30). Dynamic Topology is turned off first, as Voxel
+    Remesh needs."""
+    obj = _require_sculpt_mode("Voxel Remesh")
+    if obj.use_dynamic_topology_sculpting:
+        dyntopo(False)
+        obj = _require_sculpt_mode("Voxel Remesh")
+    size = remesh_smallest(obj.data, SCULPT_READY_VERTICES)
+    if not (0.0 < size < float('inf')):
+        raise Refusal(obj.name + " has no surface to remesh.")
+    obj.data.remesh_voxel_size = size
+    count = voxel_remesh()
+    obj = bpy.data.objects[obj.name]
+    obj.data.shade_smooth()
+    _mirror(obj)
+    return count
+
+
+# The user asked for no limit on Voxel Remesh (2026-12-03: "no remesh limit,
+# if it crash then crash"): the vertex budget and the memory check below are
+# off unless this is set, which the checks that measure them do.
+VOXEL_REMESH_LIMIT = False
+
+
+def refuse_voxel_remesh(obj, limit=None):
     """Raises, in words, when Voxel Remesh at `obj`'s voxel size would pass
     the vertex budget or the memory left (see `voxel_remesh`). Shared by the
     Sculpt header's Remesh and the operator search's `object.voxel_remesh`,
@@ -1907,6 +3014,11 @@ def refuse_voxel_remesh(obj):
     size = obj.data.remesh_voxel_size
     if size <= 0:
         raise Refusal("Voxel Remesh needs a voxel size above zero.")
+    # The operator search's run goes through the scene's budget afterwards,
+    # which cannot take a remesh back and would take the object out of the
+    # scene: there the size is still checked first (`limit=True`).
+    if not (VOXEL_REMESH_LIMIT if limit is None else limit):
+        return
     import _blenderkit_multires
     budget = _blenderkit_multires.BUDGET
     count, area = remesh_estimate(obj.data, size, budget)
@@ -2039,3 +3151,1063 @@ def face_set_from_mask():
         raise Refusal("Blender made no face set: nothing is masked.")
     _mirror(obj)
     return state()['face_sets']
+
+
+# --------------------------------------------------------------------------
+# The toolbar's gesture tools, Visibility, Mesh Filter, Symmetry and the
+# brush's settings (2026-11-27: the user, "it lacks lots of tools")
+
+# tool -> (label, {shape: (operator, fixed arguments)}). The operators are the
+# ones Blender's toolbar tools run (space_toolsystem_toolbar.py, 5.2.1).
+GESTURES = {
+    'MASK': ("Mask", {'BOX': ('paint.mask_box_gesture', dict(mode='VALUE')),
+                      'LASSO': ('paint.mask_lasso_gesture', dict(mode='VALUE')),
+                      'LINE': ('paint.mask_line_gesture', dict(mode='VALUE')),
+                      'POLYLINE': ('paint.mask_polyline_gesture', dict(mode='VALUE'))}),
+    'HIDE': ("Hide", {'BOX': ('paint.hide_show', dict(action='HIDE')),
+                      'LASSO': ('paint.hide_show_lasso_gesture', dict(action='HIDE')),
+                      'LINE': ('paint.hide_show_line_gesture', dict(action='HIDE')),
+                      'POLYLINE': ('paint.hide_show_polyline_gesture', dict(action='HIDE'))}),
+    'FACE_SET': ("Face Set", {'BOX': ('sculpt.face_set_box_gesture', {}),
+                              'LASSO': ('sculpt.face_set_lasso_gesture', {}),
+                              'LINE': ('sculpt.face_set_line_gesture', {}),
+                              'POLYLINE': ('sculpt.face_set_polyline_gesture', {})}),
+    'TRIM': ("Trim", {'BOX': ('sculpt.trim_box_gesture', {}),
+                      'LASSO': ('sculpt.trim_lasso_gesture', {}),
+                      'LINE': ('sculpt.trim_line_gesture', {}),
+                      'POLYLINE': ('sculpt.trim_polyline_gesture', {})}),
+    'PROJECT': ("Line Project", {'LINE': ('sculpt.project_line_gesture', {})}),
+}
+
+TRIM_MODES = ('DIFFERENCE', 'UNION', 'JOIN')
+
+
+def gesture(tool, shape, points, camera, view, invert=False, trim_mode='DIFFERENCE'):
+    """One of the toolbar's Box, Lasso and Line tools, over `points` (the 3D
+    View's points, as a stroke's): Blender's own gesture operator, run with
+    the region the gesture covered rather than the pointer that drew it.
+
+    `invert`: Blender's Ctrl — Mask clears, Hide shows."""
+    if tool not in GESTURES or shape not in GESTURES[tool][1]:
+        raise Refusal("There is no %s %s tool." % (shape.title(), tool.title()))
+    label, shapes = GESTURES[tool]
+    what = shape.title() + " " + label if tool != 'PROJECT' else label
+    obj = _require_sculpt_mode(what)
+    if tool in ('FACE_SET', 'TRIM'):
+        _require_face_sets(obj) if tool == 'FACE_SET' else None
+        if obj.use_dynamic_topology_sculpting:
+            raise Refusal(what + " does not work under Dynamic Topology. Turn Dynamic Topology off first.")
+    if tool == 'TRIM' and active_multires(obj) is not None:
+        raise Refusal(what + " does not work on a Multires level.")
+    name, fixed = shapes[shape]
+    arguments = dict(fixed)
+    if tool == 'MASK':
+        arguments['value'] = 0.0 if invert else 1.0
+        _ensure_mask_layer(obj)
+    elif tool == 'HIDE':
+        arguments['action'] = 'SHOW' if invert else 'HIDE'
+    elif tool == 'TRIM':
+        if trim_mode not in TRIM_MODES:
+            raise Refusal("Trim is DIFFERENCE, UNION or JOIN, not " + repr(trim_mode) + ".")
+        arguments['trim_mode'] = trim_mode
+    window, area, region = _knife.view3d(what)
+    space = area.spaces.active
+    operator = getattr(getattr(bpy.ops, name.split('.')[0]), name.split('.')[1])
+    with counted(), bpy.context.temp_override(window=window, area=area, region=region):
+        mapped = aim(space, space.region_3d, region, camera, view)
+        placed = [to_region(p, mapped) for p in points]
+        if shape == 'BOX':
+            if len(placed) < 2:
+                raise Refusal(what + " needs a box.")
+            xs, ys = [p[0] for p in placed], [p[1] for p in placed]
+            arguments.update(xmin=int(round(min(xs))), xmax=int(round(max(xs))),
+                             ymin=int(round(min(ys))), ymax=int(round(max(ys))), wait_for_input=False)
+            if arguments['xmax'] - arguments['xmin'] < 1 or arguments['ymax'] - arguments['ymin'] < 1:
+                raise Refusal(what + " needs a box, and this one is empty.")
+        elif shape in ('LASSO', 'POLYLINE'):
+            if len(placed) < 3:
+                raise Refusal(what + " needs an outline of three points or more.")
+            if shape == 'LASSO' and len(placed) > 3:
+                # Blender's lasso starts where the drag begins, not at the
+                # press, and its points are the mouse's whole pixels. Measured
+                # in desktop 5.2.1 against the mouse: Lasso Trim made 1200
+                # vertices from all 16 points and Blender's 1196 from these.
+                placed = placed[1:]
+            arguments['path'] = [dict(name='', loc=(float(round(p[0])), float(round(p[1]))), time=0.0) for p in placed]
+        else:
+            if len(placed) < 2:
+                raise Refusal(what + " needs a line.")
+            a, b = placed[0], placed[-1]
+            arguments.update(xstart=int(round(a[0])), ystart=int(round(a[1])),
+                             xend=int(round(b[0])), yend=int(round(b[1])))
+        # Where the gesture began, which Blender's own invoke writes: a Trim
+        # takes its place in depth and its orientation from the surface there.
+        arguments['location'] = (int(round(placed[0][0])), int(round(placed[0][1])))
+        known = {p.identifier for p in operator.get_rna_type().properties}
+        result = operator('EXEC_DEFAULT', **{k: v for k, v in arguments.items() if k in known})
+    if 'FINISHED' not in result:
+        raise Refusal("Blender's " + what + " changed nothing here.")
+    _mirror(obj)
+    return state()
+
+
+# The rows of Blender's Sculpt, Mask and Face Sets menus that are one operator
+# with fixed arguments (space_view3d.py, 5.2.1: VIEW3D_MT_sculpt, VIEW3D_MT_mask,
+# VIEW3D_MT_face_sets and their submenus): key -> (operator, arguments).
+MENU = {
+    # Sculpt
+    'fs_toggle_visibility': ('sculpt.face_set_change_visibility', dict(mode='TOGGLE')),
+    'fs_hide_active': ('sculpt.face_set_change_visibility', dict(mode='HIDE_ACTIVE')),
+    'show_all': ('paint.hide_show_all', dict(action='SHOW')),
+    'invert_visible': ('paint.visibility_invert', {}),
+    'hide_masked': ('paint.hide_show_masked', dict(action='HIDE')),
+    'grow_visibility': ('paint.visibility_filter', dict(action='GROW')),
+    'shrink_visibility': ('paint.visibility_filter', dict(action='SHRINK')),
+    'fair_positions': ('sculpt.face_set_edit', dict(mode='FAIR_POSITIONS')),
+    'fair_tangency': ('sculpt.face_set_edit', dict(mode='FAIR_TANGENCY')),
+    'to_sphere': ('sculpt.mesh_filter', dict(type='SPHERE', strength=1.0)),
+    'filter_SMOOTH': ('sculpt.mesh_filter', dict(type='SMOOTH', strength=1.0)),
+    'filter_SURFACE_SMOOTH': ('sculpt.mesh_filter', dict(type='SURFACE_SMOOTH', strength=1.0)),
+    'filter_INFLATE': ('sculpt.mesh_filter', dict(type='INFLATE', strength=1.0)),
+    'filter_RELAX': ('sculpt.mesh_filter', dict(type='RELAX', strength=1.0)),
+    'filter_RELAX_FACE_SETS': ('sculpt.mesh_filter', dict(type='RELAX_FACE_SETS', strength=1.0)),
+    'filter_SHARPEN': ('sculpt.mesh_filter', dict(type='SHARPEN', strength=1.0)),
+    'filter_ENHANCE_DETAILS': ('sculpt.mesh_filter', dict(type='ENHANCE_DETAILS', strength=1.0)),
+    'filter_ERASE_DISPLACEMENT': ('sculpt.mesh_filter', dict(type='ERASE_DISPLACEMENT', strength=1.0)),
+    'filter_RANDOM': ('sculpt.mesh_filter', dict(type='RANDOM', strength=1.0)),
+    'pivot_ORIGIN': ('sculpt.set_pivot_position', dict(mode='ORIGIN')),
+    'pivot_UNMASKED': ('sculpt.set_pivot_position', dict(mode='UNMASKED')),
+    'pivot_BORDER': ('sculpt.set_pivot_position', dict(mode='BORDER')),
+    'optimize': ('sculpt.optimize', {}),
+    # Mask
+    'mask_fill': ('paint.mask_flood_fill', dict(mode='VALUE', value=1.0)),
+    'mask_clear': ('paint.mask_flood_fill', dict(mode='VALUE', value=0.0)),
+    'mask_invert': ('paint.mask_flood_fill', dict(mode='INVERT')),
+    'mask_smooth': ('sculpt.mask_filter', dict(filter_type='SMOOTH')),
+    'mask_sharpen': ('sculpt.mask_filter', dict(filter_type='SHARPEN')),
+    'mask_grow': ('sculpt.mask_filter', dict(filter_type='GROW')),
+    'mask_shrink': ('sculpt.mask_filter', dict(filter_type='SHRINK')),
+    'mask_contrast_increase': ('sculpt.mask_filter', dict(filter_type='CONTRAST_INCREASE', auto_iteration_count=False)),
+    'mask_contrast_decrease': ('sculpt.mask_filter', dict(filter_type='CONTRAST_DECREASE', auto_iteration_count=False)),
+    'mask_slice': ('sculpt.paint_mask_slice', dict(fill_holes=False, new_object=False)),
+    'mask_slice_fill': ('sculpt.paint_mask_slice', dict(fill_holes=True, new_object=False)),
+    'mask_from_cavity': ('sculpt.mask_from_cavity', dict(settings_source='OPERATOR')),
+    'mask_from_boundary': ('sculpt.mask_from_boundary', dict(settings_source='OPERATOR', boundary_mode='MESH')),
+    'mask_from_face_sets': ('sculpt.mask_from_boundary', dict(settings_source='OPERATOR', boundary_mode='FACE_SETS')),
+    'mask_random_vertex': ('sculpt.mask_init', dict(mode='RANDOM_PER_VERTEX')),
+    'mask_random_face_set': ('sculpt.mask_init', dict(mode='RANDOM_PER_FACE_SET')),
+    'mask_random_loose': ('sculpt.mask_init', dict(mode='RANDOM_PER_LOOSE_PART')),
+    # Face Sets
+    'fs_from_masked': ('sculpt.face_sets_create', dict(mode='MASKED')),
+    'fs_from_visible': ('sculpt.face_sets_create', dict(mode='VISIBLE')),
+    'fs_from_selection': ('sculpt.face_sets_create', dict(mode='SELECTION')),
+    'fs_init_LOOSE_PARTS': ('sculpt.face_sets_init', dict(mode='LOOSE_PARTS')),
+    'fs_init_FACE_SET_BOUNDARIES': ('sculpt.face_sets_init', dict(mode='FACE_SET_BOUNDARIES')),
+    'fs_init_MATERIALS': ('sculpt.face_sets_init', dict(mode='MATERIALS')),
+    'fs_init_NORMALS': ('sculpt.face_sets_init', dict(mode='NORMALS')),
+    'fs_init_UV_SEAMS': ('sculpt.face_sets_init', dict(mode='UV_SEAMS')),
+    'fs_init_CREASES': ('sculpt.face_sets_init', dict(mode='CREASES')),
+    'fs_init_BEVEL_WEIGHT': ('sculpt.face_sets_init', dict(mode='BEVEL_WEIGHT')),
+    'fs_init_SHARP_EDGES': ('sculpt.face_sets_init', dict(mode='SHARP_EDGES')),
+    'fs_grow': ('sculpt.face_set_edit', dict(mode='GROW')),
+    'fs_shrink': ('sculpt.face_set_edit', dict(mode='SHRINK')),
+    'fs_randomize_colors': ('sculpt.face_sets_randomize_colors', {}),
+}
+
+# Rows that work on the active face set: Blender takes it from under the
+# pointer; here it is the one the last face set tool or brush left active.
+_ACTIVE_FACE_SET = ('fs_toggle_visibility', 'fs_hide_active', 'fair_positions', 'fair_tangency',
+                    'fs_grow', 'fs_shrink')
+
+
+def menu(key):
+    """One row of the Sculpt, Mask or Face Sets menu: Blender's operator with
+    the arguments its menu gives it."""
+    if key not in MENU:
+        raise Refusal("There is no menu row " + repr(key) + ".")
+    name, arguments = MENU[key]
+    arguments = dict(arguments)
+    module, function = name.split('.')
+    operator = getattr(getattr(bpy.ops, module), function)
+    what = operator.get_rna_type().name
+    obj = _require_sculpt_mode(what)
+    if obj.use_dynamic_topology_sculpting and (key.startswith('fs_') or key.startswith('filter_')
+                                               or key in ('to_sphere', 'fair_positions', 'fair_tangency')):
+        raise Refusal(what + " does not work under Dynamic Topology. Turn Dynamic Topology off first.")
+    if key.startswith('mask_'):
+        _ensure_mask_layer(obj)
+    if key in _ACTIVE_FACE_SET:
+        sets = obj.data.attributes.get('.sculpt_face_set')
+        if sets is None:
+            raise Refusal(what + " needs face sets. Use Face Sets ▸ Initialize Face Sets first.")
+        # The newest face set: the one a face set tool has just made.
+        arguments['active_face_set'] = max(d.value for d in sets.data)
+    known = {p.identifier for p in operator.get_rna_type().properties}
+    with counted(), _view_override():
+        result = operator('EXEC_DEFAULT', **{k: v for k, v in arguments.items() if k in known})
+    if 'FINISHED' not in result:
+        raise Refusal("Blender's " + what + " changed nothing here.")
+    _mirror(bpy.context.active_object or obj)
+    return state()
+
+
+def menu_labels():
+    """key -> the name Blender gives the row's operator, which is its undo step."""
+    out = {}
+    for key, (name, _) in MENU.items():
+        module, function = name.split('.')
+        out[key] = getattr(getattr(bpy.ops, module), function).get_rna_type().name
+    return out
+
+
+VISIBILITY = ('SHOW_ALL', 'INVERT', 'HIDE_MASKED')
+
+
+def visibility(action):
+    """Sculpt ▸ Show All, Invert Visible and Hide Masked."""
+    obj = _require_sculpt_mode("Visibility")
+    if action not in VISIBILITY:
+        raise Refusal("Visibility is one of " + ", ".join(VISIBILITY) + ".")
+    with counted(), _view_override():
+        if action == 'SHOW_ALL':
+            result = bpy.ops.paint.hide_show_all(action='SHOW')
+        elif action == 'INVERT':
+            result = bpy.ops.paint.visibility_invert()
+        else:
+            result = bpy.ops.paint.hide_show_masked(action='HIDE')
+    if 'FINISHED' not in result:
+        raise Refusal("Blender changed nothing: there was nothing to show or hide.")
+    _mirror(obj)
+    return state()
+
+
+def mesh_filters():
+    """Mesh Filter's types, as [identifier, name] in Blender's order."""
+    prop = bpy.ops.sculpt.mesh_filter.get_rna_type().properties['type']
+    return [[item.identifier, item.name] for item in prop.enum_items]
+
+
+# Blender's filters whose every mouse move filters the mesh again, on top of
+# the last (`sculpt_mesh_filter_is_continuous`); the others start over from
+# the mesh as it was.
+CONTINUOUS_FILTERS = ('SHARPEN', 'SMOOTH', 'RELAX', 'RELAX_FACE_SETS')
+# A drag's strength: the tool's, by a thousandth for each point to the right
+# (`sculpt_mesh_update_strength`, at Blender's interface scale of 1).
+FILTER_DRAG = 0.001
+
+
+def _mesh_filter_check(kind):
+    obj = _require_sculpt_mode("Mesh Filter")
+    if kind not in [k for k, _ in mesh_filters()]:
+        raise Refusal("Mesh Filter has no type " + repr(kind) + ".")
+    if obj.use_dynamic_topology_sculpting:
+        raise Refusal("Mesh Filter does not work under Dynamic Topology. Turn Dynamic Topology off first.")
+    return obj
+
+
+def mesh_filter(kind, strength):
+    """Mesh Filter at a Strength given outright (`sculpt.mesh_filter`, which
+    takes one when it is executed)."""
+    obj = _mesh_filter_check(kind)
+    with _view_override():
+        _preview_drop()
+    with counted(), _view_override():
+        obj = bpy.context.view_layer.objects.active
+        result = bpy.ops.sculpt.mesh_filter('EXEC_DEFAULT', type=kind, strength=float(strength))
+    if 'FINISHED' not in result:
+        raise Refusal("Blender's Mesh Filter changed nothing here.")
+    _mirror(obj)
+    return state()
+
+
+# A continuous filter's passes are made in at most this many of Blender's
+# steps, each a run of the drag's moves at their mean strength: one step for
+# each pass would hold the mesh once for every move of the pointer.
+FILTER_GROUPS = 12
+
+
+def _mesh_filter_drag(kind, strength, xs, keep=None, groups=FILTER_GROUPS, whole=True):
+    """`whole`: `xs` is the whole drag from its press (a preview hands on the
+    moves it has not shown yet, after the press).
+
+    Blender's Mesh Filter for a drag through `xs` (the 3D View's points,
+    left to right): the filter at the strength the drag has reached, or for a
+    continuous filter one pass for each move of the pointer after `xs[0]`, as
+    its modal makes them. Blender's own replay of those (`event_history`)
+    multiplies by its interface scale, which is 0 with no window drawn, so
+    the passes are made here: runs of moves, each one call that repeats.
+    `keep` is called after each call of a continuous filter, to push it."""
+    def clamped(value):
+        return min(max(value, -10.0), 10.0)
+    if kind not in CONTINUOUS_FILTERS:
+        reached = float(strength) * (xs[-1] - xs[0]) * FILTER_DRAG
+        return bpy.ops.sculpt.mesh_filter('EXEC_DEFAULT', type=kind, strength=clamped(reached))
+    # The move that begins the drag starts Blender's tool and filters
+    # nothing: its passes are the moves after it. Measured in desktop 5.2.1
+    # against the mouse, 15 moves of 20 px: Smooth was 0.65% short of this
+    # with a pass for every move, and the same to the last digit without the
+    # first.
+    if whole:
+        xs = [xs[0]] + list(xs[2:])
+    if len(xs) < 2:
+        return {'CANCELLED'}
+    scale = bpy.context.preferences.system.ui_scale
+    if scale <= 1e-6 and patched():
+        scale = 1.0    # the patched replay takes a scale of 0 as 1
+    if groups != 1 and scale > 1e-6:
+        # With a window drawn Blender's own replay is whole: one call, every
+        # pass at its own strength, from one start (Sharpen keeps what it
+        # measured as the drag began).
+        history = _stroke_elements([(float(x) / scale, 0.0, 1.0, 0.0) for x in xs])
+        return bpy.ops.sculpt.mesh_filter('EXEC_DEFAULT', type=kind, strength=float(strength),
+                                          event_history=history)
+    moves = xs[1:]
+    size = max(1, -(-len(moves) // max(1, groups)))
+    result = {'CANCELLED'}
+    for i in range(0, len(moves), size):
+        run = moves[i:i + size]
+        reached = float(strength) * (sum(run) / len(run) - xs[0]) * FILTER_DRAG
+        result = bpy.ops.sculpt.mesh_filter('EXEC_DEFAULT', type=kind, strength=clamped(reached),
+                                            iteration_count=len(run))
+        if 'FINISHED' in result and keep is not None:
+            keep()
+    return result
+
+
+def mesh_filter_preview(kind, strength, xs):
+    """Mesh Filter shown while its drag is down. `xs`: every x the pointer
+    has been at, from the start. A continuous filter is shown by the passes
+    the new moves add; the others by the filter made again from the start."""
+    obj = _mesh_filter_check(kind)
+    xs = [float(x) for x in xs]
+    if len(xs) < 2:
+        raise Refusal("Drag left or right.")
+    with _view_override():
+        preview = _preview_for(obj, ('mesh_filter', kind, float(strength)))
+        began = time.perf_counter()
+        if kind in CONTINUOUS_FILTERS:
+            # From the second move: the first begins the drag (`_mesh_filter_drag`).
+            done = preview.get('done', 2)
+            if len(xs) > done:
+                _mesh_filter_drag(kind, strength, [xs[0]] + xs[done:], groups=1, whole=False,
+                                  keep=lambda: _preview_keep(preview, "Mesh Filter"))
+                preview['done'] = len(xs)
+        else:
+            if preview['steps']:
+                obj = _preview_back(preview)
+            result = _mesh_filter_drag(kind, strength, xs)
+            if 'FINISHED' in result:
+                _preview_keep(preview, "Mesh Filter")
+        _mirror(obj, final=False)
+        preview['ms'] = round((time.perf_counter() - began) * 1000, 2)
+    return dict(ms=preview['ms'], pushed=bool(preview['steps']), pivot=None)
+
+
+def mesh_filter_drag(kind, strength, xs):
+    """The Mesh Filter tool: Blender's filter for a drag left or right."""
+    obj = _mesh_filter_check(kind)
+    xs = [float(x) for x in xs]
+    if len(xs) < 2:
+        raise Refusal("Drag left or right.")
+    with _view_override():
+        _preview_drop()
+    with counted(), _view_override():
+        obj = bpy.context.view_layer.objects.active
+        result = _mesh_filter_drag(kind, strength, xs,
+                                   keep=lambda: _undo._operator('undo_push', message="Mesh Filter"))
+    if 'FINISHED' not in result:
+        raise Refusal("Blender's Mesh Filter changed nothing here.")
+    _mirror(obj)
+    return state()
+
+
+def cloth_filters():
+    """Cloth Filter's types, Force Axis and Orientation, each as
+    [identifier, name] in Blender's order."""
+    props = bpy.ops.sculpt.cloth_filter.get_rna_type().properties
+    return {name: [[item.identifier, item.name] for item in props[name].enum_items]
+            for name in ('type', 'force_axis', 'orientation')}
+
+
+def _cloth_filter_check(kind):
+    obj = _require_sculpt_mode("Cloth Filter")
+    if not patched():
+        raise Refusal("Cloth Filter is a drag Blender only follows with a mouse, "
+                      "and this Blender has no way to run it from the app.")
+    if kind not in [k for k, _ in cloth_filters()['type']]:
+        raise Refusal("Cloth Filter has no type " + repr(kind) + ".")
+    return obj
+
+
+def _cloth_filter_run(kind, strength, placed, xs, axes='XYZ', orientation='LOCAL', mass=1.0,
+                      damping=0.0, face_sets=False, collisions=False):
+    """Blender's Cloth Filter for a drag that began at `placed` (the region's
+    pixels) and went through `xs`: one step of the simulation for each move
+    after the first, at the strength the drag had reached by it, as the
+    filter's modal makes them."""
+    # As Mesh Filter's: the move that begins the drag makes no step.
+    xs = [xs[0]] + list(xs[2:])
+    history = _stroke_elements([(float(x), float(placed[1]), 1.0, 0.0) for x in xs])
+    history[0]['mouse'] = (float(placed[0]), float(placed[1]))
+    return bpy.ops.sculpt.cloth_filter(
+        'EXEC_DEFAULT', type=kind, strength=min(max(float(strength), -10.0), 10.0),
+        force_axis={axis for axis in 'XYZ' if axis in axes}, orientation=orientation,
+        cloth_mass=float(mass), cloth_damping=float(damping),
+        use_face_sets=bool(face_sets), use_collisions=bool(collisions), event_history=history)
+
+
+def cloth_filter_preview(kind, strength, start, xs, camera, view, **options):
+    """Cloth Filter shown while its drag is down: the simulation run again
+    from the start through every x the pointer has been at (it cannot be
+    picked up where a call left it), in place of the one shown before."""
+    obj = _cloth_filter_check(kind)
+    xs = [float(x) for x in xs]
+    if len(xs) < 2:
+        raise Refusal("Drag left or right.")
+    override, space, region = _aimed("Cloth Filter", start, camera, view)
+    with override:
+        placed = to_region(start, aim(space, space.region_3d, region, camera, view))
+        preview = _preview_for(obj, ('cloth_filter', kind, float(strength), repr(sorted(options.items()))))
+        began = time.perf_counter()
+        if preview['steps']:
+            obj = _preview_back(preview)
+        result = _cloth_filter_run(kind, strength, placed, xs, **options)
+        if 'FINISHED' in result:
+            _preview_keep(preview, "Cloth Filter")
+        _mirror(obj, final=False)
+        preview['ms'] = round((time.perf_counter() - began) * 1000, 2)
+    return dict(ms=preview['ms'], pushed=bool(preview['steps']), pivot=None)
+
+
+def cloth_filter_drag(kind, strength, start, xs, camera, view, **options):
+    """The Cloth Filter tool: Blender's filter for a drag left or right that
+    began at `start` (the 3D View's point)."""
+    obj = _cloth_filter_check(kind)
+    xs = [float(x) for x in xs]
+    if len(xs) < 2:
+        raise Refusal("Drag left or right.")
+    with _view_override():
+        _preview_drop()
+    override, space, region = _aimed("Cloth Filter", start, camera, view)
+    with counted(), override:
+        obj = bpy.context.view_layer.objects.active
+        placed = to_region(start, aim(space, space.region_3d, region, camera, view))
+        result = _cloth_filter_run(kind, strength, placed, xs, **options)
+    if 'FINISHED' not in result:
+        raise Refusal("Blender's Cloth Filter changed nothing here.")
+    _mirror(obj)
+    return state()
+
+
+def color_filters():
+    """Color Filter's types, as [identifier, name] in Blender's order."""
+    prop = bpy.ops.sculpt.color_filter.get_rna_type().properties['type']
+    return [[item.identifier, item.name] for item in prop.enum_items]
+
+
+def _color_filter_check(kind):
+    obj = _require_sculpt_mode("Color Filter")
+    if kind not in [k for k, _ in color_filters()]:
+        raise Refusal("Color Filter has no type " + repr(kind) + ".")
+    if obj.use_dynamic_topology_sculpting:
+        raise Refusal("Color Filter does not work under Dynamic Topology. Turn Dynamic Topology off first.")
+    if active_multires(obj) is not None:
+        raise Refusal("Color Filter does not work on a Multires level.")
+    return obj
+
+
+def _color_filter_run(obj, kind, strength, fill):
+    from mathutils import Color
+    linear = list(Color([min(max(float(c), 0.0), 1.0) for c in fill][:3]).from_srgb_to_scene_linear())
+    if not obj.data.color_attributes:
+        # As a first Paint stroke does: Blender's own colour attribute.
+        obj.data.color_attributes.new('Color', 'FLOAT_COLOR', 'POINT')
+    return bpy.ops.sculpt.color_filter('EXEC_DEFAULT', type=kind,
+                                       strength=min(max(float(strength), -10.0), 10.0), fill_color=linear)
+
+
+def color_filter(kind, strength, fill=(1.0, 1.0, 1.0), drag=None):
+    """The Color Filter tool (`sculpt.color_filter`). `drag`: how far right
+    the drag went, in the 3D View's points — the strength is the tool's by a
+    thousandth of each, as Blender's drag makes it; without it the Strength
+    outright, as Blender's click with Fill. `fill`: Fill's colour, as a
+    picker shows it."""
+    obj = _color_filter_check(kind)
+    if drag is not None:
+        strength = float(strength) * float(drag) * FILTER_DRAG
+    with _view_override():
+        _preview_drop()
+    with counted(), _view_override():
+        obj = bpy.context.view_layer.objects.active
+        result = _color_filter_run(obj, kind, strength, fill)
+    if 'FINISHED' not in result:
+        raise Refusal("Blender's Color Filter changed nothing here.")
+    _mirror(obj)
+    return state()
+
+
+def color_filter_preview(kind, strength, fill, drag):
+    """Color Filter shown while its drag is down: the filter at the strength
+    the drag has reached, in place of the one shown before."""
+    obj = _color_filter_check(kind)
+    with _view_override():
+        preview = _preview_for(obj, ('color_filter', kind, float(strength)))
+        began = time.perf_counter()
+        if preview['steps']:
+            obj = _preview_back(preview)
+        result = _color_filter_run(obj, kind, float(strength) * float(drag) * FILTER_DRAG, fill)
+        if 'FINISHED' in result:
+            _preview_keep(preview, "Color Filter")
+        _mirror(obj, final=False)
+        preview['ms'] = round((time.perf_counter() - began) * 1000, 2)
+    return dict(ms=preview['ms'], pushed=bool(preview['steps']), pivot=None)
+
+
+def _aimed(what, point, camera, view):
+    """The 3D View aimed as the app's, and `point` in its region."""
+    window, area, region = _knife.view3d(what)
+    space = area.spaces.active
+    override = bpy.context.temp_override(window=window, area=area, region=region)
+    return override, space, region
+
+
+FACE_SET_EDIT_MODES = ('GROW', 'SHRINK', 'DELETE_GEOMETRY', 'FAIR_POSITIONS', 'FAIR_TANGENCY')
+
+
+def face_set_edit(point, camera, view, mode='GROW', strength=1.0, modify_hidden=False):
+    """The Edit Face Set tool: Blender's `sculpt.face_set_edit` on the face
+    set under `point` (the 3D View's point, as a stroke's)."""
+    obj = _require_sculpt_mode("Edit Face Set")
+    if mode not in FACE_SET_EDIT_MODES:
+        raise Refusal("Edit Face Set has no mode " + repr(mode) + ".")
+    _require_face_sets(obj)
+    if obj.use_dynamic_topology_sculpting:
+        raise Refusal("Edit Face Set does not work under Dynamic Topology. Turn Dynamic Topology off first.")
+    if active_multires(obj) is not None and mode != 'GROW' and mode != 'SHRINK':
+        raise Refusal("This Edit Face Set mode does not work on a Multires level.")
+    mesh = obj.data
+    attribute = mesh.attributes.get('.sculpt_face_set')
+    if attribute is None:
+        raise Refusal("This mesh has no face sets yet. Make some first: Face Sets \u25b8 Initialize Face Sets.")
+    override, space, region = _aimed("Edit Face Set", point, camera, view)
+    with counted(), override:
+        mapped = aim(space, space.region_3d, region, camera, view)
+        placed = to_region(point, mapped)
+        location = _surface_location(obj, region, space.region_3d, placed)
+        if location is None:
+            raise Refusal("Tap a face set on the mesh.")
+        from mathutils.bvhtree import BVHTree
+        tree = BVHTree.FromPolygons([v.co for v in mesh.vertices], [p.vertices[:] for p in mesh.polygons])
+        _, _, index, _ = tree.find_nearest(location)
+        if index is None:
+            raise Refusal("Tap a face set on the mesh.")
+        face_set = attribute.data[index].value
+        result = bpy.ops.sculpt.face_set_edit('EXEC_DEFAULT', active_face_set=face_set, mode=mode,
+                                              strength=float(strength), modify_hidden=bool(modify_hidden))
+    if 'FINISHED' not in result:
+        raise Refusal("Blender's Edit Face Set changed nothing here.")
+    _mirror(obj)
+    return state()
+
+
+def mask_by_color(point, camera, view, threshold=0.35, contiguous=False, invert=False, preserve=False):
+    """The Mask by Color tool: Blender's `sculpt.mask_by_color` at `point`."""
+    obj = _require_sculpt_mode("Mask by Color")
+    if not obj.data.color_attributes:
+        raise Refusal("Mask by Color reads the mesh's colors, and this mesh has none. Paint some first.")
+    if obj.use_dynamic_topology_sculpting:
+        raise Refusal("Mask by Color does not work under Dynamic Topology. Turn Dynamic Topology off first.")
+    override, space, region = _aimed("Mask by Color", point, camera, view)
+    with counted(), override:
+        mapped = aim(space, space.region_3d, region, camera, view)
+        placed = to_region(point, mapped)
+        if _surface_location(obj, region, space.region_3d, placed) is None:
+            raise Refusal("Tap a color on the mesh.")
+        _ensure_mask_layer(obj)
+        result = bpy.ops.sculpt.mask_by_color(
+            'EXEC_DEFAULT', location=(int(round(placed[0])), int(round(placed[1]))),
+            threshold=float(threshold), contiguous=bool(contiguous), invert=bool(invert),
+            preserve_previous_mask=bool(preserve))
+    if 'FINISHED' not in result:
+        raise Refusal("Blender's Mask by Color changed nothing here.")
+    _mirror(obj)
+    return state()
+
+
+TRANSFORMS = ('MOVE', 'ROTATE', 'SCALE')
+PIVOTS = ('ORIGIN', 'UNMASKED', 'BORDER')
+
+
+def _pivot_world(obj, pivot):
+    """Where `sculpt.set_pivot_position` puts the pivot: the object's origin,
+    or the middle of the unmasked vertices or of the mask's border."""
+    import numpy
+    mesh = obj.data
+    if pivot == 'ORIGIN':
+        return obj.matrix_world.translation.copy()
+    count = len(mesh.vertices)
+    co = numpy.empty(count * 3, dtype=numpy.float32)
+    mesh.vertices.foreach_get('co', co)
+    co = co.reshape(count, 3)
+    mask = mesh.attributes.get('.sculpt_mask')
+    if mask is not None and len(mask.data) == count:
+        values = numpy.empty(count, dtype=numpy.float32)
+        mask.data.foreach_get('value', values)
+        keep = (values < 0.5) if pivot == 'UNMASKED' else (numpy.abs(values - 0.5) < 0.3)
+        if keep.any():
+            co = co[keep]
+    centre = co.mean(axis=0) if len(co) else (0.0, 0.0, 0.0)
+    return obj.matrix_world @ Vector([float(c) for c in centre])
+
+
+def _transform_check(kind, pivot):
+    what = kind.title()
+    obj = _require_sculpt_mode(what)
+    if kind not in TRANSFORMS:
+        raise Refusal("There is no " + what + " tool.")
+    if pivot is not None and pivot not in PIVOTS:
+        raise Refusal("The pivot is ORIGIN, UNMASKED or BORDER, not " + repr(pivot) + ".")
+    if obj.use_dynamic_topology_sculpting:
+        raise Refusal(what + " does not work under Dynamic Topology. Turn Dynamic Topology off first.")
+    if active_multires(obj) is not None:
+        raise Refusal(what + " does not work on a Multires level.")
+    return what, obj
+
+
+def _anchor_step(what):
+    """A Sculpt step under a drag, for its undos to land on.
+
+    A drag is shown by making it, taking it back and making it again, and the
+    pivot is found the same way (`_blender_pivot`). An Undo that lands on a
+    step that is not a Sculpt step reads the scene back from memory, and
+    Blender builds the sculpt session again: measured in desktop 5.2.1, the
+    pivot Set Pivot had put at (2, 0, 0) was back at the origin after one
+    such undo, and a Move whose step the history had not yet finished was
+    gone with it. So when the step below is not a Sculpt step, a Move by
+    nothing is pushed first — a Sculpt step that changes nothing — and
+    joined to the history's step below, as a stroke's anchor dab is
+    (`_anchor`, `_place_anchor`)."""
+    if _below_is_sculpt_step() is not False:
+        return False
+    mark = _undo.mark()
+    result = bpy.ops.transform.translate('EXEC_DEFAULT', value=(0.0, 0.0, 0.0), orient_type='GLOBAL')
+    if 'FINISHED' not in result:
+        return False
+    _undo._operator('undo_push', message=what)
+    if mark is not None and _undo.pushed_since(mark) == 1:
+        _undo.join_current(1)
+    return True
+
+
+def pivot_now():
+    """Blender's sculpt pivot in world space, read from it, or None where it
+    cannot be: the app's Blender has an operator that puts the 3D cursor on
+    the pivot (`sculpt.pivot_to_cursor`, bpy_ios_sculpt.patch), and the cursor
+    is put back."""
+    try:
+        bpy.ops.sculpt.pivot_to_cursor.get_rna_type()
+    except Exception:
+        return None
+    cursor = bpy.context.scene.cursor
+    kept = cursor.location.copy()
+    try:
+        if 'FINISHED' not in bpy.ops.sculpt.pivot_to_cursor():
+            return None
+        return cursor.location.copy()
+    except RuntimeError:
+        return None
+    finally:
+        cursor.location = kept
+
+
+def _blender_pivot(obj, what):
+    """Blender's own sculpt pivot, in world space. It starts at the object's
+    origin, goes where Move takes it and where Sculpt ▸ Set Pivot puts it,
+    and comes back with an undo (`SculptSession::pivot_pos`) — and Python is
+    not shown it. So it is found: the mesh is scaled by two about it, a
+    vertex seen before and after says where it is, and the scale is taken
+    back."""
+    import numpy
+    _require_undo_stack()
+    _anchor_step(what)
+    read = pivot_now()
+    if read is not None:
+        return read
+    mesh = bpy.context.view_layer.objects.active.data
+    count = len(mesh.vertices)
+    if not count:
+        raise Refusal(what + " has no vertices to move.")
+    values = numpy.zeros(count, dtype=numpy.float32)
+    layer = mesh.attributes.get('.sculpt_mask')
+    if layer is not None and len(layer.data) == count:
+        layer.data.foreach_get('value', values)
+    masked = float(values.min())
+    if masked > 0.999:
+        raise Refusal(what + " moves what is not masked, and everything is.")
+    mirrored = [axis for axis, on in enumerate((mesh.use_mirror_x, mesh.use_mirror_y,
+                                                mesh.use_mirror_z)) if on]
+    least = numpy.flatnonzero(values <= masked + 1e-6)
+    index = int(least[0])
+    if mirrored:
+        # Not a vertex on a mirror plane: Blender holds those to the plane.
+        mesh.update()
+        co = numpy.empty(count * 3, dtype=numpy.float32)
+        mesh.vertices.foreach_get('co', co)
+        off = numpy.abs(co.reshape(count, 3)[least][:, mirrored]).min(axis=1)
+        index = int(least[int(off.argmax())])
+    def seen(run):
+        """Where the vertex is before and after `run`, which is taken back."""
+        target = bpy.context.view_layer.objects.active
+        target.data.update()
+        before = target.data.vertices[index].co.copy()
+        mark = _undo.mark()
+        if 'FINISHED' not in run():
+            raise Refusal("Blender's " + what + " changed nothing here.")
+        target = bpy.context.view_layer.objects.active
+        target.data.update()
+        after = target.data.vertices[index].co.copy()
+        _undo._operator('undo_push', message=what)
+        if _undo.pushed_since(mark) != 1:
+            raise Refusal("Blender's undo could not take the pivot's measure back.")
+        _undo_last()
+        return before, after
+
+    before, after = seen(lambda: bpy.ops.transform.resize('EXEC_DEFAULT', value=(2.0, 2.0, 2.0),
+                                                          orient_type='GLOBAL'))
+    local = before - (after - before) / (1.0 - masked)
+    obj = bpy.context.view_layer.objects.active
+    if mirrored:
+        # Under Symmetry Blender transforms each side about the pivot
+        # mirrored onto it, so the scale found the copy on the vertex's side.
+        # A move tells the sides apart: the pivot's own side goes the way
+        # asked, the others its mirror image.
+        nudge = obj.matrix_world.to_3x3() @ Vector((0.01, 0.01, 0.01))
+        before, after = seen(lambda: bpy.ops.transform.translate('EXEC_DEFAULT', value=tuple(nudge),
+                                                                 orient_type='GLOBAL'))
+        obj = bpy.context.view_layer.objects.active
+        for axis in mirrored:
+            if (after - before)[axis] < 0.0:
+                local[axis] = -local[axis]
+    return obj.matrix_world @ local
+
+
+def _transform_apply(kind, what, region, rv3d, a, b, centre, pivot, value=None):
+    """Blender's transform for a drag from `a` to `b` (the region's pixels)
+    about `centre`. Move follows the drag in the view's plane at the pivot's
+    depth; Rotate turns about the view's axis by the angle the drag sweeps
+    around the pivot; Scale by how far it moves from the pivot."""
+    from bpy_extras import view3d_utils
+    if pivot is not None:
+        bpy.ops.sculpt.set_pivot_position('EXEC_DEFAULT', mode=pivot)
+    if value is not None:
+        # A handle of the gizmo: the move, the turn or the factors it worked
+        # out, in world space. `axes`: the gizmo's own, a row each.
+        if kind == 'MOVE':
+            return bpy.ops.transform.translate('EXEC_DEFAULT', value=tuple(value['vector']), orient_type='GLOBAL')
+        if kind == 'ROTATE':
+            matrix = Vector(value['axis']).normalized().to_track_quat('Z', 'Y').to_matrix()
+            return bpy.ops.transform.rotate('EXEC_DEFAULT', value=-float(value['angle']), orient_axis='Z',
+                                            orient_type='GLOBAL', orient_matrix=matrix,
+                                            orient_matrix_type='GLOBAL', center_override=tuple(centre))
+        from mathutils import Matrix
+        return bpy.ops.transform.resize('EXEC_DEFAULT', value=tuple(value['factors']), orient_type='GLOBAL',
+                                        orient_matrix=Matrix(value['axes']).transposed(),
+                                        orient_matrix_type='GLOBAL', center_override=tuple(centre))
+    if kind == 'MOVE':
+        delta = (view3d_utils.region_2d_to_location_3d(region, rv3d, b, centre)
+                 - view3d_utils.region_2d_to_location_3d(region, rv3d, a, centre))
+        if delta.length < 1e-7:
+            raise Refusal("Drag to move.")
+        return bpy.ops.transform.translate('EXEC_DEFAULT', value=tuple(delta), orient_type='GLOBAL')
+    on_screen = view3d_utils.location_3d_to_region_2d(region, rv3d, centre)
+    if on_screen is None:
+        raise Refusal(what + " needs its pivot in view.")
+    ra, rb = a - on_screen, b - on_screen
+    if ra.length < 4.0 or rb.length < 1.0:
+        raise Refusal("Start the drag away from the pivot.")
+    if kind == 'ROTATE':
+        angle = math.atan2(rb.y, rb.x) - math.atan2(ra.y, ra.x)
+        angle = (angle + math.pi) % (2 * math.pi) - math.pi
+        axis = rv3d.view_rotation @ Vector((0.0, 0.0, 1.0))
+        matrix = axis.to_track_quat('Z', 'Y').to_matrix()
+        return bpy.ops.transform.rotate('EXEC_DEFAULT', value=-angle, orient_axis='Z',
+                                        orient_type='GLOBAL', orient_matrix=matrix,
+                                        orient_matrix_type='GLOBAL', center_override=tuple(centre))
+    factor = max(rb.length / ra.length, 1e-3)
+    return bpy.ops.transform.resize('EXEC_DEFAULT', value=(factor, factor, factor),
+                                    orient_type='GLOBAL', center_override=tuple(centre))
+
+
+# The drag being shown as it is made (`transform_preview`, `filter_preview`):
+# the object, what is dragged, and how many of Blender's steps stand on the
+# stack for what is shown.
+_preview = None
+
+
+def _preview_valid(preview):
+    return not preview['steps'] or _undo.pushed_since(preview['mark']) == preview['steps']
+
+
+def _preview_back(preview):
+    """Takes back what the preview shows; the object, as the undo left it."""
+    while preview['steps']:
+        _undo_last()
+        preview['steps'] -= 1
+    return bpy.data.objects.get(preview['object'])
+
+
+def _preview_drop():
+    """Takes the shown drag back: the mesh as it was before it."""
+    global _preview
+    preview, _preview = _preview, None
+    if preview is None or not preview['steps']:
+        return None
+    obj = bpy.data.objects.get(preview['object'])
+    if obj is None or obj.mode != 'SCULPT' or not _preview_valid(preview):
+        return None
+    return _preview_back(preview)
+
+
+def _preview_for(obj, key):
+    """This drag's preview, started if it is another's or the history moved
+    under it (then there is nothing of it to take back)."""
+    global _preview
+    preview = _preview
+    if preview is not None and (preview['object'] != obj.name or preview['key'] != key
+                                or not _preview_valid(preview)):
+        preview = _preview = None
+    if preview is None:
+        _require_undo_stack()
+        _anchor_step(key[0].replace('_', ' ').title())
+        preview = _preview = dict(object=obj.name, key=key, steps=0, mark=_undo.mark(), ms=0.0)
+    return preview
+
+
+def _preview_keep(preview, what):
+    """What an operator just made, as a step the next preview or the drag's
+    end takes back. Run from here, a sculpt operator leaves its step
+    unfinished (`_blenderkit_undo._push_own`), and this push finishes it."""
+    _undo._operator('undo_push', message=what)
+    preview['steps'] += 1
+    if not _preview_valid(preview):
+        preview['steps'] -= 1
+
+
+def transform_preview(kind, start, end, camera, view, pivot=None, value=None):
+    """Move, Rotate or Scale shown while the drag is still down, as Blender
+    shows its own: the transform so far, made in place of the one shown
+    before it. `preview_end` takes it back, and `transform` makes the one
+    that stays. Returns where the pivot is in the 3D View's points."""
+    what, obj = _transform_check(kind, pivot)
+    from bpy_extras import view3d_utils
+    override, space, region = _aimed(what, start, camera, view)
+    with override:
+        mapped = aim(space, space.region_3d, region, camera, view)
+        rv3d = space.region_3d
+        a, b = Vector(to_region(start, mapped)), Vector(to_region(end, mapped))
+        preview = _preview_for(obj, ('transform', kind, pivot))
+        began = time.perf_counter()
+        if preview['steps']:
+            obj = _preview_back(preview)
+        if 'centre' not in preview:
+            preview['centre'] = _pivot_world(obj, pivot) if pivot is not None else _blender_pivot(obj, what)
+            obj = bpy.context.view_layer.objects.active
+        centre = preview['centre']
+        try:
+            result = _transform_apply(kind, what, region, rv3d, a, b, centre, pivot, value)
+        except Refusal:
+            # Back over the start: the mesh as it was, shown.
+            _mirror(obj, final=False)
+            raise
+        if 'FINISHED' in result:
+            _preview_keep(preview, what)
+        _mirror(obj, final=False)
+        preview['ms'] = round((time.perf_counter() - began) * 1000, 2)
+        on_screen = view3d_utils.location_3d_to_region_2d(region, rv3d, centre)
+        scale, W, H, w, h = mapped
+        point = None
+        if on_screen is not None:
+            point = [w / 2.0 + (on_screen.x - W / 2.0) / scale, h / 2.0 - (on_screen.y - H / 2.0) / scale]
+    return dict(pivot=point, ms=preview['ms'], pushed=bool(preview['steps']))
+
+
+def preview_end(show=False):
+    """Ends the shown drag, the mesh back as it was before it. `show`: the
+    viewport gets the mesh back too (a drag given up, with nothing made to
+    follow)."""
+    with _view_override():
+        obj = _preview_drop()
+        if show and obj is not None:
+            _mirror(obj)
+    return dict(dropped=obj is not None)
+
+
+transform_preview_end = preview_end
+
+
+def transform(kind, start, end, camera, view, pivot=None, value=None):
+    """The toolbar's Move, Rotate and Scale in Sculpt Mode, by a drag from
+    `start` to `end` (the 3D View's points): Blender's transform of the
+    unmasked vertices about the sculpt pivot. Move follows the drag in the
+    view's plane; Rotate turns about the view's axis by the angle the drag
+    sweeps around the pivot; Scale by how far it moves from the pivot.
+    `pivot`: None for Blender's pivot where it stands, as Blender's tools
+    use it; or ORIGIN, UNMASKED or BORDER to set it there first."""
+    what, obj = _transform_check(kind, pivot)
+    override, space, region = _aimed(what, start, camera, view)
+    with override:
+        # Before the step is counted: taking the shown drag back and finding
+        # the pivot push steps of their own and take them back.
+        shown = _preview
+        _preview_drop()
+        obj = bpy.context.view_layer.objects.active
+        if pivot is not None:
+            centre = _pivot_world(obj, pivot)
+        elif shown is not None and shown['object'] == obj.name and 'centre' in shown \
+                and shown['key'] == ('transform', kind, pivot):
+            # The pivot the drag was shown about, measured as it began.
+            centre = shown['centre']
+        else:
+            centre = _blender_pivot(obj, what)
+    with counted(), override:
+        obj = bpy.context.view_layer.objects.active
+        mapped = aim(space, space.region_3d, region, camera, view)
+        rv3d = space.region_3d
+        a, b = Vector(to_region(start, mapped)), Vector(to_region(end, mapped))
+        result = _transform_apply(kind, what, region, rv3d, a, b, centre, pivot, value)
+    if 'FINISHED' not in result:
+        raise Refusal("Blender's " + what + " changed nothing here.")
+    _mirror(obj)
+    return state()
+
+
+def set_symmetry(axis, on):
+    """Symmetry ▸ Mirror X, Y or Z: the mesh's own, as Blender's header
+    buttons write it."""
+    obj = _require_sculpt_mode("Symmetry")
+    if axis not in ('x', 'y', 'z'):
+        raise Refusal("Symmetry is on X, Y or Z.")
+    setattr(obj.data, 'use_mirror_' + axis, bool(on))
+    return settings()
+
+
+# The brush's settings the Brush panel writes: name -> (owner, kind).
+BRUSH_SETTINGS = {
+    'direction': 'enum', 'auto_smooth_factor': 'float', 'hardness': 'float',
+    'normal_radius_factor': 'float', 'use_frontface': 'bool', 'use_accumulate': 'bool',
+    'spacing': 'int', 'stroke_method': 'enum', 'curve_distance_falloff_preset': 'enum',
+    'use_automasking_topology': 'bool', 'use_automasking_face_sets': 'bool',
+    'use_automasking_boundary_edges': 'bool', 'plane_offset': 'float', 'normal_weight': 'float',
+}
+
+
+def _enum_items(owner, name):
+    prop = owner.bl_rna.properties[name]
+    return [[item.identifier, item.name] for item in prop.enum_items]
+
+
+def settings():
+    """What the Brush and Symmetry panels show, as Blender holds it. A setting
+    the brush does not use is left out, by whether Blender would draw it."""
+    obj = bpy.context.view_layer.objects.active
+    brush = _brush()
+    report = dict(brush=brush.name if brush is not None else None, values={}, choices={})
+    if obj is not None and obj.type == 'MESH':
+        report['symmetry'] = [bool(obj.data.use_mirror_x), bool(obj.data.use_mirror_y),
+                              bool(obj.data.use_mirror_z)]
+    if brush is None:
+        return report
+    capabilities = getattr(brush, 'sculpt_brush_capabilities', None)
+    hidden = set()
+    if capabilities is not None:
+        if not getattr(capabilities, 'has_auto_smooth', True):
+            hidden.add('auto_smooth_factor')
+        if not getattr(capabilities, 'has_direction', True):
+            hidden.add('direction')
+        if not getattr(capabilities, 'has_accumulate', True):
+            hidden.add('use_accumulate')
+        if not getattr(capabilities, 'has_normal_weight', True):
+            hidden.add('normal_weight')
+        if not getattr(capabilities, 'has_plane_offset', True):
+            hidden.add('plane_offset')
+    for name, kind in BRUSH_SETTINGS.items():
+        if name in hidden or not hasattr(brush, name):
+            continue
+        value = getattr(brush, name)
+        if kind == 'float':
+            prop = brush.bl_rna.properties[name]
+            report['values'][name] = [round(float(value), 4), float(prop.soft_min), float(prop.soft_max)]
+        elif kind == 'int':
+            prop = brush.bl_rna.properties[name]
+            report['values'][name] = [int(value), float(prop.soft_min), float(prop.soft_max)]
+        elif kind == 'bool':
+            report['values'][name] = bool(value)
+        else:
+            items = _settable_items(brush, name, _enum_items(brush, name))
+            if len(items) < 2:
+                # Nothing to choose: Grab's Direction is DEFAULT and nothing
+                # else, and Blender draws no + and - for it. The header drew
+                # them from the property's whole list, and - answered
+                # "enum SUBTRACT not found in ('DEFAULT')" (the user's
+                # picture, 2026-12-03).
+                continue
+            report['values'][name] = value
+            report['choices'][name] = items
+    report['filters'] = mesh_filters()
+    report['colorFilters'] = color_filters()
+    report['clothFilters'] = cloth_filters()
+    report['patched'] = patched()
+    return report
+
+
+def _settable_items(brush, name, items):
+    """The items of an enum setting this brush takes. The property lists
+    every item any brush has; which of them one brush takes is decided as it
+    is set (Direction's items depend on the brush's type), so each is tried
+    and the value put back."""
+    key = (getattr(brush, 'sculpt_brush_type', ''), name, len(items))
+    if key in _SETTABLE:
+        return [item for item in items if (item[0] if isinstance(item, (list, tuple)) else item) in _SETTABLE[key]]
+    kept = getattr(brush, name)
+    valid = []
+    for item in items:
+        identifier = item[0] if isinstance(item, (list, tuple)) else item
+        try:
+            setattr(brush, name, identifier)
+            valid.append(item)
+        except (TypeError, ValueError, AttributeError):
+            pass
+    try:
+        setattr(brush, name, kept)
+    except (TypeError, ValueError, AttributeError):
+        pass
+    _SETTABLE[key] = {item[0] if isinstance(item, (list, tuple)) else item for item in valid}
+    return valid
+
+
+# What `_settable_items` found, by brush type and setting: asked once.
+_SETTABLE = {}
+
+
+def set_brush(name, value):
+    """One of the brush's settings, written as the Brush panel writes it."""
+    _require_sculpt_mode("Brush")
+    brush = _brush()
+    if brush is None:
+        raise Refusal("There is no brush to set.")
+    if name not in BRUSH_SETTINGS or not hasattr(brush, name):
+        raise Refusal("The brush has no setting " + repr(name) + ".")
+    kind = BRUSH_SETTINGS[name]
+    if kind == 'float':
+        value = float(value)
+    elif kind == 'int':
+        value = int(round(float(value)))
+    elif kind == 'bool':
+        value = bool(value)
+    elif value not in [k for k, _ in _enum_items(brush, name)]:
+        raise Refusal(repr(value) + " is not one of this setting's choices.")
+    try:
+        setattr(brush, name, value)
+    except TypeError:
+        raise Refusal(brush.name + " does not take " + repr(value) + " for this setting.") from None
+    return settings()

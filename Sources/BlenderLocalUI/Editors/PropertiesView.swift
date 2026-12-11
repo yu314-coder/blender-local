@@ -29,7 +29,18 @@ struct PropertiesView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            PropertiesTabColumn(selection: $tab, hasActiveObject: scene.active != nil)
+            PropertiesTabColumn(selection: $tab, hasActiveObject: scene.active != nil,
+                                activeType: scene.active?.blenderType)
+                .onChange(of: scene.active?.blenderType) { _, type in
+                    if !tab.applies(to: type) { tab = .object }
+                    #if DEBUG
+                    // `-properties-tab bone` on a scene a launch script makes:
+                    // the tab asked for opens once its object type is active.
+                    if tab == .object, Self.initialTab != .object, Self.initialTab.applies(to: type) {
+                        tab = Self.initialTab
+                    }
+                    #endif
+                }
             BEditorDivider(.vertical)
             content
         }
@@ -95,7 +106,7 @@ struct PropertiesView: View {
             }
 
             switch tab {
-            case .object, .modifiers, .constraints, .data, .material: objectTabs
+            case .object, .modifiers, .constraints, .data, .bone, .boneConstraints, .material: objectTabs
             case .scene:                                sceneTab
             case .render, .output, .world:
                 SceneRenderTabs(tab: tab, scene: scene, session: session, bridge: bridge)
@@ -201,6 +212,20 @@ struct PropertiesView: View {
                             ConstraintsPanel(scene: scene, session: session, bridge: bridge, object: obj)
                         }
 
+                        // Blender's Bone Constraints tab: the active bone's
+                        // stack, in the armature's Pose Mode.
+                        if tab == .boneConstraints {
+                            if let bone = obj.constrainedBone {
+                                ConstraintsPanel(scene: scene, session: session, bridge: bridge, object: obj,
+                                                 bone: bone)
+                            } else {
+                                Text("Bone constraints belong to the active bone in Pose Mode. Switch the armature to Pose Mode and tap a bone.")
+                                    .font(BTheme.Font.ui(12)).foregroundStyle(BTheme.textDim)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.horizontal, 12).padding(.top, 8)
+                            }
+                        }
+
                         if tab == .modifiers {
                         BPanel("Modifiers") {
                             Menu {
@@ -271,6 +296,10 @@ struct PropertiesView: View {
 
                         if tab == .data, let settings = obj.dataSettings {
                         curveOrLatticePanels(obj, settings)
+                        }
+
+                        if tab == .bone, case .armature(let armature)? = obj.dataSettings {
+                        bonePanels(obj, armature)
                         }
 
                         if tab == .data, obj.isGreasePencil {
@@ -437,6 +466,41 @@ struct PropertiesView: View {
             }
         case .text(let text):
             TextDataPanels(session: session, bridge: bridge, object: obj, settings: text)
+        case .armature(let armature):
+            BPanel("Skeleton") {
+                // Blender's Pose Position / Rest Position pair.
+                Menu {
+                    Button("Pose Position") { setData(obj, "pose_position", "'POSE'", undo: "Pose Position") }
+                    Button("Rest Position") { setData(obj, "pose_position", "'REST'", undo: "Rest Position") }
+                } label: {
+                    fieldLabel("Position", armature.posePosition == "REST" ? "Rest Position" : "Pose Position",
+                               dim: false)
+                }
+                labelled("Bones", "\(armature.bones)")
+                if !armature.activeBone.isEmpty { labelled("Active Bone", armature.activeBone) }
+            }
+            BoneCollectionsPanel(session: session, bridge: bridge, object: obj, armature: armature)
+            BPanel("Viewport Display") {
+                flag("Names", on: armature.showNames) { on in
+                    setData(obj, "show_names", on ? "True" : "False", undo: "Names")
+                }
+                flag("Axes", on: armature.showAxes) { on in
+                    setData(obj, "show_axes", on ? "True" : "False", undo: "Axes")
+                }
+                flag("In Front", on: armature.inFront) { on in
+                    bridge?.run(PointsBpy.setInFront(on, object: obj.name), undo: "In Front")
+                }
+                let kinds = [("OCTAHEDRAL", "Octahedral"), ("STICK", "Stick"), ("BBONE", "B-Bone"),
+                             ("ENVELOPE", "Envelope"), ("WIRE", "Wire")]
+                Menu {
+                    ForEach(kinds, id: \.0) { kind in
+                        Button(kind.1) { setData(obj, "display_type", "'\(kind.0)'", undo: "Display As") }
+                    }
+                } label: {
+                    fieldLabel("Display As", kinds.first { $0.0 == armature.displayType }?.1 ?? armature.displayType,
+                               dim: false)
+                }
+            }
         case .lattice(let lattice):
             BPanel("Lattice") {
                 // Greyed out with shape keys, as Blender's are: a write there
@@ -476,6 +540,180 @@ struct PropertiesView: View {
                     setData(obj, "use_outside", on ? "True" : "False", undo: "Outside")
                 }
             }
+        }
+    }
+
+    /// Blender's Bone tab for the active bone: Transform (Head, Tail, Roll and
+    /// Length in Edit Mode, the pose channels otherwise), Relations, Deform.
+    @ViewBuilder
+    private func bonePanels(_ obj: BKObject, _ armature: ArmatureSettings) -> some View {
+        if let bone = armature.bone {
+            let set: (String, String, String) -> Void = { property, value, undo in
+                bridge?.run(PointsBpy.setBone(property, to: value, object: obj.name), undo: undo)
+            }
+            let vector: (String, SIMD3<Float>, String, Float, BNumberField.Unit) -> AnyView = { title, v, property, step, unit in
+                AnyView(ForEach(0..<3, id: \.self) { i in
+                    number(i == 0 ? "\(title) X" : ["", "Y", "Z"][i], v[i], step: step, unit: unit) { x in
+                        var w = v
+                        w[i] = x
+                        set(property, "(\(Self.python(w.x)), \(Self.python(w.y)), \(Self.python(w.z)))", title)
+                    }
+                })
+            }
+            BPanel("Transform") {
+                labelled("Bone", armature.activeBone)
+                if bone.editing {
+                    vector("Head", bone.head, "head", 0.01, .meters)
+                    vector("Tail", bone.tail, "tail", 0.01, .meters)
+                    number("Roll", bone.roll, step: 0.02, unit: .degrees) { set("roll", Self.python($0), "Roll") }
+                    number("Length", bone.length, step: 0.01, unit: .meters, clamp: { max($0, 0) }) {
+                        set("length", Self.python($0), "Length")
+                    }
+                } else {
+                    vector("Location", bone.location, "location", 0.01, .meters)
+                    if bone.rotation.count == 3 {
+                        vector("Rotation", SIMD3(bone.rotation[0], bone.rotation[1], bone.rotation[2]),
+                               "rotation_euler", 0.02, .degrees)
+                    } else if bone.rotation.count == 4 {
+                        let property = bone.rotationMode == "AXIS_ANGLE" ? "rotation_axis_angle" : "rotation_quaternion"
+                        ForEach(0..<4, id: \.self) { i in
+                            number(i == 0 ? "Rotation W" : ["", "X", "Y", "Z"][i], bone.rotation[i], step: 0.01) { x in
+                                var w = bone.rotation
+                                w[i] = x
+                                set(property, "(" + w.map(Self.python).joined(separator: ", ") + ")", "Rotation")
+                            }
+                        }
+                    }
+                    Menu {
+                        ForEach(["QUATERNION", "XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX", "AXIS_ANGLE"], id: \.self) { mode in
+                            Button(Self.rotationModeName(mode)) { set("rotation_mode", "'\(mode)'", "Mode") }
+                        }
+                    } label: {
+                        fieldLabel("Mode", Self.rotationModeName(bone.rotationMode), dim: false)
+                    }
+                    vector("Scale", bone.scale, "scale", 0.01, .none)
+                }
+            }
+            BPanel("Relations") {
+                // Blender greys Parent and Connected out of Edit Mode.
+                Menu {
+                    Button("None") { set("parent", "''", "Parent") }
+                    ForEach(bone.names.filter { $0 != armature.activeBone }, id: \.self) { name in
+                        Button(name) { set("parent", Bpy.quote(name), "Parent") }
+                    }
+                } label: {
+                    fieldLabel("Parent", bone.parent.isEmpty ? "None" : bone.parent, dim: !bone.editing)
+                }
+                .disabled(!bone.editing)
+                flag("Connected", on: bone.connected) { on in
+                    set("use_connect", on ? "True" : "False", "Connected")
+                }
+                .disabled(!bone.editing || bone.parent.isEmpty)
+                .opacity(bone.editing && !bone.parent.isEmpty ? 1 : 0.5)
+                if let on = bone.flag("use_local_location") {
+                    flag("Local Location", on: on) { set("use_local_location", $0 ? "True" : "False", "Local Location") }
+                }
+                if let on = bone.flag("use_inherit_rotation") {
+                    flag("Inherit Rotation", on: on) {
+                        set("use_inherit_rotation", $0 ? "True" : "False", "Inherit Rotation")
+                    }
+                }
+                if let scale = bone.extras["inherit_scale"] {
+                    Menu {
+                        ForEach(Self.inheritScales, id: \.0) { item in
+                            Button(item.1) { set("inherit_scale", "'\(item.0)'", "Inherit Scale") }
+                        }
+                    } label: {
+                        fieldLabel("Inherit Scale", Self.inheritScales.first { $0.0 == scale }?.1 ?? scale, dim: false)
+                    }
+                }
+            }
+            BPanel("Bendy Bones") {
+                if let segments = bone.number("bbone_segments") {
+                    number("Segments", segments, step: 0.05, unit: .count, clamp: { min(max($0.rounded(), 1), 32) }) {
+                        set("bbone_segments", String(Int($0)), "B-Bone Segments")
+                    }
+                }
+            }
+            BPanel("Deform") {
+                flag("Deform", on: bone.deform) { on in set("use_deform", on ? "True" : "False", "Deform") }
+                if let v = bone.number("envelope_distance") {
+                    number("Envelope Distance", v, step: 0.01, unit: .meters, clamp: { max($0, 0) }) {
+                        set("envelope_distance", Self.python($0), "Envelope Deform Distance")
+                    }
+                }
+                if let v = bone.number("envelope_weight") {
+                    number("Envelope Weight", v, step: 0.01, unit: .none, clamp: { max($0, 0) }) {
+                        set("envelope_weight", Self.python($0), "Envelope Deform Weight")
+                    }
+                }
+                if let on = bone.flag("use_envelope_multiply") {
+                    flag("Envelope Multiply", on: on) {
+                        set("use_envelope_multiply", $0 ? "True" : "False", "Multiply Vertex Group with Envelope")
+                    }
+                }
+                if let v = bone.number("head_radius") {
+                    number("Radius Head", v, step: 0.01, unit: .meters, clamp: { max($0, 0) }) {
+                        set("head_radius", Self.python($0), "Envelope Head Radius")
+                    }
+                }
+                if let v = bone.number("tail_radius") {
+                    number("Tail", v, step: 0.01, unit: .meters, clamp: { max($0, 0) }) {
+                        set("tail_radius", Self.python($0), "Envelope Tail Radius")
+                    }
+                }
+            }
+            if !bone.editing, bone.locks("lock_location") != nil {
+                BPanel("Transform Locks") {
+                    ForEach([("Location", "lock_location"), ("Rotation", "lock_rotation"), ("Scale", "lock_scale")],
+                            id: \.1) { row in
+                        if let locks = bone.locks(row.1) {
+                            HStack(spacing: 4) {
+                                Text(row.0).font(BTheme.Font.ui(13)).foregroundStyle(BTheme.text)
+                                Spacer()
+                                ForEach(0..<3, id: \.self) { axis in
+                                    Button {
+                                        var next = locks; next[axis].toggle()
+                                        set(row.1, "(" + next.map { $0 ? "True" : "False" }.joined(separator: ", ") + ")",
+                                            "Lock \(row.0)")
+                                    } label: {
+                                        Image(systemName: locks[axis] ? "lock.fill" : "lock.open")
+                                            .font(.system(size: 12))
+                                            .foregroundStyle(locks[axis] ? Color.white : BTheme.textDim)
+                                            .frame(width: 34, height: 28)
+                                            .background(locks[axis] ? BTheme.select : BTheme.field)
+                                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Lock \(row.0) \(["X", "Y", "Z"][axis])")
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                        }
+                    }
+                }
+            }
+            BPanel("Viewport Display") {
+                if let on = bone.flag("hide") {
+                    flag("Hide", on: on) { set("hide", $0 ? "True" : "False", "Hide") }
+                }
+            }
+        } else {
+            Text("No active bone").font(BTheme.Font.ui(13)).foregroundStyle(BTheme.textDim)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+        }
+    }
+
+    /// `inherit_scale`'s items, in Blender's order and words.
+    private static let inheritScales = [("FULL", "Full"), ("FIX_SHEAR", "Fix Shear"), ("ALIGNED", "Aligned"),
+                                        ("AVERAGE", "Average"), ("NONE", "None"), ("NONE_LEGACY", "None (Legacy)")]
+
+    /// Blender's names for `rotation_mode`.
+    private static func rotationModeName(_ mode: String) -> String {
+        switch mode {
+        case "QUATERNION": return "Quaternion (WXYZ)"
+        case "AXIS_ANGLE": return "Axis Angle"
+        default: return "\(mode) Euler"
         }
     }
 

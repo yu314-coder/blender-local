@@ -35,6 +35,11 @@ struct ScriptingWorkspace: View {
     /// Bumped to put the keyboard at the console prompt.
     @State private var consoleFocusRequest = 0
     /// The editor's text size, kept between launches: ⌘+, ⌘− and ⌘0.
+    /// Where the objects a script adds go: "add" beside what the scene holds
+    /// (the default: a model made at the origin no longer lands inside the
+    /// one already there), "replace" the scene, or "written" (the script
+    /// alone decides). `_blenderkit_place`.
+    @AppStorage("bl_script_new_objects") private var newObjects = "add"
     @AppStorage("bl_editor_font_size") private var editorFontSize = 14
     /// The console's own size, as BenchCode keeps its terminal's apart from
     /// its editor's: ⌘+ sizes whichever of the two has the keyboard.
@@ -44,6 +49,11 @@ struct ScriptingWorkspace: View {
     /// rarely the ones they want for watching.
     @AppStorage("bl_script_hsplit") private var hSplit: Double = 0.52
     @AppStorage("bl_script_vsplit") private var vSplit: Double = 0.62
+    /// On an iPhone held upright: how much of the height the editor takes,
+    /// and which of the two panes under it shows.
+    @AppStorage("bl_script_phone_split") private var phoneSplit: Double = 0.5
+    @State private var phoneShowsTerminal = false
+    @Environment(\.horizontalSizeClass) private var hSize
 
     var body: some View {
         #if DEBUG
@@ -53,7 +63,11 @@ struct ScriptingWorkspace: View {
             controlBar
 
             GeometryReader { outer in
-                HStack(spacing: 0) {
+                // An iPhone held upright: the editor above, and under it the
+                // Showcase or the Terminal, one at a time.
+                let narrow = outer.size.width < 560
+                let layout = narrow ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+                layout {
                     // Editor
                     MonacoScriptEditor(documentID: document.id, source: document.text,
                                        metadata: metadata, controller: editor,
@@ -61,24 +75,47 @@ struct ScriptingWorkspace: View {
                                            draft.text = text
                                            scheduleSave()
                                        }, onRun: run, fontSize: editorFontSize)
-                    .frame(width: outer.size.width * hSplit)
+                    .frame(width: narrow ? nil : outer.size.width * hSplit,
+                           height: narrow ? outer.size.height * phoneSplit : nil)
 
-                    BSplitHandle(.vertical) { delta in
-                        hSplit = min(max(hSplit + delta / outer.size.width, 0.2), 0.8)
+                    if narrow {
+                        BSplitHandle(.horizontal) { delta in
+                            phoneSplit = min(max(phoneSplit + delta / outer.size.height, 0.2), 0.8)
+                        }
+                        Picker("", selection: $phoneShowsTerminal) {
+                            Text("Showcase").tag(false)
+                            Text("Terminal").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, 8).padding(.vertical, 5)
+                        .background(BTheme.header)
+                    } else {
+                        BSplitHandle(.vertical) { delta in
+                            hSplit = min(max(hSplit + delta / outer.size.width, 0.2), 0.8)
+                        }
                     }
 
                     // Preview over console, as ManimStudio stacks preview over
                     // its render log.
                     VStack(spacing: 0) {
-                        preview
-                            .frame(height: outer.size.height * vSplit)
-                        BSplitHandle(.horizontal) { delta in
-                            vSplit = min(max(vSplit + delta / outer.size.height, 0.2), 0.85)
+                        if !narrow || !phoneShowsTerminal {
+                            preview
+                                .frame(height: narrow ? nil : outer.size.height * vSplit)
                         }
+                        if !narrow {
+                            BSplitHandle(.horizontal) { delta in
+                                vSplit = min(max(vSplit + delta / outer.size.height, 0.2), 0.85)
+                            }
+                        }
+                        // The Terminal stays alive behind the Showcase: what
+                        // it printed is still there when it comes back.
                         ConsoleTerminalPane(scene: scene, session: session,
                                             focusRequest: consoleFocusRequest,
                                             fontSize: consoleFontSize)
-
+                            .frame(height: narrow && !phoneShowsTerminal ? 0 : nil)
+                            .opacity(narrow && !phoneShowsTerminal ? 0 : 1)
+                            .allowsHitTesting(!narrow || phoneShowsTerminal)
+                            .accessibilityHidden(narrow && !phoneShowsTerminal)
                     }
                     .frame(maxWidth: .infinity)
                 }
@@ -236,7 +273,7 @@ struct ScriptingWorkspace: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "book").font(.system(size: 11))
-                    Text("Examples").font(BTheme.Font.ui(11))
+                    if hSize != .compact { Text("Examples").font(BTheme.Font.ui(11)) }
                     Image(systemName: "chevron.down").font(.system(size: 7))
                 }
                 .foregroundStyle(BTheme.text)
@@ -251,12 +288,18 @@ struct ScriptingWorkspace: View {
             // could not be changed — while the temp_override warning told
             // people to change it.
             Menu {
+                Picker("New Objects", selection: $newObjects) {
+                    Text("Add Beside the Scene").tag("add")
+                    Text("Replace the Scene").tag("replace")
+                    Text("As the Script Says").tag("written")
+                }
+                .pickerStyle(.menu)
                 Toggle("Run Scripts Off the Main Thread", isOn: $scriptsOffMainThread)
                 Text("Off: scripts run on the main thread, and the interface waits for each one.")
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "gearshape").font(.system(size: 11))
-                    Text("Options").font(BTheme.Font.ui(11))
+                    if hSize != .compact { Text("Options").font(BTheme.Font.ui(11)) }
                     Image(systemName: "chevron.down").font(.system(size: 7))
                 }
                 .foregroundStyle(BTheme.text)
@@ -274,7 +317,8 @@ struct ScriptingWorkspace: View {
                 // ⌘R lives in the Script menu now; a second binding here would
                 // fight it for the key.
                 // Blender's Text editor's Run Script.
-                BPrimaryButton("Run Script", icon: "play.fill", shortcut: "⌘R") { editor.source(run) }
+                BPrimaryButton("Run Script", icon: "play.fill", shortcut: hSize == .compact ? nil : "⌘R") { editor.source(run) }
+                    .fixedSize()
             }
         }
         .padding(.horizontal, 8)
@@ -374,6 +418,8 @@ struct ScriptingWorkspace: View {
                               shading: shading, options: options,
                               onSelectionChange: { _ in })
                 .opacity(showsSceneFromBeforeRun ? 0.45 : 1)
+                .background(MaterialPatternFeeder(scene: scene, session: session, bridge: bridge,
+                                                  on: shading == .material, view: "scripting"))
 
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
@@ -423,10 +469,25 @@ struct ScriptingWorkspace: View {
         }
     }
 
+    /// What follows the script for its New Objects choice. After its last
+    /// line, so an error's line number is still the script's own.
+    static func placing(_ source: String, _ choice: String) -> String {
+        // And one line when the run spent seconds in a long loop of
+        // operator calls (`_blenderkit_context.ops_tip`).
+        let tip = "\n__import__('_blenderkit_context').ops_tip()\n"
+        guard choice == "add" else { return source + tip }
+        return source + "\nimport _blenderkit_place; _blenderkit_place.after()" + tip
+    }
+
     private func run(_ source: String) {
         draft.text = source
         scheduleSave()
-        session.runScript(source, scene: scene)
+        if !session.isRunning {
+            let placing = newObjects == "add" || newObjects == "replace"
+                ? "import _blenderkit_place; _blenderkit_place.before('\(newObjects)')\n" : ""
+            bridge?.run(placing + "__import__('_blenderkit_context').ops_reset()", quiet: true)
+        }
+        session.runScript(Self.placing(source, newObjects), scene: scene)
         // Building something off-camera is the commonest way for a script to
         // look like it did nothing.
         if camera.framesPoorly(scene.objects) {

@@ -303,5 +303,56 @@ extension MetalViewportView.Coordinator {
             self.selectPickToken(tokens, index + 1, pick: pick, shift: shift, view: view, bridge: bridge)
         }
     }
+
+    /// `-object-tap <x,y>|<x,y>|…`: taps in the 3D View in Object Mode, each
+    /// a fraction of the view or a place in the scene `@x,y,z`, through the
+    /// tap gesture's own handling, once a `-eval64` script has finished.
+    /// After each it prints what Blender holds selected beside what the
+    /// viewport shows.
+    func objectTapLaunchIfRequested(tries: Int = 120) {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-object-tap"), i + 1 < args.count else { return }
+        guard tries > 0 else { print("[bk] object-tap: never ready"); fflush(stdout); return }
+        guard let view, view.bounds.width > 0, let bridge = parent.bridge, !bridge.isRunningScript else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.objectTapLaunchIfRequested(tries: tries - 1) }
+            return
+        }
+        let tokens = args[i + 1].split(separator: "|").map(String.init)
+        func step(_ k: Int) {
+            guard k < tokens.count else { print("[bk] object-tap: done"); fflush(stdout); return }
+            if tokens[k] == "grid" {
+                // Which parts of the view a touch reaches: a 12 x 12 grid of
+                // hit tests through the window, as a finger's touch goes.
+                var rows: [String] = []
+                for r in 0..<12 {
+                    var row = ""
+                    for c in 0..<12 {
+                        let p = CGPoint(x: (CGFloat(c) + 0.5) / 12 * view.bounds.width,
+                                        y: (CGFloat(r) + 0.5) / 12 * view.bounds.height)
+                        let hit = view.window?.hitTest(view.convert(p, to: nil), with: nil)
+                        row += hit === view || hit?.isDescendant(of: view) == true ? "#" : "."
+                    }
+                    rows.append(row)
+                }
+                print("[bk] object-tap grid in \(view.bounds.size), frame in window \(view.convert(view.bounds, to: nil)) of \(view.window?.bounds.size ?? .zero):\n" + rows.joined(separator: "\n"))
+                fflush(stdout)
+                step(k + 1)
+                return
+            }
+            if let point = pickPoint(tokens[k], size: view.bounds.size) {
+                tap(at: point, modifiers: [])
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                let held = bridge.capture("print(sorted(o.name for o in bpy.context.selected_objects), "
+                    + "getattr(bpy.context.view_layer.objects.active, 'name', None), bpy.context.mode)")
+                let shown = self.parent.scene.objects.filter { self.parent.scene.selection.contains($0.id) }.map(\.name).sorted()
+                print("[bk] object-tap \(tokens[k]) in \(view.bounds.size): Blender \(held?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "nil"); shown \(shown) active \(self.parent.scene.active?.name ?? "none")")
+                fflush(stdout)
+                step(k + 1)
+            }
+        }
+        // A `-window-size` settles first.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) { step(0) }
+    }
 }
 #endif

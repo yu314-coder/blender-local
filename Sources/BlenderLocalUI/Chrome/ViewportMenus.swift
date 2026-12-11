@@ -117,7 +117,7 @@ enum ViewportMenu: String, CaseIterable {
             title = "Apply"
             rows = apply(v)
         case .deleteObjects:
-            guard v.mode == .object, v.hasActiveObject else { return nil }
+            guard v.mode == .object, v.hasActiveObject || v.hasSelectedObjects else { return nil }
             title = "Delete"
             rows = [.action("Delete") { v.deleteSelected() }]
         case .delete, .merge, .split, .extrude, .vertex, .edge, .face, .normals:
@@ -331,7 +331,7 @@ enum ViewportMenu: String, CaseIterable {
             .action("Paste Objects", icon: "doc.on.clipboard", key: "Ctrl V", enabled: !busy, v.pasteObjects),
             .separator,
             .action("Duplicate Objects", icon: "plus.square.on.square", key: "Shift D",
-                    enabled: !busy && v.hasActiveObject) { v.duplicate() },
+                    enabled: !busy && (v.hasActiveObject || v.hasSelectedObjects)) { v.duplicate() },
             .action("Duplicate Linked", key: "Alt D", enabled: !busy && v.objectRelations.canDuplicate) {
                 v.perform(.duplicateLinked())
             },
@@ -354,7 +354,7 @@ enum ViewportMenu: String, CaseIterable {
             .separator,
             .action("Insert Keyframe", key: "I", enabled: !busy && v.hasActiveObject, v.insertKeyframe),
             .separator,
-            .action("Delete", key: "X", enabled: !busy && v.hasActiveObject) { v.deleteSelected() },
+            .action("Delete", key: "X", enabled: !busy && (v.hasActiveObject || v.hasSelectedObjects)) { v.deleteSelected() },
         ]
         return rows
     }
@@ -372,6 +372,7 @@ enum ViewportMenu: String, CaseIterable {
             },
             .action(ObjectAddition.text.label, icon: ObjectAddition.text.icon) { v.addObject(.text) },
             .separator,
+            .action(ObjectAddition.armature.label, icon: ObjectAddition.armature.icon) { v.addObject(.armature) },
             .action(ObjectAddition.lattice.label, icon: ObjectAddition.lattice.icon) { v.addObject(.lattice) },
             .separator,
             .submenu("Empty", icon: EmptyDisplay.Kind.arrows.icon) {
@@ -437,7 +438,9 @@ enum ViewportMenu: String, CaseIterable {
         return [
             .action("Object", enabled: ok, note: why) { v.perform(.parent(keepTransform: false)) },
             .action("Object (Keep Transform)", enabled: ok) { v.perform(.parent(keepTransform: true)) },
-        ]
+        ] + LastOperator.ArmatureParent.allCases.map { type in
+            .action(type.label, enabled: ok) { v.perform(.parentArmature(type)) }
+        }
     }
 
     /// Object ▸ Parent (`VIEW3D_MT_object_parent`): the parent rows, then the
@@ -588,6 +591,11 @@ enum ViewportMenu: String, CaseIterable {
             if group == .vertex, op == .bevelVertices {
                 rows.append(.action(MeshMenuTools.extrudeToCursor, enabled: !v.isRunning, v.extrudeToCursor))
             }
+            if group == .extrude, op == .spin {
+                for kind in [MeshMenuTools.ExtrudeMove.edges, .vertices] {
+                    rows.append(.action(kind.label, enabled: !v.isRunning) { v.extrudeMove(kind) })
+                }
+            }
             // Blender's separators in its Delete menu: before the dissolves
             // and before Collapse.
             if group == .delete, op == .dissolveVerts || op == .collapseEdgesFaces { rows.append(.separator) }
@@ -620,7 +628,11 @@ enum ViewportMenu: String, CaseIterable {
         let snap = PopupItem.submenu("Snap Vertices", enabled: !off) { snap(v) }
 
         var vertex: [PopupItem] = [.heading("Vertex", icon: "circle.grid.2x2"), .separator,
-                                   row(.subdivide), .separator, row(.bevelVertices)]
+                                   row(.subdivide), .separator,
+                                   .action(MeshMenuTools.ExtrudeMove.vertices.label, enabled: !off) {
+                                       v.extrudeMove(.vertices)
+                                   },
+                                   row(.bevelVertices)]
         if atLeast(2, counts?.vertices) {
             vertex += [.separator, row(.fillFace), row(.connectVertexPath), row(.connectVertexPairs)]
         }
@@ -636,7 +648,11 @@ enum ViewportMenu: String, CaseIterable {
         vertex += [row(.splitSelection, "Split"), separate, row(.dissolveVerts), row(.deleteVertices, "Delete Vertices")]
 
         var edge: [PopupItem] = [.heading("Edge", icon: "line.diagonal"), .separator,
-                                 row(.subdivide), .separator, row(.bevel)]
+                                 row(.subdivide), .separator,
+                                 .action(MeshMenuTools.ExtrudeMove.edges.label, enabled: !off) {
+                                     v.extrudeMove(.edges)
+                                 },
+                                 row(.bevel)]
         if atLeast(2, counts?.edges) { edge.append(row(.bridgeEdgeLoops)) }
         if atLeast(1, counts?.edges) { edge.append(row(.fillFace, "New Face from Edges")) }
         edge += [.separator,

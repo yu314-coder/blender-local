@@ -306,6 +306,21 @@ struct SceneRenderTabs: View {
             }
             frameRate(s)
         }
+        BPanel("Post Processing") {
+            SettingToggle(label: "Compositing", on: s.useCompositing ?? true) {
+                write(RenderSettingsBpy.set("render.use_compositing", bool: $0), undo: "Compositing")
+            }
+            SettingToggle(label: "Sequencer", on: s.useSequencer ?? true) {
+                write(RenderSettingsBpy.set("render.use_sequencer", bool: $0), undo: "Sequencer")
+            }
+        }
+        if s.viewLayerUse == false {
+            BPanel("View Layer") {
+                SettingToggle(label: "Use for Rendering", on: false) {
+                    write("import bpy\nbpy.context.view_layer.use = \($0 ? "True" : "False")", undo: "Use for Rendering")
+                }
+            }
+        }
         BPanel("Frame Range") {
             // The scene's range as the Timeline shows it: the mirror's,
             // set here as the Timeline's Start and End set it.

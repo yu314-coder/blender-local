@@ -841,12 +841,27 @@ public final class BpySession {
         // The chunks arrive on whichever thread the script is running on, and
         // `console` is observable state the interface is reading. Splitting
         // lines is done where the chunk lands; only the append crosses over.
+        // And the append crosses over in batches: one crossing a line made a
+        // script that prints 200,000 lines take 17.7 s, of which the printing
+        // was a tenth of a second. A line after a quiet spell still crosses
+        // at once; lines in a burst wait for the next pump.
         let carrier = LineCarrier()
-        ConsoleStream.sink = { [weak self] chunk in
-            guard let self else { return }
+        let batch = StreamBatch()
+        streamBatch = batch
+        // The main thread takes them as it pumps, sixty times a second in
+        // either kind of run; the script's thread never waits for it.
+        ConsoleStream.drain = { [weak self] in
+            guard let self, let lines = batch.drain() else { return }
+            self.console.append(contentsOf: lines.map { BpyLine(.output, $0) })
+            // A run that prints without end keeps its latest lines only.
+            let streamed = self.console.count - streamStart
+            if streamed > Self.runOutputKept * 2 {
+                self.console.removeSubrange(streamStart..<(self.console.count - Self.runOutputKept))
+            }
+        }
+        ConsoleStream.sink = { chunk in
             let ready = carrier.take(chunk)
-            guard !ready.isEmpty else { return }
-            onMain { for line in ready { self.console.append(BpyLine(.output, line)) } }
+            if !ready.isEmpty { batch.add(ready) }
         }
 
         // Something for the interface to show while nothing is being printed.
@@ -905,10 +920,20 @@ public final class BpySession {
         // copies are replaced by the classified ones rather than joined by
         // them. Replacing rather than never streaming keeps the point of the
         // exercise: the lines were on screen while the script ran.
+        // Lines still waiting to cross are in `output` too.
+        streamBatch?.close()
+        streamBatch = nil
+        ConsoleStream.drain = nil
         if console.count > streamStart {
             console.removeSubrange(streamStart..<console.count)
         }
-        console += output
+        if output.count > Self.runOutputKept {
+            let dropped = output.count - Self.runOutputKept
+            console.append(BpyLine(.info, "… \(dropped.formatted()) earlier lines of this run are not kept"))
+            console += output.suffix(Self.runOutputKept)
+        } else {
+            console += output
+        }
 
         // The last error line is the `SomeError: message` one; earlier lines
         // are the traceback frames.
@@ -1025,6 +1050,11 @@ public final class BpySession {
         gpuStartedOnMainThread = true
         _ = runtime.query(ScriptThread.gpuStart, scene: scene)
     }
+    /// How many of one run's printed lines the console keeps: the terminal
+    /// scrolls back 2,000, and Copy takes them all. 200,000 kept was 40 MB.
+    static let runOutputKept = 20_000
+    /// The running script's printed lines on their way to `console`.
+    @ObservationIgnored private var streamBatch: StreamBatch?
     @ObservationIgnored private var loggedHistoryMode = ""
     @ObservationIgnored private var autosavePolicy = AutosavePolicy()
     @ObservationIgnored private var autosaveCheck: DispatchWorkItem?
@@ -1324,12 +1354,18 @@ public final class BpySession {
             self.runElapsed = (Date().timeIntervalSince(from) * 10).rounded(.down) / 10
         }
 
+        // And takes the printed lines to the console thirty times a second.
+        let drainer = Timer.scheduledTimer(withTimeInterval: 0.033, repeats: true) { _ in
+            ConsoleStream.drain?()
+        }
+
         Self.scriptQueue.async { [weak self] in
             guard let self else { return }
             let output = self.runtime.evaluate(source, scene: scene)
             let elapsed = Date().timeIntervalSince(started)
             DispatchQueue.main.async {
                 ticker.invalidate()
+                drainer.invalidate()
                 ConsoleStream.sink = nil
                 ConsoleStream.tick = nil
                 ConsoleStream.runStarted = nil

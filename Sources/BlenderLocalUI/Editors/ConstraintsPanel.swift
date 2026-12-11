@@ -17,17 +17,22 @@ struct ConstraintsPanel: View {
     var session: BpySession
     var bridge: BpyBridge?
     var object: BKObject
+    /// The pose bone whose stack this is: Blender's Bone Constraints tab.
+    /// Nil for the object's own.
+    var bone: String? = nil
+
+    private var stack: [ObjectConstraint] { bone == nil ? object.constraints : object.boneConstraints }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             addMenu
                 .padding(.horizontal, 10)
                 .padding(.top, 8)
-            ForEach(Array(object.constraints.enumerated()), id: \.element.id) { index, con in
-                ConstraintCard(scene: scene, session: session, bridge: bridge, object: object,
-                               constraint: con, index: index, count: object.constraints.count)
+            ForEach(Array(stack.enumerated()), id: \.element.id) { index, con in
+                ConstraintCard(scene: scene, session: session, bridge: bridge, object: object, bone: bone,
+                               constraint: con, index: index, count: stack.count)
             }
-            if object.constraints.isEmpty {
+            if stack.isEmpty {
                 Text("No constraints")
                     .font(BTheme.Font.ui(13)).foregroundStyle(BTheme.textDim)
                     .padding(.horizontal, 12)
@@ -39,11 +44,12 @@ struct ConstraintsPanel: View {
     /// text="Add Object Constraint")`, in Blender's four columns.
     private var addMenu: some View {
         Menu {
-            ForEach(ConstraintMenu.groups, id: \.title) { group in
+            ForEach(bone == nil ? ConstraintMenu.groups : ConstraintMenu.boneGroups, id: \.title) { group in
                 Section(group.title) {
                     ForEach(group.types, id: \.id) { type in
                         Button(type.label) {
-                            bridge?.run(ConstraintsBpy.add(type.id, to: object.name))
+                            let command = ConstraintsBpy.add(type.id, to: object.name)
+                            bridge?.run(bone.map { ConstraintsBpy.onBone($0, of: object.name, command) } ?? command)
                         }
                     }
                 }
@@ -51,7 +57,7 @@ struct ConstraintsPanel: View {
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "link").font(.system(size: 11))
-                Text("Add Object Constraint").font(BTheme.Font.ui(12))
+                Text(bone == nil ? "Add Object Constraint" : "Add Bone Constraint").font(BTheme.Font.ui(12))
                 Spacer()
             }
             .foregroundStyle(BTheme.text)
@@ -71,6 +77,7 @@ private struct ConstraintCard: View {
     var session: BpySession
     var bridge: BpyBridge?
     var object: BKObject
+    var bone: String?
     var constraint: ObjectConstraint
     var index: Int
     var count: Int
@@ -177,8 +184,28 @@ private struct ConstraintCard: View {
 
     @ViewBuilder
     private func rows(_ kind: ConstraintKind) -> some View {
-        if kind.hasTarget { targetRow }
+        if kind.hasTarget { targetRow; subtargetRow("Bone", key: "subtarget", armature: con.target) }
         switch kind {
+        case .ik:
+            // Blender's Inverse Kinematics panel (`draw_kinematic`).
+            objectRow("Pole Target", property: "pole_target", value: con.string("pole_target"))
+            subtargetRow("Bone", key: "pole_subtarget", armature: con.string("pole_target"))
+            if con.string("pole_target")?.isEmpty == false {
+                number("Pole Angle", key: "pole_angle", value: con.float("pole_angle") ?? 0, step: 0.01,
+                       unit: .degrees)
+            }
+            number("Iterations", key: "iterations", value: con.float("iterations") ?? 500, step: 1,
+                   unit: .count, clamp: { min(max($0.rounded(), 0), 10000) })
+            number("Chain Length", key: "chain_count", value: con.float("chain_count") ?? 0, step: 0.05,
+                   unit: .count, clamp: { min(max($0.rounded(), 0), 255) })
+            flag("Use Tail", "use_tail")
+            flag("Stretch", "use_stretch")
+            flag("Weight Position", "use_location")
+            number("Weight", key: "weight", value: con.float("weight") ?? 1, step: 0.01,
+                   clamp: { min(max($0, 0.01), 1) })
+            flag("Rotation", "use_rotation")
+            number("Orientation Weight", key: "orient_weight", value: con.float("orient_weight") ?? 1, step: 0.01,
+                   clamp: { min(max($0, 0.01), 1) })
         case .copyLocation:
             switches("Axis", [("X", "use_x"), ("Y", "use_y"), ("Z", "use_z")])
             switches("Invert", [("X", "invert_x"), ("Y", "invert_y"), ("Z", "invert_z")])
@@ -260,7 +287,7 @@ private struct ConstraintCard: View {
     private var unmodelled: some View {
         if session.usesRealBlender, let bridge {
             NavigationLink {
-                BlenderDataBrowser(bridge: bridge, startPath: ConstraintsBpy.dataPath(con.name),
+                BlenderDataBrowser(bridge: bridge, startPath: ConstraintsBpy.dataPath(con.name, bone: bone),
                                    revision: session.backendRevision)
             } label: {
                 BLinkRow(icon: "list.bullet.indent", title: "Data API",
@@ -278,10 +305,48 @@ private struct ConstraintCard: View {
 
     // MARK: rows
 
-    /// The Target field: every other object, or a curve for Follow Path.
+    /// An object field other than Target: an IK's Pole Target.
+    private func objectRow(_ label: String, property: String, value: String?) -> some View {
+        let shown = value.flatMap { $0.isEmpty ? nil : $0 }
+        return Menu {
+            Button("None") { send(ConstraintsBpy.setTarget(nil, of: con.name, on: object.name, property: property)) }
+            ForEach(scene.objects.filter { bone != nil || $0.id != object.id }, id: \.id) { other in
+                Button(other.name) {
+                    send(ConstraintsBpy.setTarget(other.name, of: con.name, on: object.name, property: property))
+                }
+            }
+        } label: { fieldLabel(label, shown ?? "None", dim: shown == nil) }
+        .disabled(session.isRunning)
+    }
+
+    /// Blender's Bone field under a target that is an armature: one of its
+    /// bones, or none for the armature itself.
+    @ViewBuilder
+    private func subtargetRow(_ label: String, key: String, armature name: String?) -> some View {
+        if let name, !name.isEmpty, let target = scene.objects.first(where: { $0.name == name }),
+           target.blenderType == "ARMATURE" {
+            let current = con.string(key).flatMap { $0.isEmpty ? nil : $0 }
+            Menu {
+                Button("None") {
+                    send(ConstraintsBpy.set(key, of: con.name, on: object.name, to: "''", undo: label))
+                }
+                ForEach(target.boneNames.filter { !(target.id == object.id && $0 == bone) }, id: \.self) { other in
+                    Button(other) {
+                        send(ConstraintsBpy.set(key, of: con.name, on: object.name, to: Bpy.quote(other), undo: label))
+                    }
+                }
+            } label: { fieldLabel(label, current ?? "None", dim: current == nil) }
+            .disabled(session.isRunning)
+        }
+    }
+
+    /// The Target field: every other object, or a curve for Follow Path. A
+    /// bone's constraint may target its own armature.
     private var targetRow: some View {
         let followPath = con.kind == ConstraintKind.followPath.rawValue
-        let candidates = scene.objects.filter { $0.id != object.id && (!followPath || $0.blenderType == "CURVE") }
+        let candidates = scene.objects.filter {
+            (bone != nil || $0.id != object.id) && (!followPath || $0.blenderType == "CURVE")
+        }
         return Menu {
             Button("None") { send(ConstraintsBpy.setTarget(nil, of: con.name, on: object.name)) }
             ForEach(candidates, id: \.id) { other in
@@ -447,7 +512,7 @@ private struct ConstraintCard: View {
     }
 
     private func send(_ command: BlenderCommand) {
-        bridge?.run(command)
+        bridge?.run(bone.map { ConstraintsBpy.onBone($0, of: object.name, command) } ?? command)
     }
 }
 

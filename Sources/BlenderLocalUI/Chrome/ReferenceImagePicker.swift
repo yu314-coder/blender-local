@@ -41,9 +41,36 @@ struct ReferenceImagePicker: ViewModifier {
     var picked: (ReferenceImages.Kind, Data, String) -> Void
 
     @State private var asking = false
+    @State private var kind: ReferenceImages.Kind = .reference
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: request) { _, now in
+                guard let now else { return }
+                kind = now
+                asking = true
+                request = nil
+            }
+            .modifier(PictureSource(isPresented: $asking, title: kind.label.replacingOccurrences(of: "...", with: ""),
+                                    launchHook: true) { data, name in
+                picked(kind, data, name)
+            })
+    }
+}
+
+/// A picture asked for from Photos or Files — the stand-in for Blender's
+/// file browser wherever a row opens an image: Add ▸ Image's rows and an
+/// Image Texture node's Open.
+struct PictureSource: ViewModifier {
+    @Binding var isPresented: Bool
+    var title: String
+    /// Whether `-reference-photos` opens this one's Photos picker.
+    var launchHook = false
+    /// The picture, read, and the file name it had.
+    var picked: (Data, String) -> Void
+
     @State private var photos = false
     @State private var files = false
-    @State private var kind: ReferenceImages.Kind = .reference
     @State private var selection: PhotosPickerItem?
 
     /// Whether the Photos picker has been asked for yet.
@@ -56,13 +83,7 @@ struct ReferenceImagePicker: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onChange(of: request) { _, now in
-                guard let now else { return }
-                kind = now
-                asking = true
-                request = nil
-            }
-            .confirmationDialog(kind.label.replacingOccurrences(of: "...", with: ""), isPresented: $asking) {
+            .confirmationDialog(title, isPresented: $isPresented) {
                 Button("Photos") { showPhotos() }
                 Button("Files") { files = true }
                 Button("Cancel", role: .cancel) {}
@@ -77,11 +98,10 @@ struct ReferenceImagePicker: ViewModifier {
                     .onChange(of: selection) { _, item in
                         guard let item else { return }
                         selection = nil
-                        let chosen = kind
                         Task { @MainActor in
                             guard let data = try? await item.loadTransferable(type: Data.self) else { return }
                             let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "png"
-                            picked(chosen, data, "Photo.\(ext)")
+                            picked(data, "Photo.\(ext)")
                         }
                     }
                 }
@@ -90,7 +110,7 @@ struct ReferenceImagePicker: ViewModifier {
             // `-reference-photos`: the Photos picker opened 3 s after launch,
             // to be photographed.
             .onAppear {
-                if ProcessInfo.processInfo.arguments.contains("-reference-photos") {
+                if launchHook, ProcessInfo.processInfo.arguments.contains("-reference-photos") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 3) { showPhotos() }
                 }
             }
@@ -100,7 +120,7 @@ struct ReferenceImagePicker: ViewModifier {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 guard let data = try? Data(contentsOf: url) else { return }
-                picked(kind, data, url.lastPathComponent)
+                picked(data, url.lastPathComponent)
             }
     }
 }

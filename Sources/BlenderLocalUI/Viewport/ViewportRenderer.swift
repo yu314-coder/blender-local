@@ -24,6 +24,13 @@ struct PBRUniforms {
     var cameraPos: SIMD4<Float>
 }
 
+/// Matches `struct VolumeUniforms` in Shaders.metal.
+struct VolumeUniforms {
+    var inverseModel: simd_float4x4 = matrix_identity_float4x4
+    var boundsMin: SIMD4<Float> = .zero
+    var invSize: SIMD4<Float> = .zero
+}
+
 /// Matches `struct GridIn`.
 struct GridVertex {
     var position: SIMD3<Float>
@@ -82,6 +89,12 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     private var overlayCapacities = [0, 0, 0]
     private var overlaySlot = 0
 
+    /// Vertex buffers a sculpt chunk replaced, still perhaps being drawn, and
+    /// those the GPU is done with (`recycleVertexBuffers`).
+    private var retiredVertexBuffers: [(BKObject.ID, MTLBuffer)] = []
+    private var spareVertexBuffers: [(BKObject.ID, MTLBuffer)] = []
+    private var lastVertexMove: CFTimeInterval = 0
+
     private struct MeshBuffers {
         var vertex: MTLBuffer
         /// Nil for a mesh with no faces — a wire circle, an unfilled curve —
@@ -107,6 +120,8 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         var shownVertexCount: Int
         var hiddenVertexCount: Int
         var version: Int
+        /// `BKObject.topologyVersion` when these were made.
+        var topology: Int
     }
 
     /// Keyed by object, not by primitive kind: a modifier stack makes each
@@ -117,8 +132,24 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     private var cageCache: [UUID: MeshBuffers] = [:]
     /// Painted textures, re-uploaded when the image's version changes.
     private var textureCache: [UUID: (texture: MTLTexture, version: Int)] = [:]
+    /// Material patterns on the GPU, by their key (`MaterialVolumes`).
+    private var volumeTextures: [String: MTLTexture] = [:]
+    /// Each object's bounding box in its own space, for Generated coordinates.
+    private var boundsCache: [UUID: (version: Int, min: SIMD3<Float>, size: SIMD3<Float>)] = [:]
     private var attributeCache: [UUID: (buffer: MTLBuffer, version: Int)] = [:]
     private var maskCache: [UUID: (buffer: MTLBuffer, version: Int)] = [:]
+    /// Each object's face-set colours, one per triangle (`BKObject.sculptTints`).
+    private var tintCache: [UUID: (buffer: MTLBuffer, version: Int)] = [:]
+
+    private func tintBuffer(for obj: BKObject) -> MTLBuffer? {
+        guard let tints = obj.drawnSculptTints else { return nil }
+        let version = obj.sculptMaskVersion &* 31 &+ obj.topologyVersion
+        if let cached = tintCache[obj.id], cached.version == version { return cached.buffer }
+        guard let buffer = device.makeBuffer(bytes: tints, length: MemoryLayout<Float>.stride * tints.count,
+                                             options: .storageModeShared) else { return nil }
+        tintCache[obj.id] = (buffer, version)
+        return buffer
+    }
     private var linearSampler: MTLSamplerState!
     /// Texture Paint's images and the per-corner UVs they are drawn through.
     private lazy var texturePaint = TexturePaintRenderer(device: device)
@@ -133,13 +164,22 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     /// (GreasePencilPass.swift); set by the 3D View's coordinator, so no
     /// SwiftUI view redraws for it.
     var gpLiveStroke = GPLiveStroke()
-    var shading: ViewportShading = .solid
+    var shading: ViewportShading = .solid {
+        // The patterns' textures are Material Preview's alone.
+        didSet { if shading != .material, !volumeTextures.isEmpty { volumeTextures = [:] } }
+    }
     var options = ViewportOptions()
     /// Which transform gizmo to draw, or nil for none. Set from the active
     /// toolbar tool.
     var gizmoMode: TransformGizmo.Mode?
     /// The handle under the finger or hovering Pencil, drawn in white.
     var gizmoHighlight: TransformGizmo.Handle?
+    /// A second gizmo drawn with the first (Sculpt Mode's Transform tool), and
+    /// whether the highlighted handle is its.
+    var gizmoSecondMode: TransformGizmo.Mode?
+    var gizmoHighlightSecond = false
+    /// The highlighted handle is one of the Transform tool's scale boxes.
+    var gizmoHighlightBoxes = false
     /// The view's size in points. `drawableSize` is in pixels, and the gizmo
     /// must be sized in the same units the touch handlers hit-test in or the
     /// handles land where they are not drawn.
@@ -194,17 +234,26 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
             return try? device.makeRenderPipelineState(descriptor: d)
         }
 
+        // [[primitive_id]] in a fragment function is Apple GPU family 7's
+        // (the A14) and later. On an older iPad the pipeline cannot be made,
+        // and the 3D View would have no renderer: it takes the variant that
+        // gets the triangle from the vertex function (Shaders.metal).
+        var attributeFragment = "attribute_fragment"
+        if ProcessInfo.processInfo.arguments.contains("-no-primitive-id")
+            || pipeline("attribute_vertex", attributeFragment, blend: false) == nil {
+            attributeFragment = "attribute_fragment_flat"
+        }
         guard let mx = pipeline("mesh_vertex", "mesh_fragment", blend: true),
               let m = pipeline("mesh_vertex", "mesh_fragment", blend: false),
               let o = pipeline("outline_vertex", "outline_fragment", blend: false),
               let g = pipeline("grid_vertex", "grid_fragment", blend: true),
               let pt = pipeline("point_vertex", "point_fragment", blend: true),
               let pbr = pipeline("pbr_vertex", "pbr_fragment", blend: false),
-              let attr = pipeline("attribute_vertex", "attribute_fragment", blend: false),
+              let attr = pipeline("attribute_vertex", attributeFragment, blend: false),
               let ms = pipeline("mesh_shaded_vertex", "mesh_fragment", blend: false),
               let msx = pipeline("mesh_shaded_vertex", "mesh_fragment", blend: true),
               let pbrs = pipeline("pbr_shaded_vertex", "pbr_fragment", blend: false),
-              let attrs = pipeline("attribute_shaded_vertex", "attribute_fragment", blend: false)
+              let attrs = pipeline("attribute_shaded_vertex", attributeFragment, blend: false)
         else { return false }
         meshShadedPipeline = ms; meshShadedXrayPipeline = msx
         pbrShadedPipeline = pbrs; attributeShadedPipeline = attrs
@@ -315,6 +364,63 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         return tex
     }
 
+    /// A pattern's 3D texture, uploaded the first time it is drawn; those the
+    /// store let go are let go here.
+    private func volumeTexture(_ key: String) -> MTLTexture? {
+        if volumeTextures.count > MaterialVolumes.byKey.count {
+            volumeTextures = volumeTextures.filter { MaterialVolumes.byKey[$0.key] != nil }
+        }
+        if let cached = volumeTextures[key] { return cached }
+        guard let volume = MaterialVolumes.volume(key) else { return nil }
+        let d = MTLTextureDescriptor()
+        d.textureType = .type3D
+        d.pixelFormat = .rgba8Unorm_srgb
+        d.width = volume.width; d.height = volume.height; d.depth = volume.depth
+        d.usage = .shaderRead
+        guard let tex = device.makeTexture(descriptor: d) else { return nil }
+        volume.bytes.withUnsafeBytes { raw in
+            tex.replace(region: MTLRegionMake3D(0, 0, 0, volume.width, volume.height, volume.depth),
+                        mipmapLevel: 0, slice: 0, withBytes: raw.baseAddress!,
+                        bytesPerRow: volume.width * 4, bytesPerImage: volume.width * volume.height * 4)
+        }
+        volumeTextures[key] = tex
+        return tex
+    }
+
+    /// Binds slot `slot`'s pattern for the PBR fragment, or says there is none.
+    private func bindVolume(for obj: BKObject, slot: Int, encoder: MTLRenderCommandEncoder) {
+        var u = VolumeUniforms()
+        var texture: MTLTexture?
+        if !obj.materialLooks.isEmpty, let key = obj.materialLook(slot: slot).volume,
+           let tex = volumeTexture(key) {
+            let box: (min: SIMD3<Float>, size: SIMD3<Float>)
+            if let cached = boundsCache[obj.id], cached.version == obj.meshVersion {
+                box = (cached.min, cached.size)
+            } else {
+                var lo = SIMD3<Float>(repeating: .infinity), hi = SIMD3<Float>(repeating: -.infinity)
+                for v in obj.mesh.vertices { lo = simd_min(lo, v.position); hi = simd_max(hi, v.position) }
+                if obj.mesh.vertices.isEmpty { lo = .zero; hi = .zero }
+                box = (lo, hi - lo)
+                boundsCache[obj.id] = (obj.meshVersion, box.min, box.size)
+            }
+            let inv = SIMD3<Float>(box.size.x > 1e-6 ? 1 / box.size.x : 0, box.size.y > 1e-6 ? 1 / box.size.y : 0,
+                                   box.size.z > 1e-6 ? 1 / box.size.z : 0)
+            u = VolumeUniforms(inverseModel: obj.modelMatrix.inverse,
+                               boundsMin: SIMD4(box.min.x, box.min.y, box.min.z, 0),
+                               invSize: SIMD4(inv.x, inv.y, inv.z, 1))
+            texture = tex
+        }
+        encoder.setFragmentTexture(texture, index: 1)
+        encoder.setFragmentBytes(&u, length: MemoryLayout<VolumeUniforms>.stride, index: 2)
+    }
+
+    /// The PBR fragment with no pattern: what a pass that has none binds.
+    static func bindNoVolume(_ encoder: MTLRenderCommandEncoder) {
+        var u = VolumeUniforms()
+        encoder.setFragmentTexture(nil, index: 1)
+        encoder.setFragmentBytes(&u, length: MemoryLayout<VolumeUniforms>.stride, index: 2)
+    }
+
     /// One float4 per vertex: the colour attribute directly, or Blender's
     /// blue-to-red weight ramp. Rebuilt when the paint version changes.
     private func attributeBuffer(for obj: BKObject) -> MTLBuffer? {
@@ -338,15 +444,51 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         return buffer
     }
 
-    /// One float4 per vertex for a sculpt mask: `surface` darkened by 0.75 of
-    /// the mask, or nil when the object has no mask to draw.
+    /// A face set's colour: a saturated hue, as Blender's overlay picks one
+    /// per set.
+    private static func faceSetColour(hue: Float) -> SIMD3<Float> {
+        let h = hue * 6, x = 1 - abs(h.truncatingRemainder(dividingBy: 2) - 1)
+        let rgb: SIMD3<Float>
+        switch Int(h) {
+        case 0: rgb = SIMD3(1, x, 0)
+        case 1: rgb = SIMD3(x, 1, 0)
+        case 2: rgb = SIMD3(0, 1, x)
+        case 3: rgb = SIMD3(0, x, 1)
+        case 4: rgb = SIMD3(x, 0, 1)
+        default: rgb = SIMD3(1, 0, x)
+        }
+        // Saturation 0.6, value 0.9.
+        return (rgb * 0.6 + SIMD3<Float>(repeating: 0.4)) * 0.9
+    }
+
+    /// One float4 per vertex for Sculpt Mode's surface: the colour attribute
+    /// the Paint brushes paint (else `surface`), tinted by its face set and
+    /// darkened by 0.75 of the mask — or nil when the object has none of the
+    /// three to draw.
     private func maskBuffer(for obj: BKObject, surface: SIMD4<Float>) -> MTLBuffer? {
-        guard let mask = obj.drawnSculptMask else { return nil }
-        let version = obj.sculptMaskVersion &* 31 &+ obj.meshVersion
+        let mask = obj.drawnSculptMask
+        let painted = obj.vertexColours.count == obj.mesh.vertices.count && !obj.vertexColours.isEmpty
+            ? obj.vertexColours : nil
+        guard mask != nil || painted != nil else { return nil }
+        let version = (obj.sculptMaskVersion &* 31 &+ obj.topologyVersion) &* 31 &+ obj.textureVersion
         if let cached = maskCache[obj.id], cached.version == version { return cached.buffer }
-        let colours = mask.map { m -> SIMD4<Float> in
+        // A mask value is 2 * face set + mask (`_blenderkit_sculpt.push_mask`):
+        // the face set tints the surface as Blender's Face Sets overlay does
+        // (a hue per set, the first one left white), and the mask darkens it.
+        let count = obj.mesh.vertices.count
+        let colours = (0..<count).map { i -> SIMD4<Float> in
+            let value = mask?[i] ?? 0
+            let set = Int(max(value, 0) / 2)
+            let m = max(value, 0) - Float(set * 2)
+            var base = SIMD3<Float>(surface.x, surface.y, surface.z)
+            if let painted { base = SIMD3(painted[i].x, painted[i].y, painted[i].z) }
+            if set > 1 {
+                let hue = (Float(set) * 0.61803398875).truncatingRemainder(dividingBy: 1)
+                let tint = Self.faceSetColour(hue: hue)
+                base = base * 0.45 + tint * 0.55
+            }
             let shade = 1 - 0.75 * min(max(m, 0), 1)
-            return SIMD4(surface.x * shade, surface.y * shade, surface.z * shade, 1)
+            return SIMD4(base.x * shade, base.y * shade, base.z * shade, 1)
         }
         guard !colours.isEmpty,
               let buffer = device.makeBuffer(bytes: colours,
@@ -380,12 +522,54 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         let realEdgeCount = (obj.editTopology?.realEdges.count ?? 0) * 2
         // Hiding vertices changes neither the mesh's version nor its edges.
         let hiddenVertexCount = obj.editTopology?.hiddenVertices.count ?? 0
-        if let cached = meshCache[obj.id], cached.version == obj.meshVersion,
+        // The edges go to the GPU when something draws them: Wireframe
+        // shading, Edit Mode's overlay, a mesh with no faces. A Solid view
+        // draws none, and a third of the triangles' own bytes sat there for
+        // every mesh (9 MB for a 378,008-vertex one).
+        let drawsEdges = obj.mesh.indices.isEmpty || shading == .wireframe
+            || (scene.mode == .edit && obj.id == scene.activeID)
+        if var cached = meshCache[obj.id], cached.version == obj.meshVersion,
            cached.realEdgeCount == realEdgeCount, cached.hiddenVertexCount == hiddenVertexCount {
+            if drawsEdges, cached.edges == nil, !obj.mesh.edges.isEmpty {
+                cached.edges = device.makeBuffer(bytes: obj.mesh.edges,
+                                                 length: MemoryLayout<UInt32>.stride * obj.mesh.edges.count,
+                                                 options: .storageModeShared)
+                meshCache[obj.id] = cached
+            }
             return cached
         }
+        // Only the vertices moved (a sculpt stroke's chunk): the triangles,
+        // edges and seams on the GPU are still this mesh's, and making them
+        // again copied 15 MB a chunk beside the vertices' 18 on a
+        // 378,008-vertex mesh. A new vertex buffer and not the old one
+        // written over, which a frame still being drawn may be reading.
+        if var moved = meshCache[obj.id], moved.topology == obj.topologyVersion,
+           moved.realEdgeCount == realEdgeCount, moved.hiddenVertexCount == hiddenVertexCount,
+           moved.count == obj.mesh.indices.count, moved.edgeCount == obj.mesh.edges.count,
+           moved.vertex.length == MemoryLayout<MeshVertex>.stride * obj.mesh.vertices.count,
+           let vb = movedVertexBuffer(for: obj, length: moved.vertex.length) {
+            retiredVertexBuffers.append((obj.id, moved.vertex))
+            if retiredVertexBuffers.count > 6 { retiredVertexBuffers.removeFirst() }
+            moved.vertex = vb
+            if drawsEdges, moved.edges == nil, !obj.mesh.edges.isEmpty {
+                moved.edges = device.makeBuffer(bytes: obj.mesh.edges,
+                                                length: MemoryLayout<UInt32>.stride * obj.mesh.edges.count,
+                                                options: .storageModeShared)
+            }
+            // A flat mesh's faces (`.faceGeometry`) are the stroke's: the
+            // buffer made for them at its first chunk serves every later one.
+            if !(obj.mesh.shadingDomain == .faceGeometry && obj.mesh.shadingFits
+                 && moved.shadingDomain == MeshData.ShadingDomain.faceGeometry.rawValue
+                 && moved.shading?.length == 4 * obj.mesh.shadingFaces.count) {
+                moved.shading = shadingBuffer(obj.mesh)
+            }
+            moved.shadingDomain = moved.shading == nil ? 0 : obj.mesh.shadingDomain.rawValue
+            moved.version = obj.meshVersion
+            meshCache[obj.id] = moved
+            return moved
+        }
         guard let entry = makeBuffers(for: obj, mesh: obj.mesh, realEdgeCount: realEdgeCount,
-                                      hiddenVertexCount: hiddenVertexCount)
+                                      hiddenVertexCount: hiddenVertexCount, edges: drawsEdges)
         else { return nil }
         meshCache[obj.id] = entry
 
@@ -398,8 +582,56 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         return entry
     }
 
+    /// A vertex buffer holding `obj`'s moved vertices: one the GPU has finished
+    /// with when there is one, written over, and a new one otherwise. A
+    /// stroke's chunks made and freed a whole buffer each (48 MB on a
+    /// million vertices), every page of it faulted in before the copy.
+    private func movedVertexBuffer(for obj: BKObject, length: Int) -> MTLBuffer? {
+        lastVertexMove = CACurrentMediaTime()
+        if let at = spareVertexBuffers.firstIndex(where: { $0.0 == obj.id && $0.1.length == length }) {
+            let buffer = spareVertexBuffers.remove(at: at).1
+            obj.mesh.vertices.withUnsafeBytes { buffer.contents().copyMemory(from: $0.baseAddress!, byteCount: length) }
+            return buffer
+        }
+        return device.makeBuffer(bytes: obj.mesh.vertices, length: length, options: .storageModeShared)
+    }
+
+    /// Hands the vertex buffers a stroke replaced back for reuse once the GPU
+    /// has drawn `commands`, the frame after the last that read them: one
+    /// queue runs its frames in order. A second after the last chunk they are
+    /// let go.
+    private func recycleVertexBuffers(after commands: MTLCommandBuffer) {
+        if !spareVertexBuffers.isEmpty, CACurrentMediaTime() - lastVertexMove > 1 { spareVertexBuffers.removeAll() }
+        guard !retiredVertexBuffers.isEmpty else { return }
+        let retired = retiredVertexBuffers
+        retiredVertexBuffers.removeAll()
+        commands.addCompletedHandler { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self, CACurrentMediaTime() - self.lastVertexMove <= 1 else { return }
+                self.spareVertexBuffers.append(contentsOf: retired)
+                if self.spareVertexBuffers.count > 2 {
+                    self.spareVertexBuffers.removeFirst(self.spareVertexBuffers.count - 2)
+                }
+            }
+        }
+    }
+
+    /// What the corner-by-corner draw reads at buffer 5: Blender's normals,
+    /// or for `.faceGeometry` the faces the GPU works them out from. Nil for
+    /// a mesh drawn by its vertex normals.
+    private func shadingBuffer(_ mesh: MeshData) -> MTLBuffer? {
+        guard mesh.shadingFits else { return nil }
+        if mesh.shadingDomain == .faceGeometry {
+            return device.makeBuffer(bytes: mesh.shadingFaces, length: 4 * mesh.shadingFaces.count,
+                                     options: .storageModeShared)
+        }
+        return device.makeBuffer(bytes: mesh.shadingNormals,
+                                 length: MemoryLayout<Float>.stride * mesh.shadingNormals.count,
+                                 options: .storageModeShared)
+    }
+
     private func makeBuffers(for obj: BKObject, mesh: MeshData, realEdgeCount: Int,
-                             hiddenVertexCount: Int) -> MeshBuffers? {
+                             hiddenVertexCount: Int, edges: Bool = true) -> MeshBuffers? {
         guard !mesh.vertices.isEmpty, !mesh.indices.isEmpty || !mesh.edges.isEmpty,
               let vb = device.makeBuffer(bytes: mesh.vertices,
                                          length: MemoryLayout<MeshVertex>.stride * mesh.vertices.count,
@@ -411,7 +643,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                                 options: .storageModeShared)
         if !mesh.indices.isEmpty && ib == nil { return nil }
 
-        let eb = mesh.edges.isEmpty ? nil
+        let eb = mesh.edges.isEmpty || !edges ? nil
             : device.makeBuffer(bytes: mesh.edges,
                                 length: MemoryLayout<UInt32>.stride * mesh.edges.count,
                                 options: .storageModeShared)
@@ -419,7 +651,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         var real: [UInt32] = []
         if let topology = obj.editTopology, !topology.realEdges.isEmpty {
             real.reserveCapacity(realEdgeCount)
-            for e in topology.realEdges.sorted() where e * 2 + 1 < mesh.edges.count {
+            for e in EditSelection.EdgeMatch.sorted(topology.realEdges) where e * 2 + 1 < mesh.edges.count {
                 real += [mesh.edges[e * 2], mesh.edges[e * 2 + 1]]
             }
         }
@@ -436,11 +668,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                                 options: .storageModeShared)
 
         // Blender's face or corner normals, when it shades this mesh by them.
-        let shading = mesh.shadingFits
-            ? device.makeBuffer(bytes: mesh.shadingNormals,
-                                length: MemoryLayout<Float>.stride * mesh.shadingNormals.count,
-                                options: .storageModeShared)
-            : nil
+        let shading = shadingBuffer(mesh)
 
         var shown: [UInt32] = []
         if let hidden = obj.editTopology?.hiddenVertices, !hidden.isEmpty {
@@ -458,7 +686,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                            seams: seamBuffer, seamCount: seamBuffer == nil ? 0 : mesh.seamEdges.count,
                            shownVertices: sb, shownVertexCount: shown.count,
                            hiddenVertexCount: hiddenVertexCount,
-                           version: obj.meshVersion)
+                           version: obj.meshVersion, topology: obj.topologyVersion)
     }
 
     /// Draws `b`'s triangles with the pipeline bound: indexed, by the vertex
@@ -505,7 +733,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     /// mesh, the triangles' slots or the number of slots change.
     private func slotRuns(for obj: BKObject) -> [SlotRun]? {
         guard obj.materialLooks.count > 1, !obj.triangleSlots.isEmpty else { return nil }
-        if let cached = slotRunCache[obj.id], cached.mesh == obj.meshVersion,
+        if let cached = slotRunCache[obj.id], cached.mesh == obj.topologyVersion,
            cached.slots == obj.materialSlotsVersion, cached.looks == obj.materialLooks.count {
             return cached.runs.isEmpty ? nil : cached.runs
         }
@@ -528,7 +756,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
             else { return nil }
             return SlotRun(slot: run.slot, vertices: vb, corners: cb, count: vertices.count)
         }
-        slotRunCache[obj.id] = (obj.meshVersion, obj.materialSlotsVersion, obj.materialLooks.count, runs)
+        slotRunCache[obj.id] = (obj.topologyVersion, obj.materialSlotsVersion, obj.materialLooks.count, runs)
         if slotRunCache.count > scene.objects.count * 2 {
             let live = Set(scene.objects.map(\.id))
             slotRunCache = slotRunCache.filter { live.contains($0.key) }
@@ -657,6 +885,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         lastDrawableWidth = view.drawableSize.width
         #endif
         let frame = encodeFrame(encoder, size: view.drawableSize)
+        recycleVertexBuffers(after: commands)
         // Test All Features reads a feature's time to this frame, and a drag's
         // frame times from these (`FrameClock`); when it is recording, the
         // time the frame reached the screen too.
@@ -726,7 +955,8 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
             encoder.setRenderPipelineState(outlinePipeline)
             encoder.setDepthStencilState(gridDepthState)
             encoder.setCullMode(.none)
-            for obj in scene.objects where obj.visible {
+            let edited = scene.mode == .edit && !(scene.active?.editsPoints ?? true) ? scene.activeID : nil
+            for obj in scene.objects where obj.visible && obj.id != edited {
                 guard let b = buffers(for: obj), let edges = b.edges else { continue }
                 let selected = scene.selection.contains(obj.id)
                 let colour: SIMD4<Float> = selected
@@ -745,6 +975,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                                               indexType: .uint32, indexBuffer: edges,
                                               indexBufferOffset: 0)
             }
+            drawEditOverlay(encoder, viewProjection: viewProjection)
             drawEditedPoints(encoder, viewProjection: viewProjection)
             drawGreasePencil(encoder, viewProjection: viewProjection, drawableSize: size)
             drawImageEmpties(images, pass: .blended, encoder: encoder, viewProjection: viewProjection)
@@ -752,36 +983,68 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
             return (viewProjection, false)
         }
 
-        // ---- selection outlines (back faces of a slightly inflated hull)
-        encoder.setRenderPipelineState(outlinePipeline)
-        encoder.setDepthStencilState(depthState)
-        encoder.setCullMode(.front)
-        for obj in scene.objects where obj.visible
-            && (scene.selection.contains(obj.id) || obj.id == scene.hoveredID) {
-            // A wire object has no hull to inflate; `drawWires` colours its
-            // lines instead, as Blender does.
-            guard let b = buffers(for: obj), let index = b.index else { continue }
-            encoder.setFrontFacing(Self.frontFacing(obj.modelMatrix))
-            let isActive = obj.id == scene.activeID
-            let isSelected = scene.selection.contains(obj.id)
-            // A hovered-but-unselected object gets a dimmer rim, so the Pencil
-            // shows what it is about to hit without implying a selection.
-            let colour: SIMD4<Float> = !isSelected
-                ? SIMD4(1.000, 0.627, 0.157, 0.45)
-                : (isActive ? SIMD4(1.000, 0.627, 0.157, 1)    // BTheme.active  #FFA028
-                            : SIMD4(0.929, 0.341, 0.000, 1))   // BTheme.select  #ED5700
-            var u = Uniforms(viewProjection: viewProjection,
-                             model: obj.modelMatrix,
-                             normalMatrix: obj.modelMatrix.inverse.transpose,
-                             baseColor: colour,
-                             params: SIMD4(0.0018, camera.distance, 0, 0))
-            encoder.setVertexBuffer(b.vertex, offset: 0, index: 0)
-            encoder.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
-            encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
-            encoder.drawIndexedPrimitives(type: .triangle, indexCount: b.count,
-                                          indexType: .uint32, indexBuffer: index,
-                                          indexBufferOffset: 0)
+        // ---- selection outlines (back faces of a slightly inflated hull).
+        // Solid shading draws them here and the surfaces over them. X-Ray's
+        // surfaces are see-through and write no depth, so the hull showed
+        // through them: a selected object was filled with the outline's
+        // colour and hid whatever was behind it, a reference image included
+        // (a GitHub report, December 9). There the outlines come after the
+        // surfaces, each behind its own object's depth.
+        func drawSelectionOutlines() {
+            encoder.setRenderPipelineState(outlinePipeline)
+            encoder.setDepthStencilState(depthState)
+            encoder.setCullMode(.front)
+            for obj in scene.objects where obj.visible
+                && (scene.selection.contains(obj.id) || obj.id == scene.hoveredID) {
+                // A wire object has no hull to inflate; `drawWires` colours its
+                // lines instead, as Blender does.
+                guard let b = buffers(for: obj), let index = b.index else { continue }
+                // Blender draws no outline round the object being sculpted or
+                // painted. Here it ran across whatever a brush had pulled out.
+                if obj.id == scene.activeID,
+                   [.sculpt, .vertexPaint, .weightPaint, .texturePaint].contains(scene.mode) { continue }
+                encoder.setFrontFacing(Self.frontFacing(obj.modelMatrix))
+                let isActive = obj.id == scene.activeID
+                let isSelected = scene.selection.contains(obj.id)
+                // A hovered-but-unselected object gets a dimmer rim, so the Pencil
+                // shows what it is about to hit without implying a selection.
+                let colour: SIMD4<Float> = !isSelected
+                    ? SIMD4(1.000, 0.627, 0.157, 0.45)
+                    : (isActive ? SIMD4(1.000, 0.627, 0.157, 1)    // BTheme.active  #FFA028
+                                : SIMD4(0.929, 0.341, 0.000, 1))   // BTheme.select  #ED5700
+                encoder.setVertexBuffer(b.vertex, offset: 0, index: 0)
+                if options.xray {
+                    // The surface's depth alone (alpha 0 through the blended
+                    // pipeline), so the hull behind it is hidden as a solid
+                    // surface hides it and only the rim is left.
+                    var clear = Uniforms(viewProjection: viewProjection,
+                                         model: obj.modelMatrix,
+                                         normalMatrix: obj.modelMatrix.inverse.transpose,
+                                         baseColor: .zero,
+                                         params: SIMD4(0, camera.distance, 0, 0))
+                    encoder.setRenderPipelineState(meshXrayPipeline)
+                    encoder.setCullMode(.none)
+                    encoder.setVertexBytes(&clear, length: MemoryLayout<Uniforms>.stride, index: 1)
+                    encoder.setFragmentBytes(&clear, length: MemoryLayout<Uniforms>.stride, index: 1)
+                    encoder.drawIndexedPrimitives(type: .triangle, indexCount: b.count,
+                                                  indexType: .uint32, indexBuffer: index,
+                                                  indexBufferOffset: 0)
+                    encoder.setRenderPipelineState(outlinePipeline)
+                    encoder.setCullMode(.front)
+                }
+                var u = Uniforms(viewProjection: viewProjection,
+                                 model: obj.modelMatrix,
+                                 normalMatrix: obj.modelMatrix.inverse.transpose,
+                                 baseColor: colour,
+                                 params: SIMD4(0.0018, camera.distance, 0, 0))
+                encoder.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+                encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+                encoder.drawIndexedPrimitives(type: .triangle, indexCount: b.count,
+                                              indexType: .uint32, indexBuffer: index,
+                                              indexBufferOffset: 0)
+            }
         }
+        if !options.xray { drawSelectionOutlines() }
 
         // ---- Material Preview: the real PBR pass
         if shading == .material && !options.xray {
@@ -792,8 +1055,10 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
             for obj in scene.objects where obj.visible {
                 guard let b = buffers(for: obj), let index = b.index else { continue }
                 encoder.setFrontFacing(Self.frontFacing(obj.modelMatrix))
+                Self.bindNoVolume(encoder)
                 if texturePaint.drawMaterial(obj, vertices: b.vertex, encoder: encoder, viewProjection: viewProjection, eye: eye, cameraDistance: camera.distance, resume: pbrPipeline) { continue }
                 let albedo = texture(for: obj)
+                if albedo == nil { bindVolume(for: obj, slot: obj.soleSlot, encoder: encoder) }
                 var u = Self.pbrUniforms(for: obj, slot: obj.soleSlot, viewProjection: viewProjection,
                                          cameraDistance: camera.distance, eye: eye, textured: albedo != nil)
                 encoder.setFragmentTexture(albedo, index: 0)
@@ -809,6 +1074,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                         var su = Self.pbrUniforms(for: obj, slot: slot, viewProjection: viewProjection,
                                                   cameraDistance: camera.distance, eye: eye,
                                                   textured: albedo != nil)
+                        if albedo == nil { self.bindVolume(for: obj, slot: slot, encoder: encoder) }
                         encoder.setVertexBytes(&su, length: MemoryLayout<PBRUniforms>.stride, index: 1)
                         encoder.setFragmentBytes(&su, length: MemoryLayout<PBRUniforms>.stride, index: 1)
                     }
@@ -842,11 +1108,12 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                                  model: obj.modelMatrix,
                                  normalMatrix: obj.modelMatrix.inverse.transpose,
                                  baseColor: .one,
-                                 params: SIMD4(0, camera.distance, 0, 0))
+                                 params: SIMD4(0, camera.distance, 0, 1))   // w: the paint modes' own lighter shading
                 encoder.setVertexBuffer(b.vertex, offset: 0, index: 0)
                 encoder.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
                 encoder.setVertexBuffer(colours, offset: 0, index: 2)
                 encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+                encoder.setFragmentBuffer(colours, offset: 0, index: 3)   // declared, not read here
                 drawSurface(b, index: index, encoder: encoder, shaded: attributeShadedPipeline,
                             resume: attributePipeline)
             }
@@ -889,8 +1156,17 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
             if let masked {
                 encoder.setRenderPipelineState(attributePipeline)
                 encoder.setVertexBuffer(masked, offset: 0, index: 2)
+                // Face sets: a colour per triangle, bound for the fragment
+                // stage (params.z says so; the mask's buffer stands in where
+                // there is none, since the stage declares one).
+                let tints = tintBuffer(for: obj)
+                var tinted = u
+                tinted.params.z = tints == nil ? 0 : 1
+                encoder.setFragmentBytes(&tinted, length: MemoryLayout<Uniforms>.stride, index: 1)
+                encoder.setFragmentBuffer(tints ?? masked, offset: 0, index: 3)
                 drawSurface(b, index: index, encoder: encoder, shaded: attributeShadedPipeline,
                             resume: attributePipeline)
+                encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
                 encoder.setRenderPipelineState(surfacePipeline)
             } else if let runs = slotRuns(for: obj) {
                 drawSlotted(runs, b, index: index, encoder: encoder,
@@ -915,164 +1191,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         // A curve's or a lattice's Edit Mode draws its control points instead
         // (`drawControlCage`): the mesh overlay here would put a vertex dot on
         // every point of the tessellated wire, which Blender cannot select.
-        if scene.mode == .edit, let obj = scene.active, obj.visible, !obj.editsPoints,
-           let b = editBuffers(for: obj), let edges = b.edges {
-            // The cage: what the selection's indices name (`editBuffers`).
-            let cage = obj.editCage
-            let model = obj.modelMatrix
-            let normalMatrix = model.inverse.transpose
-            encoder.setFrontFacing(Self.frontFacing(model))
-
-            // Wireframe over the surface, so every edge is visible — Blender's
-            // edges, not the diagonals triangulation left in the viewport's own
-            // edge list. A cube edited in Blender has twelve lines on it, and
-            // this used to draw eighteen.
-            var wire = Uniforms(viewProjection: viewProjection,
-                                model: model, normalMatrix: normalMatrix,
-                                baseColor: SIMD4(0.05, 0.05, 0.05, 0.9),
-                                params: SIMD4(0, camera.distance, 0, 0))
-            encoder.setRenderPipelineState(outlinePipeline)
-            encoder.setDepthStencilState(gridDepthState)
-            encoder.setCullMode(.none)
-            encoder.setVertexBuffer(b.vertex, offset: 0, index: 0)
-            encoder.setVertexBytes(&wire, length: MemoryLayout<Uniforms>.stride, index: 1)
-            encoder.setFragmentBytes(&wire, length: MemoryLayout<Uniforms>.stride, index: 1)
-            if let real = b.realEdges, b.realEdgeCount > 0 {
-                encoder.drawIndexedPrimitives(type: .line, indexCount: b.realEdgeCount,
-                                              indexType: .uint32, indexBuffer: real,
-                                              indexBufferOffset: 0)
-            } else {
-                encoder.drawIndexedPrimitives(type: .line, indexCount: b.edgeCount,
-                                              indexType: .uint32, indexBuffer: edges,
-                                              indexBufferOffset: 0)
-            }
-
-            // Seams, in Blender's Edge Seam colour (#DB2512), over the wire
-            // and under the selection: a selected seam shows as selected, as
-            // in Blender. Mark Seam used to change nothing on screen at all.
-            if let seams = b.seams, b.seamCount > 0 {
-                var seam = wire
-                seam.baseColor = SIMD4(0.859, 0.145, 0.071, 1)
-                encoder.setDepthStencilState(coplanarDepthState)
-                encoder.setVertexBytes(&seam, length: MemoryLayout<Uniforms>.stride, index: 1)
-                encoder.setFragmentBytes(&seam, length: MemoryLayout<Uniforms>.stride, index: 1)
-                encoder.drawIndexedPrimitives(type: .line, indexCount: b.seamCount,
-                                              indexType: .uint32, indexBuffer: seams,
-                                              indexBufferOffset: 0)
-                encoder.setDepthStencilState(gridDepthState)
-                encoder.setVertexBytes(&wire, length: MemoryLayout<Uniforms>.stride, index: 1)
-                encoder.setFragmentBytes(&wire, length: MemoryLayout<Uniforms>.stride, index: 1)
-            }
-
-            // Selected edges. Nothing was drawn for these at all, so in Edge
-            // mode a tap that worked looked exactly like a tap that did not —
-            // the whole mode appeared dead. Orange over the black wire, with a
-            // dot at each end: a one-pixel line is thin to aim a finger at, and
-            // the dots say which edge of the two meeting at a corner is the
-            // selected one.
-            if !scene.editSelection.edges.isEmpty {
-                var ends: [UInt32] = []
-                ends.reserveCapacity(scene.editSelection.edges.count * 2)
-                for e in scene.editSelection.edges.sorted() {
-                    let base = e * 2
-                    guard base + 1 < cage.edges.count else { continue }
-                    ends += [cage.edges[base], cage.edges[base + 1]]
-                }
-                if !ends.isEmpty,
-                   let ib = device.makeBuffer(bytes: ends,
-                                              length: MemoryLayout<UInt32>.stride * ends.count,
-                                              options: .storageModeShared) {
-                    var lit = wire
-                    lit.baseColor = SIMD4(1.0, 0.627, 0.157, 1)   // BTheme.active
-                    encoder.setDepthStencilState(coplanarDepthState)
-                    encoder.setVertexBytes(&lit, length: MemoryLayout<Uniforms>.stride, index: 1)
-                    encoder.setFragmentBytes(&lit, length: MemoryLayout<Uniforms>.stride, index: 1)
-                    encoder.drawIndexedPrimitives(type: .line, indexCount: ends.count,
-                                                  indexType: .uint32, indexBuffer: ib,
-                                                  indexBufferOffset: 0)
-                    var dots = lit
-                    dots.params.x = 6
-                    encoder.setRenderPipelineState(pointPipeline)
-                    encoder.setVertexBytes(&dots, length: MemoryLayout<Uniforms>.stride, index: 1)
-                    encoder.setFragmentBytes(&dots, length: MemoryLayout<Uniforms>.stride, index: 1)
-                    for v in Set(ends) where Int(v) < cage.vertices.count {
-                        encoder.drawPrimitives(type: .point, vertexStart: Int(v), vertexCount: 1)
-                    }
-                    encoder.setRenderPipelineState(outlinePipeline)
-                    encoder.setDepthStencilState(gridDepthState)
-                }
-            }
-
-            // Selected faces, tinted on top of the surface. Blender fills them
-            // so a face selection is visible without hunting for orange dots at
-            // its corners.
-            if !scene.editSelection.faces.isEmpty {
-                var picked: [UInt32] = []
-                picked.reserveCapacity(scene.editSelection.faces.count * 3)
-                for f in scene.editSelection.faces {
-                    let base = f * 3
-                    guard base + 2 < cage.indices.count else { continue }
-                    picked += [cage.indices[base], cage.indices[base + 1],
-                               cage.indices[base + 2]]
-                }
-                if !picked.isEmpty,
-                   let ib = device.makeBuffer(bytes: picked,
-                                              length: MemoryLayout<UInt32>.stride * picked.count,
-                                              options: .storageModeShared) {
-                    var fill = Uniforms(viewProjection: viewProjection,
-                                        model: model, normalMatrix: normalMatrix,
-                                        baseColor: SIMD4(1.0, 0.63, 0.16, 0.45),
-                                        params: SIMD4(0, camera.distance, 0, 0))
-                    encoder.setRenderPipelineState(meshXrayPipeline)
-                    encoder.setDepthStencilState(coplanarDepthState)
-                    encoder.setCullMode(.back)
-                    encoder.setVertexBuffer(b.vertex, offset: 0, index: 0)
-                    encoder.setVertexBytes(&fill, length: MemoryLayout<Uniforms>.stride, index: 1)
-                    encoder.setFragmentBytes(&fill, length: MemoryLayout<Uniforms>.stride, index: 1)
-                    encoder.drawIndexedPrimitives(type: .triangle, indexCount: picked.count,
-                                                  indexType: .uint32, indexBuffer: ib,
-                                                  indexBufferOffset: 0)
-                }
-            }
-
-            // Vertex dots. Blender shows them black when unselected and orange
-            // when selected, so the two passes differ only in colour.
-            if scene.selectMode == .vertex {
-                var dots = Uniforms(viewProjection: viewProjection,
-                                    model: model, normalMatrix: normalMatrix,
-                                    baseColor: SIMD4(0.0, 0.0, 0.0, 1),
-                                    params: SIMD4(5, camera.distance, 0, 0))
-                encoder.setRenderPipelineState(pointPipeline)
-                encoder.setVertexBuffer(b.vertex, offset: 0, index: 0)
-                encoder.setVertexBytes(&dots, length: MemoryLayout<Uniforms>.stride, index: 1)
-                encoder.setFragmentBytes(&dots, length: MemoryLayout<Uniforms>.stride, index: 1)
-                if b.hiddenVertexCount > 0 {
-                    // Blender draws no dot for a hidden vertex.
-                    if let shown = b.shownVertices, b.shownVertexCount > 0 {
-                        encoder.drawIndexedPrimitives(type: .point, indexCount: b.shownVertexCount,
-                                                      indexType: .uint32, indexBuffer: shown,
-                                                      indexBufferOffset: 0)
-                    }
-                } else {
-                    encoder.drawPrimitives(type: .point, vertexStart: 0,
-                                           vertexCount: cage.vertices.count)
-                }
-
-                // Selected vertices, drawn one at a time so only they light up.
-                if !scene.editSelection.vertices.isEmpty {
-                    var lit = dots
-                    lit.baseColor = SIMD4(1.0, 0.627, 0.157, 1)   // BTheme.active
-                    lit.params.x = 7
-                    encoder.setVertexBytes(&lit, length: MemoryLayout<Uniforms>.stride, index: 1)
-                    encoder.setFragmentBytes(&lit, length: MemoryLayout<Uniforms>.stride, index: 1)
-                    for v in scene.editSelection.vertices where v < cage.vertices.count {
-                        encoder.drawPrimitives(type: .point, vertexStart: v, vertexCount: 1)
-                    }
-                }
-            }
-            drawActiveElement(encoder, object: obj, cage: cage, buffers: b,
-                              viewProjection: viewProjection, normalMatrix: normalMatrix)
-        }
+        drawEditOverlay(encoder, viewProjection: viewProjection)
 
         drawEditedPoints(encoder, viewProjection: viewProjection)
         // Grease Pencil strokes, depth-tested against the surfaces (and the
@@ -1082,6 +1201,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         // Depth Default with Opacity, blended over the surfaces back to front;
         // then Depth Front and In Front, over everything.
         drawImageEmpties(images, pass: .blended, encoder: encoder, viewProjection: viewProjection)
+        if options.xray { drawSelectionOutlines() }
         drawImageEmpties(images, pass: .front, encoder: encoder, viewProjection: viewProjection)
 
         // ---- 3D cursor: Blender draws a crosshair at it, and it is where new
@@ -1238,6 +1358,218 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     /// The edited curve's or lattice's cage, in every shading: Wireframe and
     /// Material Preview returned before the Solid pass drew it, while a tap
     /// still picked those points and the Move tool still dragged them.
+    /// Edit Mode's overlay on the active mesh: Blender's edges, seams, the
+    /// selected edges, faces and vertices, and the active element. Over the
+    /// shaded surface, and in Wireframe shading over nothing: there the
+    /// selection was not drawn at all and the whole mesh stayed orange
+    /// (GitHub issue 4).
+    private func drawEditOverlay(_ encoder: MTLRenderCommandEncoder, viewProjection: simd_float4x4) {
+        if scene.mode == .edit, let obj = scene.active, obj.visible, !obj.editsPoints,
+           let b = editBuffers(for: obj), let edges = b.edges {
+            // The cage: what the selection's indices name (`editBuffers`).
+            let cage = obj.editCage
+            let model = obj.modelMatrix
+            let normalMatrix = model.inverse.transpose
+            encoder.setFrontFacing(Self.frontFacing(model))
+
+            // Wireframe over the surface, so every edge is visible — Blender's
+            // edges, not the diagonals triangulation left in the viewport's own
+            // edge list. A cube edited in Blender has twelve lines on it, and
+            // this used to draw eighteen.
+            var wire = Uniforms(viewProjection: viewProjection,
+                                model: model, normalMatrix: normalMatrix,
+                                baseColor: SIMD4(0.05, 0.05, 0.05, 0.9),
+                                params: SIMD4(0, camera.distance, 0, 0))
+            encoder.setRenderPipelineState(outlinePipeline)
+            encoder.setDepthStencilState(gridDepthState)
+            encoder.setCullMode(.none)
+            encoder.setVertexBuffer(b.vertex, offset: 0, index: 0)
+            encoder.setVertexBytes(&wire, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&wire, length: MemoryLayout<Uniforms>.stride, index: 1)
+            if let real = b.realEdges, b.realEdgeCount > 0 {
+                encoder.drawIndexedPrimitives(type: .line, indexCount: b.realEdgeCount,
+                                              indexType: .uint32, indexBuffer: real,
+                                              indexBufferOffset: 0)
+            } else {
+                encoder.drawIndexedPrimitives(type: .line, indexCount: b.edgeCount,
+                                              indexType: .uint32, indexBuffer: edges,
+                                              indexBufferOffset: 0)
+            }
+
+            // Seams, in Blender's Edge Seam colour (#DB2512), over the wire
+            // and under the selection: a selected seam shows as selected, as
+            // in Blender. Mark Seam used to change nothing on screen at all.
+            if let seams = b.seams, b.seamCount > 0 {
+                var seam = wire
+                seam.baseColor = SIMD4(0.859, 0.145, 0.071, 1)
+                encoder.setDepthStencilState(coplanarDepthState)
+                encoder.setVertexBytes(&seam, length: MemoryLayout<Uniforms>.stride, index: 1)
+                encoder.setFragmentBytes(&seam, length: MemoryLayout<Uniforms>.stride, index: 1)
+                encoder.drawIndexedPrimitives(type: .line, indexCount: b.seamCount,
+                                              indexType: .uint32, indexBuffer: seams,
+                                              indexBufferOffset: 0)
+                encoder.setDepthStencilState(gridDepthState)
+                encoder.setVertexBytes(&wire, length: MemoryLayout<Uniforms>.stride, index: 1)
+                encoder.setFragmentBytes(&wire, length: MemoryLayout<Uniforms>.stride, index: 1)
+            }
+
+            // Selected edges. Nothing was drawn for these at all, so in Edge
+            // mode a tap that worked looked exactly like a tap that did not —
+            // the whole mode appeared dead. Orange over the black wire, with a
+            // dot at each end: a one-pixel line is thin to aim a finger at, and
+            // the dots say which edge of the two meeting at a corner is the
+            // selected one.
+            let lit = editOverlayIndices(selection: scene.editSelection, cage: cage, edges: edges)
+            if let ib = lit.edgeEnds, lit.edgeEndCount > 0 {
+                var lit_ = wire
+                lit_.baseColor = SIMD4(1.0, 0.627, 0.157, 1)   // BTheme.active
+                encoder.setDepthStencilState(coplanarDepthState)
+                encoder.setVertexBytes(&lit_, length: MemoryLayout<Uniforms>.stride, index: 1)
+                encoder.setFragmentBytes(&lit_, length: MemoryLayout<Uniforms>.stride, index: 1)
+                encoder.drawIndexedPrimitives(type: .line, indexCount: lit.edgeEndCount,
+                                              indexType: .uint32, indexBuffer: ib,
+                                              indexBufferOffset: 0)
+                if let dotsBuffer = lit.edgeDots, lit.edgeDotCount > 0 {
+                    var dots = lit_
+                    dots.params.x = 6
+                    encoder.setRenderPipelineState(pointPipeline)
+                    encoder.setVertexBytes(&dots, length: MemoryLayout<Uniforms>.stride, index: 1)
+                    encoder.setFragmentBytes(&dots, length: MemoryLayout<Uniforms>.stride, index: 1)
+                    // One call for every end: one call an end was 160,000
+                    // calls a frame with a dense mesh all selected.
+                    encoder.drawIndexedPrimitives(type: .point, indexCount: lit.edgeDotCount,
+                                                  indexType: .uint32, indexBuffer: dotsBuffer,
+                                                  indexBufferOffset: 0)
+                    encoder.setRenderPipelineState(outlinePipeline)
+                }
+                encoder.setDepthStencilState(gridDepthState)
+            }
+
+            // Selected faces, tinted on top of the surface. Blender fills them
+            // so a face selection is visible without hunting for orange dots at
+            // its corners.
+            do {
+                if let ib = lit.faces, lit.faceCount > 0 {
+                    var fill = Uniforms(viewProjection: viewProjection,
+                                        model: model, normalMatrix: normalMatrix,
+                                        baseColor: SIMD4(1.0, 0.63, 0.16, 0.45),
+                                        params: SIMD4(0, camera.distance, 0, 0))
+                    encoder.setRenderPipelineState(meshXrayPipeline)
+                    encoder.setDepthStencilState(coplanarDepthState)
+                    encoder.setCullMode(.back)
+                    encoder.setVertexBuffer(b.vertex, offset: 0, index: 0)
+                    encoder.setVertexBytes(&fill, length: MemoryLayout<Uniforms>.stride, index: 1)
+                    encoder.setFragmentBytes(&fill, length: MemoryLayout<Uniforms>.stride, index: 1)
+                    encoder.drawIndexedPrimitives(type: .triangle, indexCount: lit.faceCount,
+                                                  indexType: .uint32, indexBuffer: ib,
+                                                  indexBufferOffset: 0)
+                }
+            }
+
+            // Vertex dots. Blender shows them black when unselected and orange
+            // when selected, so the two passes differ only in colour.
+            if scene.selectMode == .vertex {
+                var dots = Uniforms(viewProjection: viewProjection,
+                                    model: model, normalMatrix: normalMatrix,
+                                    baseColor: SIMD4(0.0, 0.0, 0.0, 1),
+                                    params: SIMD4(5, camera.distance, 0, 0))
+                encoder.setRenderPipelineState(pointPipeline)
+                encoder.setVertexBuffer(b.vertex, offset: 0, index: 0)
+                encoder.setVertexBytes(&dots, length: MemoryLayout<Uniforms>.stride, index: 1)
+                encoder.setFragmentBytes(&dots, length: MemoryLayout<Uniforms>.stride, index: 1)
+                if b.hiddenVertexCount > 0 {
+                    // Blender draws no dot for a hidden vertex.
+                    if let shown = b.shownVertices, b.shownVertexCount > 0 {
+                        encoder.drawIndexedPrimitives(type: .point, indexCount: b.shownVertexCount,
+                                                      indexType: .uint32, indexBuffer: shown,
+                                                      indexBufferOffset: 0)
+                    }
+                } else {
+                    encoder.drawPrimitives(type: .point, vertexStart: 0,
+                                           vertexCount: cage.vertices.count)
+                }
+
+                // Selected vertices, drawn one at a time so only they light up.
+                if let ib = lit.vertices, lit.vertexCount > 0 {
+                    var orange = dots
+                    orange.baseColor = SIMD4(1.0, 0.627, 0.157, 1)   // BTheme.active
+                    orange.params.x = 7
+                    encoder.setVertexBytes(&orange, length: MemoryLayout<Uniforms>.stride, index: 1)
+                    encoder.setFragmentBytes(&orange, length: MemoryLayout<Uniforms>.stride, index: 1)
+                    encoder.drawIndexedPrimitives(type: .point, indexCount: lit.vertexCount,
+                                                  indexType: .uint32, indexBuffer: ib,
+                                                  indexBufferOffset: 0)
+                }
+            }
+            drawActiveElement(encoder, object: obj, cage: cage, buffers: b,
+                              viewProjection: viewProjection, normalMatrix: normalMatrix)
+        }
+    }
+
+    /// The index buffers Edit Mode's selection is drawn from, kept until the
+    /// selection or the cage changes.
+    ///
+    /// They were rebuilt in every frame — the selected edges sorted, each
+    /// selected vertex and each edge end drawn with a call of its own — so a
+    /// dense mesh with everything selected took tens of milliseconds a frame
+    /// with nothing changing.
+    private struct EditOverlayIndices {
+        var selection = EditSelection()
+        var cageEdges: MTLBuffer?
+        var counts = (0, 0, 0)
+        var edgeEnds: MTLBuffer?, edgeEndCount = 0
+        var edgeDots: MTLBuffer?, edgeDotCount = 0
+        var faces: MTLBuffer?, faceCount = 0
+        var vertices: MTLBuffer?, vertexCount = 0
+    }
+    private var editOverlay = EditOverlayIndices()
+
+    private func editOverlayIndices(selection: EditSelection, cage: MeshData, edges: MTLBuffer) -> EditOverlayIndices {
+        let counts = (cage.edges.count, cage.indices.count, cage.vertices.count)
+        if editOverlay.cageEdges === edges, editOverlay.counts == counts,
+           editOverlay.selection.edges == selection.edges, editOverlay.selection.faces == selection.faces,
+           editOverlay.selection.vertices == selection.vertices {
+            // The same sets in new storage compare element by element once,
+            // and by identity from the next frame on.
+            editOverlay.selection = selection
+            return editOverlay
+        }
+        var made = EditOverlayIndices()
+        made.selection = selection
+        made.cageEdges = edges
+        made.counts = counts
+        func buffer(_ indices: [UInt32]) -> MTLBuffer? {
+            indices.isEmpty ? nil : device.makeBuffer(bytes: indices, length: MemoryLayout<UInt32>.stride * indices.count,
+                                                      options: .storageModeShared)
+        }
+        var ends: [UInt32] = []
+        ends.reserveCapacity(selection.edges.count * 2)
+        var isEnd = [Bool](repeating: false, count: cage.vertices.count)
+        var dots: [UInt32] = []
+        for e in selection.edges {
+            let base = e * 2
+            guard base >= 0, base + 1 < cage.edges.count else { continue }
+            for v in [cage.edges[base], cage.edges[base + 1]] {
+                ends.append(v)
+                if Int(v) < isEnd.count, !isEnd[Int(v)] { isEnd[Int(v)] = true; dots.append(v) }
+            }
+        }
+        made.edgeEnds = buffer(ends); made.edgeEndCount = made.edgeEnds == nil ? 0 : ends.count
+        made.edgeDots = buffer(dots); made.edgeDotCount = made.edgeDots == nil ? 0 : dots.count
+        var picked: [UInt32] = []
+        picked.reserveCapacity(selection.faces.count * 3)
+        for f in selection.faces {
+            let base = f * 3
+            guard base >= 0, base + 2 < cage.indices.count else { continue }
+            picked += [cage.indices[base], cage.indices[base + 1], cage.indices[base + 2]]
+        }
+        made.faces = buffer(picked); made.faceCount = made.faces == nil ? 0 : picked.count
+        let chosen = selection.vertices.filter { $0 >= 0 && $0 < cage.vertices.count }.map { UInt32($0) }
+        made.vertices = buffer(chosen); made.vertexCount = made.vertices == nil ? 0 : chosen.count
+        editOverlay = made
+        return made
+    }
+
     private func drawEditedPoints(_ encoder: MTLRenderCommandEncoder, viewProjection: simd_float4x4) {
         if let (obj, cage) = scene.editedPoints, obj.visible {
             drawControlCage(encoder, cage: cage, model: obj.modelMatrix, viewProjection: viewProjection)
@@ -1347,10 +1679,17 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         // Drawn last and with depth testing off, so it stays reachable even
         // when it is buried inside the model it is transforming. Blender does
         // the same: a gizmo you cannot grab is not a gizmo.
-        if options.showGizmos, let mode = gizmoMode,
+        for (index, mode) in [gizmoMode, gizmoSecondMode].enumerated() {
+          if options.showGizmos, let mode,
            let gizmo = TransformGizmo.make(mode: mode, scene: scene, options: options,
                                            camera: camera, size: pointSize) {
-            let verts = gizmo.triangles(eye: camera.eye, highlighted: gizmoHighlight)
+            var verts = gizmo.triangles(eye: camera.eye,
+                                        highlighted: !gizmoHighlightBoxes && (index == 1) == gizmoHighlightSecond
+                                            ? gizmoHighlight : nil)
+            if index == 0, gizmoSecondMode != nil {
+                // Sculpt Mode's Transform: a scale box on each arrow's shaft.
+                verts += gizmo.scaleBoxes(eye: camera.eye, highlighted: gizmoHighlightBoxes ? gizmoHighlight : nil)
+            }
             if let vertexBuffer = overlayBuffer(verts) {
                 var u = Uniforms(viewProjection: viewProjection,
                                  model: matrix_identity_float4x4,
@@ -1368,6 +1707,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                 encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
                 encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: verts.count)
             }
+          }
         }
 
         encoder.endEncoding()
@@ -1442,6 +1782,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                                 connected ? m.emissionStrength : 0),
                 params: SIMD4(m.metallic, m.roughness, m.ior, camera.distance),
                 cameraPos: SIMD4(eye.x, eye.y, eye.z, albedo == nil ? 0 : 1))
+            Self.bindNoVolume(encoder)
             encoder.setFragmentTexture(albedo, index: 0)
             encoder.setFragmentSamplerState(linearSampler, index: 0)
             encoder.setVertexBuffer(b.vertex, offset: 0, index: 0)
@@ -1482,14 +1823,17 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         // by the same rule.
         guard options.showOverlays else { return }
         var pipelineSet = false
-        for obj in scene.objects where obj.visible && obj.mesh.isWire {
+        // Those with In Front on go last and untested against depth, so an
+        // armature's bones show through the mesh round them.
+        let wires = scene.objects.filter { $0.visible && $0.mesh.isWire }
+        for obj in wires.filter({ !$0.inFront }) + wires.filter(\.inFront) {
             guard let b = buffers(for: obj), b.index == nil, let edges = b.edges else { continue }
             if !pipelineSet {
                 encoder.setRenderPipelineState(outlinePipeline)
-                encoder.setDepthStencilState(depthState)
                 encoder.setCullMode(.none)
                 pipelineSet = true
             }
+            encoder.setDepthStencilState(obj.inFront ? overlayDepthState : depthState)
             let selected = scene.selection.contains(obj.id)
             let colour: SIMD4<Float> = selected
                 ? (obj.id == scene.activeID ? SIMD4(1.000, 0.627, 0.157, 1)
@@ -1567,31 +1911,12 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     #endif
 
     /// Ray-casts into the scene and returns the nearest object under the point.
-    /// The ray is transformed into each object's local space so the test runs
-    /// against the untransformed mesh.
+    /// The meshes are tested by `ObjectPicker`, in world distance.
     func hitTest(ndc: SIMD2<Float>, aspect: Float) -> BKObject? {
         if let overlay = overlayHitTest(ndc: ndc) { return overlay }
         if let strokes = greasePencilHitTest(ndc: ndc, aspect: aspect) { return strokes }
         let (origin, direction) = camera.ray(atNDC: ndc, aspect: aspect)
-        var best: (obj: BKObject, t: Float)?
-
-        for obj in scene.objects where obj.visible {
-            let inv = obj.modelMatrix.inverse
-            let lo = (inv * SIMD4(origin, 1)).xyz
-            let ld = normalize((inv * SIMD4(direction, 0)).xyz)
-            let mesh = obj.mesh
-            var i = 0
-            while i + 2 < mesh.indices.count {
-                let a = mesh.vertices[Int(mesh.indices[i])].position
-                let b = mesh.vertices[Int(mesh.indices[i + 1])].position
-                let c = mesh.vertices[Int(mesh.indices[i + 2])].position
-                if let t = rayTriangle(lo, ld, a, b, c), t > 0 {
-                    if best == nil || t < best!.t { best = (obj, t) }
-                }
-                i += 3
-            }
-        }
-        return best?.obj
+        return ObjectPicker.nearest(in: scene.objects, origin: origin, direction: direction)
     }
 
     /// Picks a mesh element on the active object, for edit mode.

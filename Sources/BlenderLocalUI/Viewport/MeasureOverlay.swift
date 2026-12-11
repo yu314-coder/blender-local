@@ -43,6 +43,24 @@ struct MeasureOverlay: View {
                                  at: CGPoint(x: CGFloat(p.x), y: CGFloat(p.y - label.raise)), anchor: .bottomLeading)
                 }
             }
+            // An armature's Names: each bone's name at its middle, as Blender
+            // writes it there.
+            for object in scene.objects where object.visible {
+                guard case .armature(let armature)? = object.dataSettings, armature.showNames else { continue }
+                let vertices = object.mesh.vertices, n = armature.pointsPerBone
+                let body = armature.showAxes ? n - 4 : n
+                guard body > 0 else { continue }
+                for (k, name) in armature.shownNames.enumerated() where (k + 1) * n <= vertices.count {
+                    // An octahedron's ring sits by the head: its ends alone.
+                    let picked = body == 6 ? [k * n, k * n + 5] : Array(k * n..<k * n + body)
+                    let middle = picked.reduce(SIMD3<Float>(repeating: 0)) { $0 + vertices[$1].position } / Float(picked.count)
+                    let world = (object.modelMatrix * SIMD4(middle, 1)).xyz
+                    guard let p = view.project(world), p.x >= 0, p.y >= 0,
+                          CGFloat(p.x) <= size.width, CGFloat(p.y) <= size.height else { continue }
+                    context.draw(Text(name).font(.system(size: 11)).foregroundColor(.white),
+                                 at: CGPoint(x: CGFloat(p.x) + 4, y: CGFloat(p.y)), anchor: .leading)
+                }
+            }
             if showsRulers {
                 for (index, ruler) in scene.rulers.enumerated() {
                     draw(ruler, active: index == scene.activeRuler, view: view, in: &context)

@@ -36,6 +36,8 @@ mkdir -p "$CODESIGNING_FOLDER_PATH/python/site"
 rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' \
     "$SRCROOT/Resources/python/site/" "$CODESIGNING_FOLDER_PATH/python/site/"
 # File ▸ New ▸ Templates: the starter scenes, each a bpy script.
+# An earlier build staged add-ons here; an incremental build must not keep them.
+rm -rf "$CODESIGNING_FOLDER_PATH/python/addons"
 mkdir -p "$CODESIGNING_FOLDER_PATH/python/templates"
 rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' \
     "$SRCROOT/Resources/python/templates/" "$CODESIGNING_FOLDER_PATH/python/templates/"

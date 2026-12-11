@@ -67,7 +67,13 @@ _drag = None
 
 def edits_points(obj):
     """Whether Edit Mode edits this object by its control points here."""
-    return obj is not None and obj.type in ('CURVE', 'LATTICE')
+    return obj is not None and obj.type in ('CURVE', 'LATTICE', 'ARMATURE')
+
+
+def _editing(obj):
+    """Whether the object's points are being edited: Edit Mode, or for an
+    armature Pose Mode too, whose bones are selected and moved the same way."""
+    return obj.mode == 'EDIT' or (obj.type == 'ARMATURE' and obj.mode == 'POSE')
 
 
 def _read(collection, key, kind, width):
@@ -86,6 +92,9 @@ def cage(obj):
     next, a lattice point to its neighbours — two indices each."""
     if obj.type == 'LATTICE':
         return _lattice_cage(obj.data)
+    if obj.type == 'ARMATURE':
+        import _blenderkit_bones
+        return _blenderkit_bones.cage(obj)
     return _curve_cage(obj.data)
 
 
@@ -190,7 +199,10 @@ def record(obj):
     """`key=value;…`: the curve's or the lattice's settings, by Blender's
     property names, as the Data tab shows them."""
     data = obj.data
-    if obj.type == 'LATTICE':
+    if obj.type == 'ARMATURE':
+        import _blenderkit_bones
+        values = _blenderkit_bones.record(obj)
+    elif obj.type == 'LATTICE':
         values = [('points_u', data.points_u), ('points_v', data.points_v),
                   ('points_w', data.points_w),
                   ('interpolation_type_u', data.interpolation_type_u),
@@ -229,7 +241,7 @@ def push(obj, during_pass=True):
     send = getattr(_blenderkit, 'sync_points', None)
     if send is None or not edits_points(obj):
         return
-    if getattr(obj, 'mode', '') == 'EDIT':
+    if _editing(obj):
         positions, flags, lines = cage(obj)
     else:
         positions, flags, lines = array('f'), array('B'), array('I')
@@ -245,7 +257,7 @@ def select(name, chosen):
     gives, and deselects the rest. An index past the points is ignored: the
     interface's numbering can be a pass behind Blender's."""
     obj = bpy.data.objects.get(name)
-    if obj is None or not edits_points(obj) or obj.mode != 'EDIT':
+    if obj is None or not edits_points(obj) or not _editing(obj):
         raise RuntimeError("Selecting points works in Edit Mode on a curve or a lattice")
     chosen = set(int(i) for i in chosen)
     # Blender takes every selected curve (or lattice) into Edit Mode with the
@@ -261,10 +273,14 @@ def select(name, chosen):
 
 def edited_objects():
     """Every curve and lattice in Edit Mode."""
-    return [o for o in bpy.context.view_layer.objects if edits_points(o) and o.mode == 'EDIT']
+    return [o for o in bpy.context.view_layer.objects if edits_points(o) and _editing(o)]
 
 
 def _select_flags(obj, chosen):
+    if obj.type == 'ARMATURE':
+        import _blenderkit_bones
+        _blenderkit_bones.select(obj, chosen)
+        return
     if obj.type == 'LATTICE':
         points = obj.data.points
         points.foreach_set('select', array('b', [1 if i in chosen else 0 for i in range(len(points))]))
@@ -294,7 +310,7 @@ def _select_flags(obj, chosen):
 
 def _edited():
     obj = bpy.context.view_layer.objects.active
-    if obj is None or not edits_points(obj) or obj.mode != 'EDIT':
+    if obj is None or not edits_points(obj) or not _editing(obj):
         raise RuntimeError("This works in Edit Mode on a curve or a lattice")
     return obj
 
@@ -304,6 +320,8 @@ def point_count():
     obj = _edited()
     if obj.type == 'LATTICE':
         return (len(obj.data.points), 1)
+    if obj.type == 'ARMATURE':
+        return (len(cage(obj)[1]), 1)
     return (sum(len(s.bezier_points) if s.type == 'BEZIER' else len(s.points) for s in obj.data.splines),
             len(obj.data.splines))
 
@@ -322,7 +340,10 @@ def fingerprint():
     _edited()
     found = []
     for obj in edited_objects():
-        if obj.type == 'LATTICE':
+        if obj.type == 'ARMATURE':
+            import _blenderkit_bones
+            shape = _blenderkit_bones.shape(obj)
+        elif obj.type == 'LATTICE':
             shape = (obj.data.points_u, obj.data.points_v, obj.data.points_w)
         else:
             shape = tuple((s.type, len(s.bezier_points) if s.type == 'BEZIER' else len(s.points),
@@ -347,6 +368,9 @@ def require_selection(message):
 # Dragging
 
 def _snapshot(obj):
+    if obj.type == 'ARMATURE':
+        import _blenderkit_bones
+        return _blenderkit_bones.snapshot(obj)
     if obj.type == 'LATTICE':
         return [_read(obj.data.points, 'co_deform', 'f', 3)]
     state = []
@@ -361,6 +385,10 @@ def _snapshot(obj):
 
 
 def _put_back(obj, state):
+    if obj.type == 'ARMATURE':
+        import _blenderkit_bones
+        _blenderkit_bones.put_back(obj, state)
+        return
     if obj.type == 'LATTICE':
         if len(obj.data.points) * 3 != len(state[0]):
             raise RuntimeError("the lattice changed during the drag")
@@ -387,12 +415,18 @@ def begin_drag(name, followers=()):
     here. All are mirrored with every frame."""
     global _drag
     obj = bpy.data.objects.get(name)
-    if obj is None or not edits_points(obj) or obj.mode != 'EDIT':
+    if obj is None or not edits_points(obj) or not _editing(obj):
         _drag = None
         raise RuntimeError("Moving points works in Edit Mode on a curve or a lattice")
     edited = edited_objects()
     names = {o.name for o in edited}
     following = [f for f in followers if f not in names]
+    # What an armature deforms or carries follows its bones.
+    for armature in edited:
+        if armature.type == 'ARMATURE':
+            import _blenderkit_bones
+            following += [n for n in _blenderkit_bones.deformed(armature)
+                          if n not in names and n not in following]
     if len(edited) > 1:
         try:
             import _blenderkit_sync
@@ -425,7 +459,7 @@ def _check(drag):
         obj = bpy.data.objects.get(name)
         if obj is None:
             raise RuntimeError(f"{name} was removed during the drag, so the drag moved nothing")
-        if obj.mode != 'EDIT':
+        if not _editing(obj):
             raise RuntimeError(f"{name} left Edit Mode during the drag, so the drag moved nothing")
     last = drag['last']
     if last is not None:
@@ -538,8 +572,12 @@ def _mirror_points(drag, depsgraph, _blenderkit, _blenderkit_anim):
         obj = bpy.data.objects.get(name)
         if obj is None:
             continue
-        if obj.type == 'LATTICE':
-            wire = lattice_wire(obj, depsgraph)
+        if obj.type in ('LATTICE', 'ARMATURE'):
+            if obj.type == 'ARMATURE':
+                import _blenderkit_bones
+                wire = _blenderkit_bones.wire(obj, depsgraph)
+            else:
+                wire = lattice_wire(obj, depsgraph)
             if wire is not None:
                 positions, lines = wire
                 normals = array('f', [0.0]) * len(positions)

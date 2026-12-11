@@ -58,8 +58,10 @@ public enum CyclesMemory {
     /// The lean share's ceiling: Cycles' device memory up to this, the scene
     /// included. Measured, one cube and a sphere at 1920×1080: 360 MB of states
     /// (2 % of the M4's working set) rendered as fast as 900 MB (5.25 s against
-    /// 5.03 s) and peaked 560 MB lower; 180 MB took 2.4× as long.
-    public static let leanBytes: UInt64 = 768 << 20
+    /// 5.03 s) and peaked 560 MB lower; 180 MB took 2.4× as long. It was 768 MB
+    /// until a 251,001-vertex plane was measured at 1920×1080 (2026-11-29): the
+    /// render peaked 1,852 MB at 768 and 1,482 MB at 384, in 13.8 s and 11.5 s.
+    public static let leanBytes: UInt64 = 384 << 20
 
     /// The shares this launch uses: `lean` first, `full` (a quarter of the
     /// budget) once a scene has needed more.

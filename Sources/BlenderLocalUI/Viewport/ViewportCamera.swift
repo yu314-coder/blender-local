@@ -36,6 +36,19 @@ public struct ViewportCamera {
 
         public var label: String { rawValue.capitalized }
 
+        /// The view from the other end of the same axis: Blender's navigation
+        /// gizmo goes there when the axis facing the viewer is clicked.
+        public var opposite: Viewpoint {
+            switch self {
+            case .top: return .bottom
+            case .bottom: return .top
+            case .front: return .back
+            case .back: return .front
+            case .right: return .left
+            case .left: return .right
+            }
+        }
+
         /// The numpad key Blender binds it to, shown in the menu as Blender
         /// shows it.
         public var shortcut: String {
@@ -107,6 +120,19 @@ public struct ViewportCamera {
         isOrthographic = true
     }
 
+    /// The numpad view this camera is looking along, if it is one: Blender
+    /// names such a view "Top Orthographic", not "User Orthographic".
+    public var axisView: Viewpoint? {
+        guard abs(roll) < 1e-4 else { return nil }
+        return Viewpoint.allCases.first { viewpoint in
+            var turned = self
+            turned.snap(to: viewpoint)
+            let around = (azimuth - turned.azimuth).remainder(dividingBy: 2 * .pi)
+            return abs(elevation - turned.elevation) < 1e-4
+                && (abs(around) < 1e-4 || viewpoint == .top || viewpoint == .bottom)
+        }
+    }
+
     public func viewProjection(aspect: Float) -> simd_float4x4 {
         projectionMatrix(aspect: aspect) * viewMatrix
     }
@@ -162,6 +188,23 @@ public struct ViewportCamera {
     public mutating func orbit(dx: Float, dy: Float) {
         azimuth += dx
         elevation = min(max(elevation + dy, -Self.poleLimit), Self.poleLimit)
+    }
+
+    /// App-only preference, Preferences ▸ Navigation ▸ Reverse Orbit.
+    public static let reverseOrbitKey = "bl_reverse_orbit"
+
+    /// A drag across the screen, in points scaled to radians, right and down
+    /// positive. Blender's turntable (`viewrotate_apply`) turns the scene with
+    /// the pointer: dragging right turns it about world Z so the near side
+    /// goes right, which moves the eye left, and dragging down brings the eye
+    /// up. Until 1.2 the horizontal half ran the other way here. Reverse Orbit
+    /// turns the eye with the finger instead, on both axes.
+    public mutating func orbitDrag(dx: Float, dy: Float) {
+        if UserDefaults.standard.bool(forKey: Self.reverseOrbitKey) {
+            orbit(dx: dx, dy: -dy)
+        } else {
+            orbit(dx: -dx, dy: dy)
+        }
     }
 
     /// Shift+middle-drag on desktop; two-finger drag here. Panning scales with

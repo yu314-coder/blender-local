@@ -258,6 +258,20 @@ public enum AnimationMirror {
         return 1
     }
 
+    /// One mesh with its vertices moved and its triangles as they were: a
+    /// sculpt stroke's chunk (`BKObject.moveEvaluatedVertices`). 1 when moved,
+    /// -1 when the object has no such mesh, and Blender then sends it whole.
+    public static func applyPositions(named name: String, positions: UnsafeBufferPointer<Float>,
+                                      normals: UnsafeBufferPointer<Float>,
+                                      to scene: BKScene,
+                                      index: ObjectNameIndex = ObjectNameIndex()) -> Int {
+        guard let object = index.object(named: name, in: scene.objects),
+              !positions.isEmpty, positions.count % 3 == 0,
+              object.moveEvaluatedVertices(positions: positions, normals: normals)
+        else { return -1 }
+        return 1
+    }
+
     /// A report Blender would put in its status bar.
     public static func notice(_ text: String, on scene: BKScene) {
         let id = (scene.animation.notice?.id ?? 0) + 1

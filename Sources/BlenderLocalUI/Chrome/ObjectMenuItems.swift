@@ -139,6 +139,11 @@ struct ObjectParentMenu: View {
                 .disabled(!state.canParent)
             Button("Object (Keep Transform)") { perform(.parent(keepTransform: true)) }
                 .disabled(!state.canParent)
+            // Ctrl+P's rows for an armature as the parent.
+            ForEach(LastOperator.ArmatureParent.allCases, id: \.self) { type in
+                Button(type.label) { perform(.parentArmature(type)) }
+                    .disabled(!state.canParent)
+            }
             Divider()
             ForEach(LastOperator.ClearParentType.allCases, id: \.self) { type in
                 Button(type.label) { perform(.clearParent(type)) }

@@ -13,10 +13,19 @@ func bk_sculpt_set_mask(_ name: UnsafePointer<CChar>?, _ values: UnsafePointer<F
               let name = name.map({ String(cString: $0) }),
               let object = scene.objects.first(where: { $0.name == name })
         else { return -1 }
-        let mask: [Float] = count > 0 && values != nil
+        var mask: [Float] = count > 0 && values != nil
             ? Array(UnsafeBufferPointer(start: values, count: Int(count))) : []
-        if mask != object.sculptMask {
+        // With face sets: the mask per vertex, then a colour per triangle
+        // (`_blenderkit_sculpt._triangle_tints`).
+        var tints: [Float] = []
+        let vertices = object.mesh.vertices.count
+        if mask.count == vertices + object.mesh.indices.count, vertices > 0, !object.mesh.indices.isEmpty {
+            tints = Array(mask[vertices...])
+            mask = Array(mask[..<vertices])
+        }
+        if mask != object.sculptMask || tints != object.sculptTints {
             object.sculptMask = mask
+            object.sculptTints = tints
             object.sculptMaskVersion &+= 1
         }
         return 0

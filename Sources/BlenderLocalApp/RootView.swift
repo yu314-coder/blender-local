@@ -123,10 +123,35 @@ struct RootView: View {
         // runs them — on the main thread, where Blender has the window its
         // exporters poll for. A script thread does not, which is why the same
         // call from the console answers "context is incorrect".
+        #if DEBUG
+        // `-blend-roundtrip`: File ▸ Save As's call writes the scene to a
+        // .blend, a cube is added, and File ▸ Open's call reads the file
+        // back: the scene must be the saved one again.
+        if args.contains("-blend-roundtrip") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent("roundtrip.blend")
+                try? FileManager.default.removeItem(at: url)
+                let saved = scene.objects.map(\.name).sorted()
+                session.saveDocument(url, scene: scene)
+                let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+                print("[bk] blend save: \(size ?? 0) bytes, \(saved.count) objects")
+                _ = bridge?.run("import bpy; bpy.ops.mesh.primitive_cube_add(location=(5, 5, 5))", undo: "Add Cube")
+                print("[bk] blend: after adding a cube \(scene.objects.count) objects")
+                session.openDocument(url, scene: scene)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                    let now = scene.objects.map(\.name).sorted()
+                    print("[bk] blend open: \(now == saved ? "read back, the saved \(now.count) objects" : "FAILED \(now) against \(saved)")")
+                    fflush(stdout)
+                }
+            }
+        }
+        #endif
         if let e = args.firstIndex(of: "-export"), e + 1 < args.count {
             let want = args[e + 1]
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                for exporter in BpySession.exporters where want == "all" || want == exporter.ext {
+                let usdKinds = BpySession.usdEndings.filter { $0 != "usd" }
+                    .map { (ext: $0, op: "wm.usd_export", label: "USD ." + $0) }
+                for exporter in BpySession.exporters + usdKinds where want == "all" || want == exporter.ext {
                     let url = session.exportModel(exporter.op, ext: exporter.ext,
                                                   name: "hook-" + exporter.ext)
                     let size = url.flatMap {
@@ -134,6 +159,17 @@ struct RootView: View {
                     } ?? 0
                     print("[bk] export \(exporter.ext): "
                           + (url == nil ? "FAILED" : "wrote \(size ?? 0) bytes"))
+                    // `-export-sheet files|share`: the sheet File ▸ Export
+                    // then puts up, and what was on screen a second later.
+                    if let s = args.firstIndex(of: "-export-sheet"), s + 1 < args.count, let url {
+                        if args[s + 1] == "share" { SystemFileSheets.share(url) }
+                        else if args[s + 1] == "preview" { SystemFileSheets.preview(url) }
+                        else { SystemFileSheets.export(url) }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                            print("[bk] export sheet \(args[s + 1]): presented \(SystemFileSheets.lastPresented)")
+                            fflush(stdout)
+                        }
+                    }
                     // And straight back in, through the call File ▸ Import's
                     // row makes: a format that writes but cannot be read is
                     // only half a feature.
@@ -682,32 +718,28 @@ struct RootView: View {
                    catalogue: catalogue, bridge: bridge, showSearch: $showSearch)
 
             switch workspace {
-            case .layout:
+            case .layout, .shading, .animation, .uvEditing:
+                // One view for the four tabs, so its camera, tool and panels stay.
                 LayoutWorkspace(scene: scene, session: session, undo: undo, bridge: bridge, camera: $camera,
-                                searchOpen: showSearch)
+                                searchOpen: showSearch, shadingTab: workspace == .shading,
+                                animationTab: workspace == .animation,
+                                uvTab: workspace == .uvEditing,
+                                leaveShading: { workspace = .layout })
             case .scripting:
                 ScriptingWorkspace(scene: scene, session: session, bridge: bridge,
                                    camera: $camera, catalogue: catalogue)
-            case .shading:
-                ShadingWorkspace(scene: scene, session: session, bridge: bridge, camera: $camera)
-            case .uvEditing:
-                UVEditingWorkspace(scene: scene, session: session, bridge: bridge, camera: $camera)
             case .rendering:
                 RenderingWorkspace(scene: scene, session: session, bridge: bridge, camera: $camera)
             case .compositing:
                 CompositingWorkspace(scene: scene, session: session)
             case .geometryNodes:
                 GeometryNodesWorkspace(scene: scene, session: session, camera: $camera)
-            case .modeling, .sculpting, .uvEditing, .texturePaint,
-                 .compositing, .geometryNodes, .animation:
+            case .modeling, .sculpting, .texturePaint,
+                 .compositing, .geometryNodes:
                 // Blender's Modeling and Sculpting workspaces are the Layout
                 // arrangement in a different mode and without the timeline.
                 LayoutWorkspace(scene: scene, session: session, undo: undo, bridge: bridge,
                                 camera: $camera, timeline: false, searchOpen: showSearch)
-            case .animation:
-                // Animation keeps the timeline; that is the point of it.
-                LayoutWorkspace(scene: scene, session: session, undo: undo, bridge: bridge, camera: $camera,
-                                searchOpen: showSearch)
             default:
                 // The other nine tabs are disabled in the topbar, so this is
                 // unreachable; Layout is the safe landing if it is ever hit.
@@ -870,13 +902,12 @@ struct RootView: View {
         .onChange(of: workspace) { _, ws in
             // Blender's workspaces each carry an object_mode and switch into it.
             switch ws {
-            case .uvEditing: if scene.active != nil { scene.setMode(.edit) }
             case .sculpting:            if scene.active != nil { scene.setMode(.sculpt) }
             case .texturePaint: if scene.active != nil { scene.setMode(.texturePaint) }
-            case .shading, .animation, .rendering,
+            case .animation, .rendering,
                  .compositing, .geometryNodes:
                 scene.setMode(.object)
-            case .layout, .modeling, .scripting:
+            case .layout, .modeling, .scripting, .shading, .uvEditing:
                 // The merged 3D View keeps whatever mode you were in. Forcing
                 // object mode here would undo a mode switch every time the tab
                 // regained focus. Scripting keeps it too: Blender is still in

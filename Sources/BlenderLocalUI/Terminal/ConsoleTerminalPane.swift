@@ -70,6 +70,8 @@ struct ConsoleTerminalPane: View {
         .background(Self.background)
     }
 
+    @State private var headerWidth: CGFloat = 0
+
     private var header: some View {
         HStack(spacing: 6) {
             RoundedRectangle(cornerRadius: 2, style: .continuous)
@@ -79,16 +81,21 @@ struct ConsoleTerminalPane: View {
             Text("Terminal")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Color(white: 0.88))
-                .lineLimit(1)
+                .lineLimit(1).fixedSize()
             // Which prompt it is at: the shell, or the Python `python` opened.
             Text(session.consoleMode == .python ? "Python" : "shell")
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(session.consoleMode == .python ? Self.violet : Color(white: 0.62))
-                .lineLimit(1)
-            Text(size)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(Color(white: 0.45))
-                .lineLimit(1)
+                .lineLimit(1).fixedSize()
+            // The size is the first thing to go when the strip is narrow. By
+            // the strip's measured width: a ViewThatFits here kept the room it
+            // took for the empty text it began with, and drew over the label.
+            if headerWidth >= 360 {
+                Text(size)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Color(white: 0.45))
+                    .lineLimit(1).fixedSize()
+            }
             if !session.isRealRuntime {
                 Text("command subset")
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
@@ -108,8 +115,13 @@ struct ConsoleTerminalPane: View {
                     HStack(spacing: 4) {
                         Image(systemName: "xmark.octagon.fill")
                             .font(.system(size: 13, weight: .bold))
-                        Text("Stop")
-                            .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        // The name where there is room for it whole.
+                        ViewThatFits(in: .horizontal) {
+                            Text("Stop")
+                                .font(.system(size: 13, weight: .semibold, design: .rounded))
+                                .lineLimit(1).fixedSize()
+                            EmptyView()
+                        }
                     }
                     .foregroundStyle(Self.stop)
                     .padding(.horizontal, 12)
@@ -137,6 +149,11 @@ struct ConsoleTerminalPane: View {
         .padding(.trailing, 6)
         .frame(height: 44)
         .background(Self.strip)
+        .background(GeometryReader { box in
+            Color.clear
+                .onAppear { headerWidth = box.size.width }
+                .onChange(of: box.size.width) { headerWidth = $0 }
+        })
         .overlay(alignment: .bottom) {
             Rectangle().fill(Color.white.opacity(0.03)).frame(height: 1)
         }
@@ -166,8 +183,12 @@ struct ConsoleTerminalPane: View {
             HStack(spacing: 4) {
                 Image(systemName: "list.bullet.rectangle")
                     .font(.system(size: 13, weight: .semibold))
-                Text("Commands")
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                ViewThatFits(in: .horizontal) {
+                    Text("Commands")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .lineLimit(1).fixedSize()
+                    EmptyView()
+                }
             }
             .foregroundStyle(Color(white: 0.85))
             .padding(.horizontal, 10)

@@ -17,6 +17,15 @@ struct AnimationDock: View {
     /// menus (T, R, V, Ctrl+E, X, Shift+S, Ctrl+M) and its right-click menu —
     /// or, given nil, closes the one open.
     var openMenu: (PopupMenuModel?) -> Void = { _ in }
+    /// The Dope Sheet or the Graph Editor, shown over the Timeline's place
+    /// with the dock's own playback driver and Timeline controller: nil when
+    /// neither is open.
+    var editor: Binding<AnimationEditorKind>? = nil
+    var editorHeight: CGFloat = 300
+    /// The Animation tab: the editor is the workspace's own, and its footer
+    /// carries the playback controls, so the Timeline is not drawn under it.
+    var animationTab = false
+    var closeEditor: () -> Void = {}
 
     @State private var driver = TimelineDriver()
     @State private var controller = TimelineController()
@@ -28,7 +37,15 @@ struct AnimationDock: View {
             // Something always, so the dock is on screen to publish its keys
             // and keep its lifecycle while the Timeline is hidden.
             Color.clear.frame(height: 0)
-            if scene.animation.showsTimeline {
+            if let editor {
+                AnimationEditorsView(scene: scene, session: session, bridge: bridge, kind: editor,
+                                     dockDriver: driver, controller: controller,
+                                     confirmDelete: { confirmingDelete = true },
+                                     close: closeEditor, tab: animationTab)
+                    .frame(height: editorHeight)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if scene.animation.showsTimeline && !animationTab {
                 TimelineView(scene: scene, session: session, driver: driver, controller: controller,
                              confirmDelete: { confirmingDelete = true },
                              close: {
@@ -44,6 +61,7 @@ struct AnimationDock: View {
             bind()
             #if DEBUG
             framesLaunchIfRequested()
+            demoPlayIfRequested()
             TimelineOps.launchIfRequested(scene: scene, session: session, driver: driver, controller: controller)
             #endif
         }
@@ -105,6 +123,17 @@ struct AnimationDock: View {
     }
 
     #if DEBUG
+    /// `-demo-play <seconds>`: playback starts that long after launch, for
+    /// a recording of the app.
+    private func demoPlayIfRequested() {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-demo-play"), i + 1 < args.count,
+              let delay = Double(args[i + 1]) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            if !driver.isPlaying { driver.togglePlay(reverse: false) }
+        }
+    }
+
     /// `-frames 2,3,5 -frames-wait <text>`: once the console shows the text (a
     /// `-eval64` script printed it) and no script is running, each frame through
     /// `TimelineDriver.setFrame` — what a scrub and playback call — printing

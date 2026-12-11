@@ -22,3 +22,16 @@ application-template startup files, copied from Blender 5.2.1
 iOS `bpy` ships these templates without their startup files;
 `scripts/stage-blender.sh` copies them in, so File ▸ New ▸ 2D Animation and
 Storyboarding open Blender's own scenes.
+
+## ../BrushPreviews/
+
+Each Essentials sculpt brush's own preview picture, saved at 128 pixels from
+`essentials_brushes-mesh_sculpt.blend` (Blender 5.2.1, CC0), and `brushes.json`:
+the catalog Blender's asset shelf files each brush under. The brush shelf in
+Sculpt Mode shows them.
+
+## ../ToolIcons/
+
+Blender's toolbar pictures, one PNG a tool, drawn by `scripts/tool-icons.py`
+from Blender 5.2.1's own icon files (`datafiles/icons/*.dat`). They are part
+of Blender, GPL-2.0-or-later, as the `bpy` the app runs is.

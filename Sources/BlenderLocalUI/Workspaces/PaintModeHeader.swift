@@ -31,6 +31,7 @@ struct PaintModeHeader: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            if weightMode { weightsMenu }
             brushMenu
             toolButtons
             if let blend = state?.blend, let blends = state?.blends,
@@ -73,6 +74,7 @@ struct PaintModeHeader: View {
                              })
                     .frame(width: 132)
             }
+            if let options = state?.options, !options.isEmpty { optionsMenu(options) }
             if weightMode, let group = state?.group {
                 Text(state?.groupLocked == true ? "\(group) (locked)" : group)
                     .font(BTheme.Font.ui(11)).foregroundStyle(BTheme.textDim)
@@ -91,6 +93,85 @@ struct PaintModeHeader: View {
 
     private func refresh() {
         scene.paintBlender = bridge?.paintState()
+    }
+
+    /// Blender's Weights menu (`VIEW3D_MT_paint_weight`), by its names and
+    /// operators, each with Blender's defaults.
+    private var weightsMenu: some View {
+        Menu("Weights") {
+            Button("Assign Automatic from Bones") {
+                run("bpy.ops.paint.weight_from_bones(type='AUTOMATIC')", undo: "Weight from Bones")
+            }
+            Button("Assign from Bone Envelopes") {
+                run("bpy.ops.paint.weight_from_bones(type='ENVELOPES')", undo: "Weight from Bones")
+            }
+            Divider()
+            Button("Normalize All") { run("bpy.ops.object.vertex_group_normalize_all()", undo: "Normalize All Vertex Groups") }
+            Button("Normalize") { run("bpy.ops.object.vertex_group_normalize()", undo: "Normalize Vertex Group") }
+            Divider()
+            Button("Mirror") { run("bpy.ops.object.vertex_group_mirror(use_topology=False)", undo: "Mirror Vertex Group") }
+            Button("Invert") { run("bpy.ops.object.vertex_group_invert()", undo: "Invert Vertex Group") }
+            Button("Clean") { run("bpy.ops.object.vertex_group_clean()", undo: "Clean Vertex Group Weights") }
+            Divider()
+            Button("Quantize") { run("bpy.ops.object.vertex_group_quantize()", undo: "Quantize Vertex Weights") }
+            Button("Levels") { run("bpy.ops.object.vertex_group_levels()", undo: "Vertex Group Levels") }
+            Button("Smooth") { run("bpy.ops.object.vertex_group_smooth()", undo: "Smooth Vertex Weights") }
+            Divider()
+            Button("Transfer Weights") {
+                run("bpy.ops.object.data_transfer(use_reverse_transfer=True, data_type='VGROUP_WEIGHTS', "
+                    + "layers_select_src='NAME', layers_select_dst='ALL')", undo: "Transfer Mesh Data")
+            }
+            Button("Limit Total") { run("bpy.ops.object.vertex_group_limit_total()", undo: "Limit Number of Weights per Vertex") }
+            Divider()
+            Menu("Locks") {
+                ForEach([("LOCK", "Lock All"), ("UNLOCK", "Unlock All"), ("TOGGLE", "Toggle All"), ("INVERT", "Invert All")],
+                        id: \.0) { row in
+                    Button(row.1) {
+                        run("bpy.ops.object.vertex_group_lock(action='\(row.0)', mask='ALL')", undo: "Change the Lock On Vertex Groups")
+                    }
+                }
+                Divider()
+                ForEach([("LOCK", "SELECTED", "Lock Selected"), ("UNLOCK", "SELECTED", "Unlock Selected"),
+                         ("LOCK", "UNSELECTED", "Lock Unselected"), ("UNLOCK", "UNSELECTED", "Unlock Unselected"),
+                         ("LOCK", "INVERT_UNSELECTED", "Lock Only Selected"),
+                         ("UNLOCK", "INVERT_UNSELECTED", "Lock Only Unselected")], id: \.2) { row in
+                    Button(row.2) {
+                        run("bpy.ops.object.vertex_group_lock(action='\(row.0)', mask='\(row.1)')",
+                            undo: "Change the Lock On Vertex Groups")
+                    }
+                }
+            }
+            Divider()
+            Button("Set Weight") { run("bpy.ops.paint.weight_set()", undo: "Set Weight") }
+        }
+        .menuStyle(BlenderMenuStyle())
+    }
+
+    /// Blender's Options and Symmetry popovers and the brush's Advanced
+    /// checkboxes, as one menu: each row Blender's property, by its name.
+    private func optionsMenu(_ options: [PaintOption]) -> some View {
+        Menu {
+            ForEach(["Options", "Symmetry", "Brush"], id: \.self) { section in
+                let rows = options.filter { $0.section == section }
+                if !rows.isEmpty {
+                    Section(section) {
+                        ForEach(rows) { row in
+                            Button { run(PaintModeBpy.setOption(row.key, !row.on)) } label: {
+                                checkRow(row.name, checked: row.on)
+                            }
+                        }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text("Options")
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold)).opacity(0.55)
+            }
+            .font(BTheme.Font.ui(11))
+            .padding(.horizontal, 8).frame(height: 40)
+            .contentShape(Rectangle())
+        }
     }
 
     private func run(_ python: String, undo: String? = nil) {

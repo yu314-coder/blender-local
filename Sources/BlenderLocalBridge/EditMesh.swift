@@ -37,19 +37,22 @@ public enum InteractionMode: String, CaseIterable, Identifiable, Sendable {
 
     public var isImplemented: Bool { true }
 
-    /// Whether the app offers the mode: Object Mode and Edit Mode. The user
-    /// asked for those two only, done well (2026-11-03: "maintain two modes
-    /// only … edit and object mode to do better"). Sculpt Mode, Vertex Paint,
-    /// Weight Paint and Texture Paint keep their code and come back in a build
-    /// with BLENDER_LOCAL_ALL_MODES; without it no menu, key or tool enters
-    /// them, and a scene saved in one opens in Object Mode.
+    /// Whether the app offers the mode: Object Mode, Edit Mode, Draw Mode and
+    /// Sculpt Mode. The user first asked for two only (2026-11-03: "maintain
+    /// two modes only … edit and object mode to do better"), then for Draw
+    /// Mode (2026-11-09) and Sculpt Mode back (2026-11-26: "the sculpture
+    /// mode needs to be add"), then Weight Paint (2026-12-08, with rigging).
+    /// Vertex Paint and Texture Paint keep their code and come back in a build with BLENDER_LOCAL_ALL_MODES;
+    /// without it no menu, key or tool enters them, and a scene saved in one
+    /// opens in Object Mode.
     public var isOffered: Bool {
         #if BLENDER_LOCAL_ALL_MODES
         return true
         #else
-        // Draw Mode too, for a Grease Pencil object: the user asked for it
-        // (2026-11-09: "might need draw mode") for 2D animation.
-        return self == .object || self == .edit || self == .drawGreasePencil
+        // Weight Paint since 1.4 (the user, 2026-12-08: "enable weight
+        // paint"): a rigged mesh's automatic weights are touched up there.
+        return self == .object || self == .edit || self == .drawGreasePencil || self == .sculpt
+            || self == .weightPaint
         #endif
     }
 

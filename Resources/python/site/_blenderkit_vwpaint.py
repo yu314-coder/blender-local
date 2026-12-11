@@ -284,6 +284,69 @@ def set_blend(identifier):
     return brush.blend
 
 
+# Blender's Options, Symmetry and brush Advanced rows for the two modes
+# (VIEW3D_PT_tools_weightpaint_options, VIEW3D_PT_tools_weightpaint_symmetry,
+# VIEW3D_PT_tools_brush_settings_advanced): section, key, where it lives, its
+# property.
+_OPTIONS = (
+    ('Options', 'auto_normalize', 'tool', 'use_auto_normalize', ('WEIGHT_PAINT',)),
+    ('Options', 'lock_relative', 'tool', 'use_lock_relative', ('WEIGHT_PAINT',)),
+    ('Options', 'multipaint', 'tool', 'use_multipaint', ('WEIGHT_PAINT',)),
+    ('Options', 'group_restrict', 'paint', 'use_group_restrict', ('WEIGHT_PAINT',)),
+    ('Symmetry', 'mirror_x', 'mesh', 'use_mirror_x', ('WEIGHT_PAINT', 'VERTEX_PAINT')),
+    ('Symmetry', 'mirror_y', 'mesh', 'use_mirror_y', ('WEIGHT_PAINT', 'VERTEX_PAINT')),
+    ('Symmetry', 'mirror_z', 'mesh', 'use_mirror_z', ('WEIGHT_PAINT', 'VERTEX_PAINT')),
+    ('Symmetry', 'mirror_vertex_groups', 'mesh', 'use_mirror_vertex_groups', ('WEIGHT_PAINT',)),
+    ('Symmetry', 'mirror_topology', 'mesh', 'use_mirror_topology', ('WEIGHT_PAINT',)),
+    ('Brush', 'accumulate', 'brush', 'use_accumulate', ('WEIGHT_PAINT', 'VERTEX_PAINT')),
+    ('Brush', 'frontface', 'brush', 'use_frontface', ('WEIGHT_PAINT', 'VERTEX_PAINT')),
+    ('Brush', 'alpha', 'brush', 'use_alpha', ('VERTEX_PAINT',)),
+)
+
+
+# The text Blender's panels draw beside each (its `text=` or the property's
+# name as the layout shortens it), which is not always the RNA name.
+_OPTION_LABELS = {'auto_normalize': 'Auto Normalize', 'lock_relative': 'Lock-Relative', 'multipaint': 'Multi-Paint', 'group_restrict': 'Restrict', 'mirror_x': 'Mirror X', 'mirror_y': 'Mirror Y', 'mirror_z': 'Mirror Z', 'mirror_vertex_groups': 'Vertex Groups', 'mirror_topology': 'Topology Mirror', 'accumulate': 'Accumulate', 'frontface': 'Front Faces Only', 'alpha': 'Affect Alpha'}
+
+
+def _option_owner(mode, where):
+    if where == 'tool':
+        return bpy.context.scene.tool_settings
+    if where == 'paint':
+        return _paint(mode)
+    if where == 'brush':
+        return _brush(mode)
+    obj = _active()
+    return obj.data if obj is not None and obj.type == 'MESH' else None
+
+
+def options(mode):
+    """The rows the header's Options menu shows: [section, key, name, on]."""
+    rows = []
+    for section, key, where, attr, modes in _OPTIONS:
+        if mode not in modes:
+            continue
+        owner = _option_owner(mode, where)
+        if owner is None or not hasattr(owner, attr):
+            continue
+        rows.append([section, key, _OPTION_LABELS[key], bool(getattr(owner, attr))])
+    return rows
+
+
+def set_option(key, value):
+    """One of `options`' rows, set as Blender's checkbox sets it."""
+    mode = _require_mode("The option")
+    _refuse_during_stroke("The option")
+    for _section, k, where, attr, modes in _OPTIONS:
+        if k == key and mode in modes:
+            owner = _option_owner(mode, where)
+            if owner is None or not hasattr(owner, attr):
+                break
+            setattr(owner, attr, bool(value))
+            return bool(getattr(owner, attr))
+    raise Refusal(MODE_NAMES[mode] + " has no option " + repr(key) + ".")
+
+
 def _scene_linear(owner):
     """Whether Blender holds `owner`'s colour in scene-linear space. In
     desktop 5.2.1 `Brush.color`, `UnifiedPaintSettings.color` and their
@@ -372,6 +435,7 @@ def state():
         else:
             layer = obj.data.color_attributes.active_color
             report.update(color_attribute=layer.name if layer is not None else None)
+    report['options'] = options(mode)
     steps = _undo.blender_steps()
     report['undo_stack'] = len(steps) if steps is not None else None
     return report
@@ -454,6 +518,21 @@ def values(obj, mode=None, depsgraph=None):
         return None
     depsgraph = depsgraph or bpy.context.evaluated_depsgraph_get()
     evaluated = obj.evaluated_get(depsgraph)
+    if mode == 'WEIGHT_PAINT':
+        # Read from the evaluated mesh itself: `to_mesh()` copies it, 13 ms
+        # of this read's 25 on a 64,264-vertex sphere (the app, 2026-12-11).
+        group = obj.vertex_groups.active
+        if group is None:
+            return b''
+        index = group.index
+        mesh = evaluated.data
+        weights = array('f', [0.0]) * len(mesh.vertices)
+        for vertex in mesh.vertices:
+            for element in vertex.groups:
+                if element.group == index:
+                    weights[vertex.index] = element.weight
+                    break
+        return weights.tobytes()
     mesh = evaluated.to_mesh()
     try:
         if mesh is None:
@@ -538,10 +617,94 @@ def _colours_numpy(np, mesh, layer, count):
     return out.tobytes()
 
 
-def push(obj, depsgraph=None):
+def _stroke_values(stroke, obj, region, rv3d, dabs):
+    """A Weight Paint stroke's weights for the 3D View, with only the vertices
+    the stroke can have reached read again; None for `values` to read them all.
+
+    Blender has no bulk read of a group's weights, and `values` walks every
+    vertex in Python: measured in the app on a 64,264-vertex sphere
+    (2026-12-11), 25 ms of the 48 ms each replay of a stroke cost, which held
+    the 3D View at 83 ms a frame. A replay takes back and repaints the stroke
+    so far, so what changed lies under its dabs: the vertices whose place on
+    screen is within the brush of the dabs' box are read, the rest kept from
+    the read before. All of them are read where a dab reaches further than
+    its own circle: a mesh symmetry (Vertex Groups X Symmetry and Topology
+    Mirror, on by default and off, act only under one), a Line."""
+    np = _numpy()
+    try:
+        me = obj.data
+        if (np is None or not dabs or stroke['mode'] != 'WEIGHT_PAINT'
+                or stroke['strategy'] not in ('replay', 'open')
+                or me.use_mirror_x or me.use_mirror_y or me.use_mirror_z):
+            stroke.pop('weights', None)
+            return None
+        group = obj.vertex_groups.active
+        if group is None:
+            stroke.pop('weights', None)
+            return None
+        index = group.index
+        cached = stroke.get('weights')
+        if cached is None or cached[0] != index:
+            data = values(obj, 'WEIGHT_PAINT')
+            if data:
+                stroke['weights'] = (index, np.frombuffer(data, dtype=np.float32).copy())
+            return data
+        weights = cached[1]
+        # The evaluated mesh itself, not `to_mesh()`'s copy of it, which was
+        # 13 of the 15 ms this took on the 64,264-vertex sphere.
+        mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+        if True:
+            count = len(mesh.vertices) if mesh is not None else -1
+            if count != len(weights):
+                stroke.pop('weights', None)
+                return None
+            co = np.empty(3 * count, dtype=np.float32)
+            mesh.vertices.foreach_get('co', co)
+            co = co.reshape(-1, 3)
+            m = np.array(rv3d.perspective_matrix @ obj.matrix_world, dtype=np.float32)
+            w = co @ m[3, :3] + m[3, 3]
+            safe = np.where(np.abs(w) > 1e-9, w, 1.0)
+            x = ((co @ m[0, :3] + m[0, 3]) / safe * 0.5 + 0.5) * region.width
+            y = ((co @ m[1, :3] + m[1, 3]) / safe * 0.5 + 0.5) * region.height
+            # The brush's `size` is its diameter (`_space` halves it). One and
+            # a half radii, for a vertex nearer the eye than the surface under
+            # the dab, which the brush's sphere reaches from further off on
+            # screen. Measured against the dabs themselves, not their box: a
+            # box of three radii around a stroke across the 64,264-vertex
+            # sphere held most of it, and this cost as much as reading all.
+            reach = float(_owner(stroke['mode'], 'size').size) * 0.75 + 6.0
+            xs = np.array([d[0] for d in dabs], dtype=np.float32)
+            ys = np.array([d[1] for d in dabs], dtype=np.float32)
+            near = np.nonzero((w > 0) & (x >= xs.min() - reach) & (x <= xs.max() + reach)
+                              & (y >= ys.min() - reach) & (y <= ys.max() + reach))[0]
+            if len(near) and len(xs) > 1:
+                # At most 64 of the dabs, the gap between two taken added to
+                # the reach, so the stroke's length does not multiply the work.
+                step = max(1, len(xs) // 64)
+                picked = np.unique(np.append(np.arange(0, len(xs), step), len(xs) - 1))
+                gap = float(np.hypot(np.diff(xs), np.diff(ys)).max()) * step
+                dx = x[near][:, None] - xs[picked][None, :]
+                dy = y[near][:, None] - ys[picked][None, :]
+                near = near[(dx * dx + dy * dy).min(axis=1) <= (reach + gap) ** 2]
+            vertices = mesh.vertices
+            for i in near.tolist():
+                value = 0.0
+                for element in vertices[i].groups:
+                    if element.group == index:
+                        value = element.weight
+                        break
+                weights[i] = value
+            return weights.tobytes()
+    except Exception as error:                      # noqa: BLE001 - all of them are read instead
+        print(f"[Blender Local] the stroke's weights are read whole: {error}")
+        stroke.pop('weights', None)
+        return None
+
+
+def push(obj, depsgraph=None, data=None):
     """Hands the viewport `obj`'s painted values (`_blenderkit.sync_paint`).
     The mirroring pass calls this for the active object in a paint mode, and
-    every chunk of a stroke does."""
+    every chunk of a stroke does (with `data`, what `_stroke_values` read)."""
     try:
         import _blenderkit
     except ImportError:
@@ -550,7 +713,8 @@ def push(obj, depsgraph=None):
     if send is None or obj is None:
         return
     mode = getattr(obj, 'mode', None)
-    data = values(obj, mode, depsgraph)
+    if data is None:
+        data = values(obj, mode, depsgraph)
     if data is None:
         return
     send(obj.name, 'WEIGHT' if mode == 'WEIGHT_PAINT' else 'COLOR', data)
@@ -625,6 +789,27 @@ def _operator(mode):
     return bpy.ops.paint.weight_paint if mode == 'WEIGHT_PAINT' else bpy.ops.paint.vertex_paint
 
 
+_keeps_open = {}
+
+
+def _can_keep_open(mode):
+    """Whether this Blender's paint operator can leave its stroke open for the
+    next call to go on with (the app's bpy: the hidden `open` property, as
+    `sculpt.brush_stroke` has). Desktop Blender's cannot, and there each
+    chunk takes the stroke back and replays it."""
+    if mode != 'WEIGHT_PAINT':
+        # Vertex Paint's operator has the property too, but the app does not
+        # offer the mode and the open stroke was only measured for weights.
+        return _keeps_open.get(mode, False)
+    if mode not in _keeps_open:
+        try:
+            properties = _operator(mode).get_rna_type().properties
+            _keeps_open[mode] = 'open' in properties
+        except Exception:
+            _keeps_open[mode] = False
+    return _keeps_open[mode]
+
+
 def _ensure_brush_tool(mode, window, area, region):
     """The 3D View's brush tool, which the paint operators poll for: a file
     saved in a paint mode opens with no tool running in the borrowed area,
@@ -645,6 +830,8 @@ def begin(name, camera, view, mode='NORMAL'):
     # A stroke whose end never came: what it made stays as it is, and this
     # one counts from its mark, so one Undo takes both back.
     orphan = _stroke['mark'] if _stroke is not None else None
+    if _stroke is not None:
+        _close(_stroke)
     _stroke = None
     obj, paint_mode = _require(name)
     brush = _brush(paint_mode)
@@ -664,7 +851,9 @@ def begin(name, camera, view, mode='NORMAL'):
     spaced = method in ('SPACE', 'LINE')
     _stroke = dict(object=obj.name, mode=paint_mode, stroke_mode=mode, camera=dict(camera),
                    view=tuple(view), brush=brush.name, mapped=mapped, spaced=spaced,
-                   strategy='line' if method == 'LINE' else 'replay',
+                   strategy=('line' if method == 'LINE'
+                             else 'open' if _can_keep_open(paint_mode) else 'replay'),
+                   started=False,
                    last=None, open=[], first=None, current=None, rewindable=False,
                    waiting=False, replay_ms=0.0, replayed_at=0.0,
                    loads=getattr(_undo, '_loads', 0),
@@ -674,7 +863,7 @@ def begin(name, camera, view, mode='NORMAL'):
                 region=[mapped[1], mapped[2]])
 
 
-def _elements(stroke, dabs):
+def _elements(stroke, dabs, start=True):
     names = ('name', 'location', 'mouse', 'mouse_event', 'pressure', 'size', 'time', 'is_start',
              'x_tilt', 'y_tilt')
     known = {p.identifier for p in bpy.types.OperatorStrokeElement.bl_rna.properties}
@@ -682,7 +871,7 @@ def _elements(stroke, dabs):
     elements = []
     for i, (x, y, pressure, when) in enumerate(dabs):
         element = dict(name='', location=(0.0, 0.0, 0.0), mouse=(x, y), mouse_event=(x, y),
-                       pressure=pressure, size=size, time=when, is_start=i == 0, x_tilt=0.0,
+                       pressure=pressure, size=size, time=when, is_start=start and i == 0, x_tilt=0.0,
                        y_tilt=0.0)
         elements.append({k: v for k, v in element.items() if k in names and k in known})
     return elements
@@ -812,6 +1001,11 @@ def chunk(points):
                 stroke['last'] = None
                 dabs = _space(stroke, [stroke['first'], stroke['current']])
                 stroke['total'] = len(dabs)
+        elif stroke['strategy'] == 'open':
+            dabs = _space(stroke, converted)
+            stroke['total'] += len(dabs)
+            _piece(stroke, obj, region, rv3d, dabs, result)
+            dabs = []
         else:
             new = _space(stroke, converted)
             stroke['total'] += len(new)
@@ -827,7 +1021,9 @@ def chunk(points):
     if result['applied']:
         stroke['chunks'] += 1
         # A memfile rewind replaced the Python objects of before it.
-        push(bpy.data.objects[stroke['object']])
+        target = bpy.data.objects[stroke['object']]
+        push(target, data=_stroke_values(stroke, target, region, rv3d,
+                                         result.pop('piece', None) or dabs))
     stroke['top'] = _undo.mark()
     finished = time.perf_counter()
     if result['applied']:
@@ -838,6 +1034,52 @@ def chunk(points):
     result['mirror_ms'] = round((finished - stroked) * 1000, 2)
     stroke['timings'].append((result['dabs'], result['stroke_ms'], result['mirror_ms']))
     return result
+
+
+def _piece(stroke, obj, region, rv3d, dabs, result):
+    """The stroke's next dabs, added to the one stroke Blender keeps open
+    (`open=1`): nothing is taken back, and no undo step is pushed until the
+    stroke's end (`_close`). Measured in the app on a 64,264-vertex sphere,
+    a replay cost 9 ms of undo and 10 ms of painting the stroke so far again
+    with every chunk; a piece costs its own dabs."""
+    if dabs and not stroke['started'] and not _on_surface(obj, region, rv3d, dabs):
+        dabs = []   # nothing under any dab yet: Blender's stroke has not started
+    if not dabs:
+        return
+    ran = time.perf_counter()
+    answer = _operator(stroke['mode'])('EXEC_DEFAULT', False,
+                                       stroke=_elements(stroke, dabs, not stroke['started']),
+                                       mode=stroke['stroke_mode'], override_location=True, open=1)
+    result['run_ms'] = round((time.perf_counter() - ran) * 1000, 2)
+    result['dabs'] = len(dabs)
+    if 'FINISHED' in answer:
+        stroke['started'] = True
+        result['applied'] = True
+        result['piece'] = dabs
+
+
+def _close(stroke):
+    """Ends the stroke Blender kept open, which pushes its one undo step."""
+    if stroke['strategy'] != 'open' or not stroke['started']:
+        return
+    stroke['started'] = False
+    _undo.reserve(stroke['pushed'] + 2)
+    before = _undo.mark()
+    try:
+        window, area, region = _knife.view3d(MODE_NAMES[stroke['mode']])
+        with bpy.context.temp_override(window=window, area=area, region=region):
+            answer = _operator(stroke['mode'])('EXEC_DEFAULT', True, stroke=[],
+                                               mode=stroke['stroke_mode'], open=2)
+            if 'FINISHED' not in answer or (before is not None and _undo.mark() == before):
+                # The open stroke was gone (the mode or the file changed under
+                # it): what it painted is still to be a step of the history.
+                bpy.ops.ed.undo_push(message=MODE_NAMES[stroke['mode']])
+    except Exception as error:
+        import os
+        os.write(2, ("[bk-paint] the open stroke's end: %r\n" % (error,)).encode())
+        return
+    stroke['pushed'] += 1
+    stroke['top'] = _undo.mark()
 
 
 def _next_replay(stroke):
@@ -933,13 +1175,16 @@ def _flush(stroke):
         space = area.spaces.active
         result = dict(dabs=0, applied=False)
         flushed = 0
+        replayed = []
         with bpy.context.temp_override(window=window, area=area, region=region):
             _sculpt.aim(space, space.region_3d, region, stroke['camera'], stroke['view'])
             # At most MAX_STROKE_DABS a replay, as while the finger moved.
             while stroke['waiting'] and stroke['open']:
                 left = len(stroke['open'])
                 result['dabs'] = 0
-                _replay(stroke, obj, region, space.region_3d, stroke['open'][:MAX_STROKE_DABS], result)
+                batch = stroke['open'][:MAX_STROKE_DABS]
+                replayed.extend(batch)
+                _replay(stroke, obj, region, space.region_3d, batch, result)
                 flushed += result['dabs']
                 result.pop('cut', None)
                 if len(stroke['open']) >= left:
@@ -949,7 +1194,8 @@ def _flush(stroke):
     stroked = time.perf_counter()
     if result['applied']:
         stroke['chunks'] += 1
-        push(bpy.data.objects[stroke['object']])
+        target = bpy.data.objects[stroke['object']]
+        push(target, data=_stroke_values(stroke, target, region, space.region_3d, replayed))
     stroke['top'] = _undo.mark()
     stroke['timings'].append((result['dabs'], round((stroked - started) * 1000, 2),
                               round((time.perf_counter() - stroked) * 1000, 2)))
@@ -963,6 +1209,8 @@ def end(flush=True):
     Blender's own name for them ("Weight Paint", "Vertex Paint")."""
     global _stroke
     refused = _flush(_stroke) if flush and _stroke is not None else None
+    if _stroke is not None:
+        _close(_stroke)
     stroke, _stroke = _stroke, None
     if stroke is None:
         return dict(pushed=0, counted=False, chunks=0, cuts=0, strategy='', dabs=0,

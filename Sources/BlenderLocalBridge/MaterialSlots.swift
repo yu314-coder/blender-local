@@ -34,6 +34,9 @@ public struct MaterialLook: Equatable, Sendable {
     public var alpha: Float
     public var emission: SIMD3<Float>
     public var strength: Float
+    /// The key of the pattern feeding the base colour, where Blender could
+    /// work one out (`MaterialVolumes`); Material Preview samples it.
+    public var volume: String? = nil
 
     /// Blender's default surface: what an object with no material, or an
     /// empty slot, is drawn with (`BKE_material_default_surface`: 0.8 grey,
@@ -83,13 +86,15 @@ public struct MaterialLook: Equatable, Sendable {
         let d = numbers("display")
         let display = d.count >= 4 ? SIMD4(d[0], d[1], d[2], d[3])
             : d.count == 3 ? SIMD4(d[0], d[1], d[2], 1) : MaterialLook.default.display
-        return MaterialLook(
+        var look = MaterialLook(
             material: f["name"], display: display,
             displayMetallic: number("display_metallic", 0), displayRoughness: number("display_roughness", 0.4),
             connected: f["connected"] != "0", shader: f["shader"] ?? "",
             base: vec3("base", SIMD3(0.8, 0.8, 0.8)), baseLinked: f["base_linked"] == "1",
             metallic: number("metallic", 0), roughness: number("roughness", 0.5), ior: number("ior", 1.5),
             alpha: number("alpha", 1), emission: vec3("emission", .zero), strength: number("strength", 0))
+        if let key = f["volume"], !key.isEmpty { look.volume = String(key) }
+        return look
     }
 
     /// Every slot of a record; an empty record is an object with no slot.

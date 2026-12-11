@@ -207,6 +207,12 @@ public final class BKObject: Identifiable {
     /// Bumped on every rebuild so the renderer knows to re-upload its buffers.
     public private(set) var meshVersion: Int = 0
 
+    /// Bumped with `meshVersion` by everything that can change which
+    /// triangles and edges the mesh has, and left alone when only its
+    /// vertices moved (`moveEvaluatedVertices`): what the renderer holds per
+    /// triangle, edge or vertex index it keeps across a sculpt stroke.
+    @ObservationIgnored public private(set) var topologyVersion: Int = 0
+
     /// Keyframed transform channels for this object.
     public var animation = AnimationData()
     /// Blender's keys on this object and its data, as timeline columns, when
@@ -244,6 +250,14 @@ public final class BKObject: Identifiable {
     /// does. `sculptMaskVersion` changes with it, for the renderer's buffer.
     @ObservationIgnored public var sculptMask: [Float] = []
     public var sculptMaskVersion: Int = 0
+    /// Blender's Face Sets overlay: a colour per triangle of the mesh drawn,
+    /// three floats each, which multiplies the surface's; empty when the mesh
+    /// has one face set or none. Sent with the mask.
+    @ObservationIgnored public var sculptTints: [Float] = []
+    /// The tints as the renderer draws them: only when they fit the mesh.
+    public var drawnSculptTints: [Float]? {
+        sculptTints.isEmpty || sculptTints.count != mesh.indices.count ? nil : sculptTints
+    }
 
     /// The mask as the renderer draws it: only when its count is the mesh's,
     /// since a mesh that changed since (a remesh the mirror has not caught up
@@ -276,6 +290,10 @@ public final class BKObject: Identifiable {
     /// Object Constraints tab shows. Its matrix is already the constrained
     /// one: the mirror sends the evaluated `matrix_world`.
     public var constraints: [ObjectConstraint] = []
+
+    /// An armature in Pose Mode: its active bone's constraints, top first —
+    /// what the Bone Constraints tab shows.
+    public var boneConstraints: [ObjectConstraint] = []
 
     /// What Blender draws this object with when it is a camera, a light or an
     /// empty, none of which has a surface to mirror. See `ObjectDisplay`.
@@ -323,6 +341,8 @@ public final class BKObject: Identifiable {
     /// seen passes through it (`raycast_obj_fn` skips OB_WIRE as it does
     /// OB_BOUNDBOX), which the Cursor tool's surface follows.
     @ObservationIgnored public var displaysWire = false
+    /// Blender's In Front (`show_in_front`): drawn over everything else.
+    @ObservationIgnored public var inFront = false
     /// In Edit Mode, the last modifier Blender evaluates is a Subdivision
     /// Surface (`_blenderkit_cursor.subdivides_last`, the mirror's
     /// `|subdivlast`): Blender's snapping to the final geometry then meets the
@@ -384,7 +404,8 @@ public final class BKObject: Identifiable {
     /// Whether Edit Mode edits this object by its control points: a curve or
     /// a lattice. Their Edit Mode is Blender's, and the mesh tools are not
     /// theirs (`hasEditMode` stays the mesh's).
-    public var editsPoints: Bool { blenderType == "CURVE" || blenderType == "LATTICE" }
+    public var editsPoints: Bool { blenderType == "CURVE" || blenderType == "LATTICE" || isArmature }
+    public var isArmature: Bool { blenderType == "ARMATURE" }
 
     /// Whether the object has an Edit Mode here at all.
     public var canEnterEditMode: Bool { hasEditMode || editsPoints }
@@ -460,6 +481,7 @@ public final class BKObject: Identifiable {
         meshIsEvaluated = false
         mesh = modifiers.isEmpty ? data : ModifierStack.apply(modifiers, to: data)
         meshVersion &+= 1
+        topologyVersion &+= 1
     }
 
     /// Installs a mesh the mirror sent: Blender's *evaluated* geometry, with
@@ -473,12 +495,15 @@ public final class BKObject: Identifiable {
     /// plus this file's approximation on top. It was invisible for as long as
     /// the mirror never carried `modifiers`, because an empty stack is a no-op,
     /// and it appeared the day it started to.
-    public func setEvaluatedMesh(_ data: MeshData) {
+    public func setEvaluatedMesh(_ data: MeshData, sameTopology: Bool = false) {
         mirroredBase = data
         isMirrored = true
         meshIsEvaluated = true
         mesh = data
         meshVersion &+= 1
+        // `sameTopology`: only how the mesh is shaded changed
+        // (`SceneMirror.installShading`), not its triangles or edges.
+        if !sameTopology { topologyVersion &+= 1 }
     }
 
     /// True while `mesh` is the evaluator's output rather than a base the
@@ -495,6 +520,34 @@ public final class BKObject: Identifiable {
     /// This is what a duplicate has to start from.
     public var evaluatedBase: MeshData {
         mirroredBase ?? MeshBuilder.make(kind)
+    }
+
+    /// The evaluated mesh with every vertex moved and nothing else changed: a
+    /// sculpt stroke's chunk. The vertices are written where they are — the
+    /// object lets go of both its references first, so nothing is copied
+    /// (on a 378,008-vertex mesh `mesh = base` and the loop over it copied 18
+    /// MB a chunk) — and the triangles, edges and UVs stay the arrays they
+    /// were. False, with nothing done, unless the mesh is a mirrored one with
+    /// faces and this many vertices. The shading normals are left as they
+    /// are: `sync_shading` follows in the same call from Blender.
+    public func moveEvaluatedVertices(positions: UnsafeBufferPointer<Float>,
+                                      normals: UnsafeBufferPointer<Float>) -> Bool {
+        guard isMirrored, meshIsEvaluated, var data = mirroredBase, !data.indices.isEmpty,
+              data.vertices.count * 3 == positions.count, normals.count == positions.count
+        else { return false }
+        mirroredBase = nil
+        mesh = MeshData(vertices: [], indices: [])
+        data.vertices.withUnsafeMutableBufferPointer { vertices in
+            for i in vertices.indices {
+                let p = i * 3
+                vertices[i].position = SIMD3(positions[p], positions[p + 1], positions[p + 2])
+                vertices[i].normal = SIMD3(normals[p], normals[p + 1], normals[p + 2])
+            }
+        }
+        mirroredBase = data
+        mesh = data
+        meshVersion &+= 1
+        return true
     }
 
     /// True only while `setMirroredTransform` is writing the decomposition back
@@ -529,16 +582,28 @@ public final class BKObject: Identifiable {
         // fields read location/rotation/scale — so decompose, or the panels
         // report 0,0,0 for an object that is plainly not at the origin.
         let t = SIMD3(m.columns.3.x, m.columns.3.y, m.columns.3.z)
-        let sx = length(SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z))
-        let sy = length(SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z))
-        let sz = length(SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z))
+        var sx = length(SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z))
+        var sy = length(SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z))
+        var sz = length(SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z))
+        // A mirrored object (an odd number of negative scales) has a matrix
+        // no rotation times positive scales makes. Blender's own
+        // decomposition negates the three scales and the rotation with them
+        // (`mat4_to_loc_rot_size`); taking the lengths alone gave a rotation
+        // that faced the other way, and a gizmo drag, which draws from these
+        // numbers, turned the object over until the release: a mirrored
+        // reference image shown on one side lost its picture for the length
+        // of the drag (a GitHub report, December 9).
+        let c0 = SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z)
+        let c1 = SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z)
+        let c2 = SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z)
+        if dot(cross(c0, c1), c2) < 0 { sx = -sx; sy = -sy; sz = -sz }
 
         location = t
         scale = SIMD3(sx, sy, sz)
 
         // Strip the scale, then read XYZ Euler back out of the rotation part.
         // Blender composes Z*Y*X, so this inverts that order.
-        guard sx > 1e-6, sy > 1e-6, sz > 1e-6 else { rotation = .zero; return }
+        guard abs(sx) > 1e-6, abs(sy) > 1e-6, abs(sz) > 1e-6 else { rotation = .zero; return }
         let r0 = SIMD3(m.columns.0.x, m.columns.0.y, m.columns.0.z) / sx
         let r1 = SIMD3(m.columns.1.x, m.columns.1.y, m.columns.1.z) / sy
         let r2 = SIMD3(m.columns.2.x, m.columns.2.y, m.columns.2.z) / sz
@@ -585,6 +650,7 @@ public final class BKObject: Identifiable {
         }
         mesh = GeometryNodeEvaluator.evaluate(geometryNodes, on: base)
         meshVersion &+= 1
+        topologyVersion &+= 1
         if faces.contains(where: { modifiers[$0.key].faceCount != $0.value })
             || inputs.contains(where: { modifiers[$0.key].inputSize != $0.value }) {
             recordingEvaluation = true
@@ -938,6 +1004,9 @@ public final class BKScene {
     // itself is real state, and playback really advances it.
     /// Blender's interaction mode. Edit mode acts on the active object's mesh.
     public var mode: InteractionMode = .object
+    /// Blender is in Pose Mode on the active armature. `mode` is `.edit`
+    /// then: a pose bone is selected and moved as an edited point is.
+    public var posing = false
     /// Vertex / edge / face, the three buttons in Blender's edit-mode header.
     public var selectMode: MeshSelectMode = .vertex
     /// Sculpt-mode brush settings for the simulator's Swift brushes.
@@ -947,6 +1016,13 @@ public final class BKScene {
     /// whenever the history moves in Sculpt Mode (`SculptHeader`). Nil outside
     /// Blender's Sculpt Mode and on the simulator's stand-in.
     public var sculptBlender: SculptState?
+    /// Blender's annotations as the 3D View shows them, and the Annotate
+    /// stroke being drawn (the view's points).
+    public var annotations: [AnnotationStroke] = []
+    public var annotationDraft: [CGPoint] = []
+    /// The last sculpt stroke reached this few vertices of this object: the
+    /// brush is wider than the mesh is fine there (`SculptStrokeEnd.under`).
+    public var sculptReach: (object: String, vertices: Int)?
     /// Blender's Weight Paint or Vertex Paint settings — the brush, its
     /// Radius, Strength, Weight or Color, the group or colour layer it paints
     /// — read back from Blender whenever the history moves in those modes
@@ -1288,20 +1364,17 @@ public extension EditSelection {
                 selection.faces.insert(t)
             }
         }
-        var byEnds: [UInt64: Int] = [:]
-        byEnds.reserveCapacity(mesh.edges.count / 2)
-        for e in 0..<(mesh.edges.count / 2) {
-            byEnds[edgeKey(mesh.edges[2 * e], mesh.edges[2 * e + 1])] = e
-        }
-        // Which viewport edges Blender actually has, so the wireframe stops
-        // drawing the diagonals triangulation left behind and a tap cannot
-        // pick one.
-        var realEdges: Set<Int> = []
-        for e in 0..<report.edgeSelected.count {
-            let key = edgeKey(report.edgeVertices[2 * e], report.edgeVertices[2 * e + 1])
-            guard let shown = byEnds[key] else { continue }
-            realEdges.insert(shown)
-            if report.edgeSelected[e] != 0 { selection.edges.insert(shown) }
+        // Which viewport edge each of Blender's edges is, and so which
+        // viewport edges Blender actually has: the wireframe stops drawing
+        // the diagonals triangulation left behind and a tap cannot pick one.
+        // Topology only, so it is kept from one report to the next
+        // (`EdgeMatch`): a table of every edge by its ends and a set of every
+        // edge cost 40 ms a report at 491,520 edges.
+        let match = EdgeMatch.of(shown: mesh.edges, blender: report.edgeVertices)
+        let realEdges = match.realEdges
+        for e in 0..<report.edgeSelected.count where report.edgeSelected[e] != 0 {
+            let shown = match.shownOf[e]
+            if shown >= 0 { selection.edges.insert(Int(shown)) }
         }
         // Blender's selection order, each entry checked against the report's
         // own counts: an index past them names nothing on screen.
@@ -1327,6 +1400,44 @@ public extension EditSelection {
                                     blenderEdges: report.edgeVertices,
                                     blenderPositions: blenderPositions(report.vertexCoordinates, drawn: mesh))
         return (selection, topology)
+    }
+
+    /// The last mesh's edges matched to Blender's. Main thread only.
+    public struct EdgeMatch {
+        var shown: [UInt32] = []
+        var blender: [UInt32] = []
+        /// For each of Blender's edges, the viewport's edge, or -1.
+        var shownOf: [Int32] = []
+        var realEdges: Set<Int> = []
+        var sortedRealEdges: [Int] = []
+        nonisolated(unsafe) static var last = EdgeMatch()
+
+        static func of(shown: [UInt32], blender: [UInt32]) -> EdgeMatch {
+            if last.shown == shown, last.blender == blender { return last }
+            var made = EdgeMatch(shown: shown, blender: blender)
+            var byEnds: [UInt64: Int32] = [:]
+            byEnds.reserveCapacity(shown.count / 2)
+            for e in 0..<(shown.count / 2) {
+                byEnds[edgeKey(shown[2 * e], shown[2 * e + 1])] = Int32(e)
+            }
+            let count = blender.count / 2
+            made.shownOf = [Int32](repeating: -1, count: count)
+            made.realEdges.reserveCapacity(count)
+            for e in 0..<count {
+                guard let at = byEnds[edgeKey(blender[2 * e], blender[2 * e + 1])] else { continue }
+                made.shownOf[e] = at
+                made.realEdges.insert(Int(at))
+            }
+            made.sortedRealEdges = made.realEdges.sorted()
+            last = made
+            return made
+        }
+
+        /// `edges` in rising order: the kept list when they are the last
+        /// match's, which they are for the mesh being edited.
+        public static func sorted(_ edges: Set<Int>) -> [Int] {
+            last.realEdges == edges ? last.sortedRealEdges : edges.sorted()
+        }
     }
 
     /// The report's coordinates, or none when they are the drawn ones — a

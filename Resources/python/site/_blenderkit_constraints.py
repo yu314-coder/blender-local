@@ -13,7 +13,7 @@ context — its undo push, `gpu.init()`, a window and a screen and no area
     has rows for, on the active object. `constraint.delete`, `move_up`,
     `move_down`, `move_to_index`, `childof_set_inverse`,
     `childof_clear_inverse` and `followpath_path_animate` each run given
-    `constraint=<name>, owner='OBJECT'`: with no `constraint` pointer in the
+    `constraint=<name>, owner=_owner()`: with no `constraint` pointer in the
     context their poll takes the active object (`edit_constraint_poll`), so
     every control here acts on the active object and names it first. Their
     steps, called with their undo on: Add Constraint, Delete Constraint, Move
@@ -41,15 +41,15 @@ _ESCAPES = (('%', '%25'), (';', '%3B'), ('|', '%7C'), ('=', '%3D'), ('\n', '%0A'
 # panel draws them (properties_constraint.py, 5.2.1). Anything else a
 # constraint has is reached through the Data API.
 FIELDS = {
-    'COPY_LOCATION': ('target', 'use_x', 'use_y', 'use_z', 'invert_x', 'invert_y', 'invert_z',
+    'COPY_LOCATION': ('target', 'subtarget', 'use_x', 'use_y', 'use_z', 'invert_x', 'invert_y', 'invert_z',
                       'use_offset', 'target_space', 'owner_space'),
-    'COPY_ROTATION': ('target', 'euler_order', 'use_x', 'use_y', 'use_z', 'invert_x', 'invert_y',
+    'COPY_ROTATION': ('target', 'subtarget', 'euler_order', 'use_x', 'use_y', 'use_z', 'invert_x', 'invert_y',
                       'invert_z', 'mix_mode', 'target_space', 'owner_space'),
-    'COPY_SCALE': ('target', 'use_x', 'use_y', 'use_z', 'power', 'use_make_uniform', 'use_offset',
+    'COPY_SCALE': ('target', 'subtarget', 'use_x', 'use_y', 'use_z', 'power', 'use_make_uniform', 'use_offset',
                    'use_add', 'target_space', 'owner_space'),
-    'COPY_TRANSFORMS': ('target', 'remove_target_shear', 'mix_mode', 'target_space', 'owner_space'),
-    'TRACK_TO': ('target', 'track_axis', 'up_axis', 'use_target_z', 'target_space', 'owner_space'),
-    'DAMPED_TRACK': ('target', 'track_axis'),
+    'COPY_TRANSFORMS': ('target', 'subtarget', 'remove_target_shear', 'mix_mode', 'target_space', 'owner_space'),
+    'TRACK_TO': ('target', 'subtarget', 'track_axis', 'up_axis', 'use_target_z', 'target_space', 'owner_space'),
+    'DAMPED_TRACK': ('target', 'subtarget', 'track_axis'),
     'LIMIT_LOCATION': ('use_min_x', 'min_x', 'use_min_y', 'min_y', 'use_min_z', 'min_z',
                        'use_max_x', 'max_x', 'use_max_y', 'max_y', 'use_max_z', 'max_z',
                        'use_transform_limit', 'owner_space'),
@@ -59,17 +59,34 @@ FIELDS = {
     'LIMIT_SCALE': ('use_min_x', 'min_x', 'use_min_y', 'min_y', 'use_min_z', 'min_z',
                     'use_max_x', 'max_x', 'use_max_y', 'max_y', 'use_max_z', 'max_z',
                     'use_transform_limit', 'owner_space'),
-    'CHILD_OF': ('target', 'use_location_x', 'use_location_y', 'use_location_z',
+    'CHILD_OF': ('target', 'subtarget', 'use_location_x', 'use_location_y', 'use_location_z',
                  'use_rotation_x', 'use_rotation_y', 'use_rotation_z',
                  'use_scale_x', 'use_scale_y', 'use_scale_z'),
     'FOLLOW_PATH': ('target', 'use_fixed_location', 'offset', 'offset_factor', 'forward_axis',
                     'up_axis', 'use_curve_radius', 'use_curve_follow'),
+    'IK': ('target', 'subtarget', 'pole_target', 'pole_subtarget', 'pole_angle', 'iterations',
+           'chain_count', 'use_tail', 'use_stretch', 'use_location', 'weight', 'use_rotation',
+           'orient_weight'),
 }
 
 # The spaces an object's constraint takes (measured, see above). Custom Space
 # needs an object of its own to be relative to, which the tab does not pick;
 # a constraint set to it shows it and is changed through the Data API.
 SPACES = ('WORLD', 'LOCAL')
+BONE_SPACES = ('WORLD', 'POSE', 'LOCAL_WITH_PARENT', 'LOCAL')
+
+# The bone whose stack the controls act on: '' for the object's own. The
+# Bone Constraints tab sets it around each call (`ConstraintsBpy.onBone`).
+BONE = ''
+
+
+def _holder(obj):
+    """What holds the stack: the object, or its pose bone `BONE`."""
+    return obj.pose.bones[BONE] if BONE else obj
+
+
+def _owner():
+    return 'BONE' if BONE else 'OBJECT'
 
 
 def _value(value):
@@ -100,10 +117,16 @@ def _options(con, name):
     prop = con.bl_rna.properties[name]
     items = [(e.identifier, e.name) for e in prop.enum_items]
     if name in ('owner_space', 'target_space'):
-        items = [i for i in items if i[0] in SPACES or i[0] == getattr(con, name)]
+        bone = _ON_BONE if name == 'owner_space' else bool(getattr(con, 'subtarget', ''))
+        allowed = BONE_SPACES if bone else SPACES
+        items = [i for i in items if i[0] in allowed or i[0] == getattr(con, name)]
     return ','.join(i.replace('%', '%25').replace(',', '%2C').replace(':', '%3A') + ':'
                     + n.replace('%', '%25').replace(',', '%2C').replace(':', '%3A')
                     for i, n in items)
+
+
+# Set while a bone's stack is being read: its Owner space takes the pose spaces.
+_ON_BONE = False
 
 
 def _constraint_entry(con):
@@ -121,6 +144,10 @@ def _constraint_entry(con):
             if name == 'target':
                 pairs.append(('target', value.name if value is not None else ''))
                 pairs.append(('target_type', value.type if value is not None else ''))
+                continue
+            if name == 'pole_target':
+                pairs.append(('pole_target', value.name if value is not None else ''))
+                pairs.append(('pole_target_type', value.type if value is not None else ''))
                 continue
             prop = con.bl_rna.properties[name]
             if prop.type == 'ENUM':
@@ -145,7 +172,10 @@ def push(obj):
     pushes arrives with none (`BKObject.constraints`), and the merge takes
     that onto the one on screen, so one whose last constraint went shows
     none — without a call per object per pass for the many with none."""
-    if not hasattr(obj, 'constraints') or len(obj.constraints) == 0:
+    global _ON_BONE
+    bone = _active_pose_bone(obj)
+    bone_stack = bone is not None and len(bone.constraints) > 0
+    if not bone_stack and (not hasattr(obj, 'constraints') or len(obj.constraints) == 0):
         return
     try:
         import _blenderkit
@@ -154,7 +184,23 @@ def push(obj):
     send = getattr(_blenderkit, 'sync_record', None)
     if send is None:
         return
-    send('constraints', obj.name, record(obj))
+    if len(obj.constraints):
+        send('constraints', obj.name, record(obj))
+    if bone_stack:
+        # The active bone's stack, for the Bone Constraints tab, sent the way
+        # the object's is: a bone with none sends nothing.
+        _ON_BONE = True
+        try:
+            send('bone_constraints', obj.name, '|'.join(_constraint_entry(c) for c in bone.constraints))
+        finally:
+            _ON_BONE = False
+
+
+def _active_pose_bone(obj):
+    if getattr(obj, 'type', '') != 'ARMATURE' or obj.mode != 'POSE' or obj.pose is None:
+        return None
+    active = obj.data.bones.active
+    return obj.pose.bones.get(active.name) if active is not None else None
 
 
 # ---------------------------------------------------------------------------
@@ -168,6 +214,15 @@ def _object(name):
         raise Refusal("There is no object called " + repr(name) + ".")
     if bpy.context.view_layer.objects.active != obj:
         raise Refusal(obj.name + " is not the active object, whose constraints the tab shows.")
+    if BONE:
+        if obj.type != 'ARMATURE' or obj.mode != 'POSE':
+            raise Refusal("Bone constraints are changed in the armature's Pose Mode.")
+        if BONE not in obj.pose.bones:
+            raise Refusal(obj.name + " has no bone called " + repr(BONE) + ".")
+        # Blender's constraint operators take the active bone's stack.
+        if obj.data.bones.active is None or obj.data.bones.active.name != BONE:
+            obj.data.bones.active = obj.data.bones[BONE]
+        return obj
     if getattr(obj, 'mode', 'OBJECT') not in ('OBJECT', 'EDIT', 'POSE'):
         raise Refusal("Object constraints are changed in Object Mode or Edit Mode; " + obj.name
                       + " is in " + obj.mode.replace('_', ' ').title() + " Mode.")
@@ -175,9 +230,9 @@ def _object(name):
 
 
 def _constraint(obj, name):
-    con = obj.constraints.get(name)
+    con = _holder(obj).constraints.get(name)
     if con is None:
-        raise Refusal(obj.name + " has no constraint called " + repr(name) + ".")
+        raise Refusal((BONE or obj.name) + " has no constraint called " + repr(name) + ".")
     return con
 
 
@@ -200,14 +255,15 @@ def add(name, type):
     obj = _object(name)
     if TYPES and type not in TYPES:
         raise Refusal("Blender has no constraint of the type " + repr(type) + ".")
-    return _finished(bpy.ops.object.constraint_add(type=type),
+    run = bpy.ops.pose.constraint_add if BONE else bpy.ops.object.constraint_add
+    return _finished(run(type=type),
                      "Blender did not add the constraint to " + obj.name + ".")
 
 
 def remove(name, constraint):
     obj = _object(name)
     _constraint(obj, constraint)
-    return _finished(bpy.ops.constraint.delete(constraint=constraint, owner='OBJECT'),
+    return _finished(bpy.ops.constraint.delete(constraint=constraint, owner=_owner()),
                      "Blender did not delete " + constraint + ".")
 
 
@@ -216,13 +272,13 @@ def move(name, constraint, direction):
     answers CANCELLED, which is said here before it is asked."""
     obj = _object(name)
     _constraint(obj, constraint)
-    index = obj.constraints.find(constraint)
+    index = _holder(obj).constraints.find(constraint)
     if direction < 0 and index == 0:
         raise Refusal(constraint + " is already the first constraint.")
-    if direction > 0 and index == len(obj.constraints) - 1:
+    if direction > 0 and index == len(_holder(obj).constraints) - 1:
         raise Refusal(constraint + " is already the last constraint.")
     run = bpy.ops.constraint.move_up if direction < 0 else bpy.ops.constraint.move_down
-    return _finished(run(constraint=constraint, owner='OBJECT'),
+    return _finished(run(constraint=constraint, owner=_owner()),
                      "Blender did not move " + constraint + ".")
 
 
@@ -230,10 +286,10 @@ def move_to(name, constraint, index):
     """Move to First / Move to Last: `constraint.move_to_index`."""
     obj = _object(name)
     _constraint(obj, constraint)
-    index = max(0, min(int(index), len(obj.constraints) - 1))
-    if obj.constraints.find(constraint) == index:
+    index = max(0, min(int(index), len(_holder(obj).constraints) - 1))
+    if _holder(obj).constraints.find(constraint) == index:
         raise Refusal(constraint + " is already there.")
-    return _finished(bpy.ops.constraint.move_to_index(constraint=constraint, owner='OBJECT',
+    return _finished(bpy.ops.constraint.move_to_index(constraint=constraint, owner=_owner(),
                                                       index=index),
                      "Blender did not move " + constraint + ".")
 
@@ -255,15 +311,19 @@ def operate(name, constraint, operator):
         if con.target is None:
             raise Refusal("Animate Path animates the path " + constraint + " follows, and it has "
                           "no Target curve yet.")
-    if operator == 'copy_to_selected':
+    if operator == 'copy_to_selected' and BONE:
+        if len(bpy.context.selected_pose_bones or ()) < 2:
+            raise Refusal("Copy to Selected copies " + constraint + " onto the other selected "
+                          "bones, and none is selected.")
+    elif operator == 'copy_to_selected':
         others = [o for o in bpy.context.selected_objects if o != obj]
         if not others:
             raise Refusal("Copy to Selected copies " + constraint + " onto the other selected "
                           "objects, and none is selected.")
-    if operator == 'apply' and getattr(obj, 'mode', 'OBJECT') != 'OBJECT':
+    if operator == 'apply' and not BONE and getattr(obj, 'mode', 'OBJECT') != 'OBJECT':
         raise Refusal("Apply works in Object Mode.")
     run = getattr(bpy.ops.constraint, operator)
-    return _finished(run(constraint=constraint, owner='OBJECT'),
+    return _finished(run(constraint=constraint, owner=_owner()),
                      "Blender did not run that on " + constraint + ".")
 
 
@@ -273,7 +333,7 @@ def set_value(name, constraint, prop, value):
     obj = _object(name)
     con = _constraint(obj, constraint)
     allowed = ('enabled', 'influence', 'name') + FIELDS.get(con.type, ())
-    if prop not in allowed or prop == 'target':
+    if prop not in allowed or prop in ('target', 'pole_target'):
         raise Refusal(con.name + " has no setting " + repr(prop) + " in this panel.")
     if prop == 'name':
         wanted = str(value).strip()
@@ -285,24 +345,26 @@ def set_value(name, constraint, prop, value):
     return getattr(con, prop)
 
 
-def set_target(name, constraint, target):
-    """The Target field: another object, or none ('')."""
+def set_target(name, constraint, target, prop='target'):
+    """The Target field (or an IK's Pole Target): another object, or none
+    (''). A bone's constraint may target its own armature, by a bone of it."""
     obj = _object(name)
     con = _constraint(obj, constraint)
-    if 'target' not in FIELDS.get(con.type, ()):
-        raise Refusal(con.name + " has no Target in this panel.")
+    if prop not in ('target', 'pole_target') or prop not in FIELDS.get(con.type, ()):
+        raise Refusal(con.name + " has no such target in this panel.")
     if not target:
-        con.target = None
+        setattr(con, prop, None)
         return ''
     other = bpy.data.objects.get(target)
     if other is None:
         raise Refusal("There is no object called " + repr(target) + ".")
-    if other == obj:
+    if other == obj and not BONE:
         raise Refusal(obj.name + " cannot be its own target.")
     if con.type == 'FOLLOW_PATH' and other.type != 'CURVE':
         raise Refusal("Follow Path follows a curve, and " + other.name + " is not one.")
-    con.target = other
-    return con.target.name if con.target is not None else ''
+    setattr(con, prop, other)
+    value = getattr(con, prop)
+    return value.name if value is not None else ''
 
 
 # ---------------------------------------------------------------------------

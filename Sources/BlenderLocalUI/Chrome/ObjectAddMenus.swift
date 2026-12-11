@@ -22,7 +22,10 @@ struct ObjectAddItems: View {
         // Blender's separator before Armature and Lattice.
         GreasePencilAddMenu(add: add)
         Divider()
-        // After Text, as in Blender's menu (its Armature row is not offered).
+        // After Text, as in Blender's menu: Armature, then Lattice.
+        Button { add(.armature) } label: {
+            Label(ObjectAddition.armature.label, systemImage: ObjectAddition.armature.icon)
+        }
         Button { add(.lattice) } label: {
             Label(ObjectAddition.lattice.label, systemImage: ObjectAddition.lattice.icon)
         }

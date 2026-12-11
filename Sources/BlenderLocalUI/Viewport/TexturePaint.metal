@@ -68,6 +68,13 @@ fragment float4 texpaint_fragment(TPOut in [[stage_in]],
     // pass does (`facing_normal` in Shaders.metal).
     float3 n = normalize(in.worldNormal);
     if (!front) n = -n;
+    // The rig is fixed to the view, as the solid pass's is (`view_normal`
+    // in Shaders.metal).
+    {
+        float3 right = normalize(float3(u.viewProjection[0][0], u.viewProjection[1][0], u.viewProjection[2][0]));
+        float3 up    = normalize(float3(u.viewProjection[0][1], u.viewProjection[1][1], u.viewProjection[2][1]));
+        n = float3(dot(n, right), dot(n, up), dot(n, cross(right, up)));
+    }
     const float3 keyDir  = normalize(float3(-0.35,  0.55,  0.75));
     const float3 fillDir = normalize(float3( 0.70, -0.30,  0.35));
     const float3 rimDir  = normalize(float3( 0.10, -0.85, -0.45));

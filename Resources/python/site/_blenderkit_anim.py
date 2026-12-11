@@ -528,6 +528,20 @@ def push_frame(scene, changed):
                 # Object ▸ Apply reads the object's own channels, which a keyed
                 # location, rotation or scale moves with the playhead too.
                 _blenderkit_sync().push_local(obj)
+            if (geometry or transform) and not hidden and obj.type == 'ARMATURE':
+                # A posed armature: its bones as the action left them
+                # (`_blenderkit_bones.wire`), an edge mesh like a lattice's.
+                if depsgraph is None:
+                    depsgraph = bpy.context.evaluated_depsgraph_get()
+                try:
+                    import _blenderkit_bones
+                    wire = _blenderkit_bones.wire(obj, depsgraph)
+                    if wire is not None:
+                        _blenderkit.anim_mesh(obj.name, wire[0].tobytes(),
+                                              (array('f', [0.0]) * len(wire[0])).tobytes(), b'',
+                                              wire[1].tobytes())
+                except (ValueError, ImportError, AttributeError, RuntimeError):
+                    pass
             if geometry and not hidden and obj.type in _DRAWN:
                 if depsgraph is None:
                     depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -569,6 +583,67 @@ def push_frame(scene, changed):
     return rebuild
 
 
+# The triangles last read for an object, with the corners they were read
+# from: (corner vertices, triangle count, the triangles).
+_triangles = {}
+
+
+def _read_mesh(name, mesh, nverts, ntris):
+    """(positions, vertex normals, triangles) of an evaluated mesh, as arrays.
+
+    Positions and normals are read whole from Blender's own arrays (the
+    `position` attribute and `vertex_normals`): measured in desktop 5.2.1 on a
+    251,001-vertex grid, 0.4 and 0.2 ms where `vertices.foreach_get` took 22
+    and 43. The triangles have no array to read (`loop_triangles` is worked
+    out item by item, 29 ms), so they are kept while the mesh's corners are
+    the same vertices in the same order, which a deforming mesh's are on
+    every frame. A quad that folds over its diagonal between two frames is
+    then drawn by the diagonal it had: the next whole mirroring pass reads
+    the triangles again."""
+    try:
+        import numpy
+    except ImportError:
+        numpy = None
+    co = normals = None
+    if numpy is not None:
+        try:
+            layer = mesh.attributes.get('position')
+            if layer is not None and len(layer.data) == nverts and len(mesh.vertex_normals) == nverts:
+                co = numpy.empty(nverts * 3, dtype=numpy.float32)
+                layer.data.foreach_get('vector', co)
+                normals = numpy.empty(nverts * 3, dtype=numpy.float32)
+                mesh.vertex_normals.foreach_get('vector', normals)
+        except (AttributeError, RuntimeError, TypeError):
+            co = normals = None
+    if co is None:
+        co = array('f', [0.0]) * (nverts * 3)
+        mesh.vertices.foreach_get('co', co)
+        normals = array('f', [0.0]) * (nverts * 3)
+        mesh.vertices.foreach_get('normal', normals)
+    tris = None
+    corners = None
+    if numpy is not None:
+        try:
+            layer = mesh.attributes.get('.corner_vert')
+            if layer is not None:
+                corners = numpy.empty(len(layer.data), dtype=numpy.int32)
+                layer.data.foreach_get('value', corners)
+        except (AttributeError, RuntimeError, TypeError):
+            corners = None
+        kept = _triangles.get(name)
+        if (corners is not None and kept is not None and kept[1] == ntris
+                and kept[0].shape == corners.shape and numpy.array_equal(kept[0], corners)):
+            tris = kept[2]
+    if tris is None:
+        tris = array('I', [0]) * (ntris * 3)
+        mesh.loop_triangles.foreach_get('vertices', tris)
+        if corners is not None:
+            if len(_triangles) > 64:
+                _triangles.clear()
+            _triangles[name] = (corners, ntris, tris)
+    return co, normals, tris
+
+
 def push_mesh(obj, depsgraph):
     """One evaluated mesh, extracted the way _blenderkit_sync.sync extracts
     every mesh — foreach_get, and the temporary mesh freed afterwards."""
@@ -576,18 +651,19 @@ def push_mesh(obj, depsgraph):
     mesh = evaluated.to_mesh()
     if mesh is None:
         return
+    # The per-pass cache of `_blenderkit_sync` is keyed by the mesh's address,
+    # which this temporary mesh takes over from the last one freed: under
+    # Dynamic Topology the triangles change between two chunks of a stroke,
+    # and the corners kept from the chunk before shaded the new ones (a dark
+    # patch where a plane was raised) or drew them scrambled.
+    _blenderkit_sync()._corners.clear()
     try:
         mesh.calc_loop_triangles()
         nverts = len(mesh.vertices)
         ntris = len(mesh.loop_triangles)
         if nverts == 0 or nverts > _MAX_VERTS:
             return
-        co = array('f', [0.0]) * (nverts * 3)
-        mesh.vertices.foreach_get('co', co)
-        normals = array('f', [0.0]) * (nverts * 3)
-        mesh.vertices.foreach_get('normal', normals)
-        tris = array('I', [0]) * (ntris * 3)
-        mesh.loop_triangles.foreach_get('vertices', tris)
+        co, normals, tris = _read_mesh(obj.name, mesh, nverts, ntris)
         # While editing, the faces the user hid are left out, as the mirroring
         # pass leaves them out. The evaluated mesh still carries them after a
         # frame_set (5.2.1: a Wave grid in Edit Mode with 50 of 200 faces
@@ -595,15 +671,21 @@ def push_mesh(obj, depsgraph):
         # new topology cost the edit overlay its hidden-vertex record, until
         # the next pass (round 2's review).
         editing = getattr(obj, 'mode', '') == 'EDIT'
-        if editing:
+        # In Sculpt Mode too: what Box Hide and Lasso Hide hid is not drawn
+        # (`_blenderkit_sculpt.gesture`), as Blender's Sculpt Mode leaves it out.
+        hiding = editing or getattr(obj, 'mode', '') == 'SCULPT'
+        if hiding:
             tris = _blenderkit_sync()._unhidden_triangles(mesh, tris)
             ntris = len(tris) // 3
         if ntris:
-            _blenderkit.anim_mesh(obj.name, co.tobytes(), normals.tobytes(), tris.tobytes())
+            # The arrays themselves, not copies of them (`tobytes` made 18 MB
+            # of copies a call for a 378,008-vertex mesh): the bridge reads
+            # any buffer.
+            _blenderkit.anim_mesh(obj.name, co, normals, tris)
             # And how Blender shades it, as the mirroring pass sends it: a
             # deformed flat face turns its normal with it, and a sculpt
             # stroke's chunk arrives here (`_blenderkit_sculpt._mirror`).
-            _blenderkit_sync()._push_shading(obj, mesh, editing)
+            _blenderkit_sync()._push_shading(obj, mesh, hiding)
             return
         # No faces: a wire circle, a curve, an edge-only mesh. Its edges are
         # what the viewport draws, as `sync` sends them. This returned early
@@ -614,9 +696,9 @@ def push_mesh(obj, depsgraph):
         mesh.edges.foreach_get('vertices', edges)
         if editing:
             edges = _blenderkit_sync()._unhidden_edges(mesh, edges)
-        _blenderkit.anim_mesh(obj.name, co.tobytes(), normals.tobytes(), tris.tobytes(),
-                              edges.tobytes())
+        _blenderkit.anim_mesh(obj.name, co, normals, tris, edges)
     finally:
+        _blenderkit_sync()._corners.clear()
         evaluated.to_mesh_clear()
 
 

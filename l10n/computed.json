@@ -12,5 +12,17 @@
  "ZXY Euler",
  "ZYX Euler",
  "Quaternion (WXYZ)",
- "Axis Angle"
+ "Axis Angle",
+ "Top Orthographic",
+ "Top Perspective",
+ "Bottom Orthographic",
+ "Bottom Perspective",
+ "Front Orthographic",
+ "Front Perspective",
+ "Back Orthographic",
+ "Back Perspective",
+ "Right Orthographic",
+ "Right Perspective",
+ "Left Orthographic",
+ "Left Perspective"
 ]

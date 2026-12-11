@@ -65,6 +65,18 @@ public enum LaunchTrace {
 /// LAUNCH_TRACE build) turns it off, to measure again on a quiet machine or
 /// an iPad.
 public enum BpyPrewarm {
+    /// OpenUSD's plugin registry is pointed at the bundled plugInfo.json
+    /// manifests through PXR_PLUGINPATH_NAME; the monolithic libusd_ms
+    /// carries the code. It has to be set before that library is loaded.
+    public static func pointUSDAtItsPlugins() {
+        guard let resources = Bundle.main.resourceURL else { return }
+        let usd = resources.appendingPathComponent("python/lib/python3.14/site-packages/bpy/usd_resources")
+        guard FileManager.default.fileExists(atPath: usd.path) else { return }
+        let plugins = [usd.appendingPathComponent("lib_usd").path,
+                       usd.appendingPathComponent("plugin_usd").path].joined(separator: ":")
+        setenv("PXR_PLUGINPATH_NAME", plugins, 0)
+    }
+
     public static func start() {
         #if DEBUG || LAUNCH_TRACE
         if ProcessInfo.processInfo.arguments.contains("-no-prewarm") { return }
@@ -72,6 +84,11 @@ public enum BpyPrewarm {
         guard let frameworks = Bundle.main.privateFrameworksURL else { return }
         let binary = frameworks.appendingPathComponent("bpy.__init__.framework/bpy.__init__").path
         guard FileManager.default.fileExists(atPath: binary) else { return }
+        // Before the load, not after it: OpenUSD reads its plugin path once,
+        // as its library is loaded, and Blender's binary loads that library.
+        // Set later (as it was from 1.1), USD found no manifests, and File ▸
+        // Import/Export ▸ Universal Scene Description took the app down.
+        pointUSDAtItsPlugins()
         Thread.detachNewThread {
             LaunchTrace.mark("prewarm: loading Blender's binary")
             _ = dlopen(binary, RTLD_NOW)

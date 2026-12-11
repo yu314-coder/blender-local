@@ -216,6 +216,9 @@ public struct BNumberField: View {
     /// — a light's power goes to Blender as Python and back through the
     /// mirror, so it is written when the finger lifts rather than per sample.
     var commit: ((Float) -> Void)? = nil
+    /// The range of a slider (a Factor in Blender): the field is filled to
+    /// the value's place in it, as Blender fills one.
+    var slider: ClosedRange<Float>? = nil
 
     @State private var dragStart: Float? = nil
     /// True while the scrub's drag is live. SwiftUI resets it when the drag
@@ -233,9 +236,17 @@ public struct BNumberField: View {
 
     public init(_ label: String, value: Binding<Float>, step: Float = 0.01,
                 accent: Color? = nil, unit: Unit = .none,
+                slider: ClosedRange<Float>? = nil,
                 commit: ((Float) -> Void)? = nil) {
         self.label = label; self._value = value; self.step = step
         self.accent = accent; self.unit = unit; self.commit = commit
+        self.slider = slider
+    }
+
+    /// How much of a slider is filled, 0 to 1.
+    private var filled: CGFloat? {
+        guard let slider, slider.upperBound > slider.lowerBound, value.isFinite else { return nil }
+        return CGFloat(min(max((value - slider.lowerBound) / (slider.upperBound - slider.lowerBound), 0), 1))
     }
 
     /// The scrub over — the finger lifted, or the system cancelled the drag —
@@ -279,7 +290,19 @@ public struct BNumberField: View {
             }
         }
         .frame(height: BTheme.Metric.touchField)
-        .background(BTheme.field)
+        .background {
+            if let filled {
+                // Blender's slider: its fill in the theme's blue.
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        BTheme.widget
+                        Color(red: 0.278, green: 0.447, blue: 0.702).frame(width: geo.size.width * filled)
+                    }
+                }
+            } else {
+                BTheme.field
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: BTheme.Metric.corner))
         // Blender puts a pair of arrows on a number field to say it scrubs.
         // They appear once the drag is live rather than always, so a column of

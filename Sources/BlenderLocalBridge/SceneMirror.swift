@@ -47,6 +47,7 @@ public enum SceneMirror {
         obj.outsideLocalView = flags.contains("notlocal")
         obj.displaysBounds = flags.contains("boundbox")
         obj.displaysWire = flags.contains("wire")
+        obj.inFront = flags.contains("infront")
         obj.subdividesLastInEditMode = flags.contains("subdivlast")
         obj.undrawnVertexCount = undrawnVertexCount(flags)
         obj.symmetry = symmetry(flags)
@@ -70,7 +71,15 @@ public enum SceneMirror {
                                            SIMD3(normals[i], normals[i + 1], normals[i + 2])))
             }
             for t in triangles where Int(t) >= count { return nil }
-            obj.setEvaluatedMesh(MeshData(vertices: vertices, indices: Array(triangles)))
+            if let old = previous, old.isMirrored, !triangles.isEmpty,
+               old.evaluatedBase.indices.elementsEqual(triangles) {
+                // Moved vertices, the same faces (a brush, a modifier's
+                // value, a transform in Edit Mode): the edges are the same.
+                obj.setEvaluatedMesh(MeshData(vertices: vertices, indices: old.evaluatedBase.indices,
+                                              edgesOf: old.evaluatedBase))
+            } else {
+                obj.setEvaluatedMesh(MeshData(vertices: vertices, indices: Array(triangles)))
+            }
         }
 
         // Blender's matrix_world is row-major; simd_float4x4 takes columns.
@@ -218,7 +227,7 @@ public enum SceneMirror {
                                   triangleLoops: UnsafeBufferPointer<UInt32>,
                                   loopUVs: UnsafeBufferPointer<Float>,
                                   seams: UnsafeBufferPointer<UInt32>,
-                                  on obj: BKObject) -> Bool? {
+                                  on obj: BKObject, shown: MeshData? = nil) -> Bool? {
         let mesh = obj.mesh
         guard loopUVs.count % 2 == 0, seams.count % 2 == 0,
               triangleLoops.isEmpty || triangleLoops.count == mesh.indices.count
@@ -242,9 +251,18 @@ public enum SceneMirror {
         }
 
         var updated = mesh
-        updated.cornerLoops = Array(triangleLoops)
+        if let shown, !triangleLoops.isEmpty, shown.cornerLoops.elementsEqual(triangleLoops),
+           shown.uvDiagonals.count == triangleLoops.count / 3 {
+            // The faces the mesh on screen has (its vertices moved): which
+            // triangle sides are diagonals is the same, and finding them is
+            // most of this call (40 ms for 500,000 triangles, measured).
+            updated.cornerLoops = shown.cornerLoops
+            updated.uvDiagonals = shown.uvDiagonals
+        } else {
+            updated.cornerLoops = Array(triangleLoops)
+            updated.uvDiagonals = UVUnwrap.diagonals(cornerLoops: updated.cornerLoops)
+        }
         updated.cornerUVs = triangleLoops.map { SIMD2(loopUVs[2 * Int($0)], loopUVs[2 * Int($0) + 1]) }
-        updated.uvDiagonals = UVUnwrap.diagonals(cornerLoops: updated.cornerLoops)
         updated.uvMapName = name
         updated.seamEdges = Array(seams)
         obj.setEvaluatedMesh(updated)
@@ -277,16 +295,34 @@ public enum SceneMirror {
         let mesh = obj.mesh
         guard let kind = MeshData.ShadingDomain(rawValue: domain), loopNormals.count % 3 == 0 else { return nil }
         func byVertex() -> Bool {
-            guard mesh.shadingDomain != .vertex || !mesh.shadingNormals.isEmpty else { return false }
+            guard mesh.shadingDomain != .vertex || !mesh.shadingNormals.isEmpty || !mesh.shadingFaces.isEmpty else { return false }
             var updated = mesh
             updated.shadingDomain = .vertex
             updated.shadingNormals = []
-            obj.setEvaluatedMesh(updated)
+            updated.shadingFaces = []
+            obj.setEvaluatedMesh(updated, sameTopology: true)
             return true
         }
         if kind == .vertex {
             guard triangleLoops.isEmpty, loopNormals.isEmpty else { return nil }
             return byVertex()
+        }
+        if kind == .faceGeometry {
+            // No table: whether the mesh still has the one a stroke gave it.
+            if triangleLoops.isEmpty {
+                return mesh.shadingDomain == .faceGeometry && mesh.shadingFits ? false : nil
+            }
+            // `triangleLoops` is each triangle's face: four of its vertices.
+            guard loopNormals.isEmpty, !mesh.indices.isEmpty, mesh.indices.count % 3 == 0,
+                  3 * triangleLoops.count == 4 * mesh.indices.count else { return nil }
+            let count = mesh.vertices.count
+            for v in triangleLoops where Int(v) >= count { return nil }
+            var updated = mesh
+            updated.shadingDomain = .faceGeometry
+            updated.shadingNormals = []
+            updated.shadingFaces = Array(triangleLoops)
+            obj.setEvaluatedMesh(updated, sameTopology: true)
+            return true
         }
         guard !mesh.indices.isEmpty, triangleLoops.count == mesh.indices.count else { return nil }
         let loopCount = loopNormals.count / 3
@@ -321,7 +357,8 @@ public enum SceneMirror {
         var updated = mesh
         updated.shadingDomain = kind
         updated.shadingNormals = normals
-        obj.setEvaluatedMesh(updated)
+        updated.shadingFaces = []
+        obj.setEvaluatedMesh(updated, sameTopology: true)
         return true
     }
 
@@ -453,6 +490,7 @@ public enum SceneMirror {
             // Travels on `fresh`, like the modifier stack, which this loop
             // throws away for an object already on screen.
             if old.constraints != fresh.constraints { old.constraints = fresh.constraints }
+            if old.boneConstraints != fresh.boneConstraints { old.boneConstraints = fresh.boneConstraints }
             // Blender's, from the flags: the header's toggles write it there
             // and show it from here.
             old.symmetry = fresh.symmetry
@@ -588,7 +626,7 @@ public extension SceneMirror {
             guard record.hasPrefix("loads="), let loads = Int(record.dropFirst("loads=".count)), loads >= 0
             else { return .failure }
             return .scene(.fileLoads(loads))
-        case "constraints":
+        case "constraints", "bone_constraints":
             let target: BKObject?
             if let pass {
                 target = pass.last?.name == name ? pass.last : pass.last { $0.name == name }
@@ -597,6 +635,10 @@ public extension SceneMirror {
             }
             guard let target else { return .failure }
             let stack = ObjectConstraint.stack(from: record)
+            if kind == "bone_constraints" {
+                if target.boneConstraints != stack { target.boneConstraints = stack }
+                return .object
+            }
             if target.constraints != stack { target.constraints = stack }
             return .object
         default:

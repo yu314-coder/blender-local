@@ -258,6 +258,10 @@ int  bk_anim_set_mesh(const char *name, const float *verts, int vcount,
                       const float *normals, int ncount,
                       const unsigned int *tris, int tcount,
                       const unsigned int *edges, int ecount);
+/// One mirrored mesh with its vertices moved and its triangles as they were
+/// (a sculpt stroke's chunk): 1 moved, -1 when there is no such mesh to move.
+int  bk_anim_move_mesh(const char *name, const float *verts, int vcount,
+                       const float *normals, int ncount);
 void bk_anim_notice(const char *text);
 /// The scene's timeline markers, in the scene's order: names and the names of
 /// the cameras they are bound to ("" for none), each list joined by NUL; a

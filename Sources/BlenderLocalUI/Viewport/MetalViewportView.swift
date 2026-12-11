@@ -53,8 +53,9 @@ struct MetalViewportView: UIViewRepresentable {
     /// Raised once a gizmo drag ends, with the name of the step to record, so
     /// a drag can be undone as one action rather than a hundred frames.
     var onCommit: (String) -> Void = { _ in }
-    /// Raised by an Apple Pencil barrel double-tap, to advance the toolbar.
-    var onCycleTool: () -> Void = {}
+    /// Raised by an Apple Pencil's double tap or squeeze, with what
+    /// Preferences set for it and where the tip hovers, if the Pencil says.
+    var onPencilAction: (PencilAction, CGPoint?) -> Void = { _, _ in }
     /// Tab, as in Blender: in and out of mesh editing. Nil where Tab means
     /// nothing — the Scripting tab's preview — which also leaves the keyboard
     /// with whatever had it.
@@ -75,6 +76,16 @@ struct MetalViewportView: UIViewRepresentable {
     /// Blender's combined Transform tool stacks move, rotate and scale at three
     /// radii at once. That is not built here, so it shows the move gizmo.
     static func gizmoMode(for tool: ActiveTool, scene: BKScene) -> TransformGizmo.Mode? {
+        if scene.mode == .sculpt {
+            // Sculpt Mode's Move, Rotate and Scale, about its pivot.
+            switch tool {
+            case .sculptMove:   return .translate
+            case .sculptRotate: return .rotate
+            case .sculptScale:  return .scale
+            case .sculptTransformTool: return .translate
+            default:            return nil
+            }
+        }
         guard scene.mode == .object || scene.mode == .edit else { return nil }
         // Keyed off the tool's role rather than a case list, so the toolbar
         // can grow without this needing to be extended each time.
@@ -155,22 +166,34 @@ struct MetalViewportView: UIViewRepresentable {
         view.addGestureRecognizer(pinch)
 
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTap(_:)))
-        // Pointer clicks should select too, not only direct taps.
+        // Pointer clicks should select too, not only direct taps; and the
+        // Pencil's: its tap did nothing, so G, R or S steered by its hover
+        // could not be confirmed with it (mail, 2026-12-02).
         tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
-                                 NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+                                 NSNumber(value: UITouch.TouchType.indirectPointer.rawValue),
+                                 NSNumber(value: UITouch.TouchType.pencil.rawValue)]
         // A tap must not fire while the user is starting a drag, from either
         // input.
         tap.require(toFail: orbit)
         tap.require(toFail: pencilDrag)
         view.addGestureRecognizer(tap)
 
-        // A Pencil's tap: a dot in Draw Mode (GreasePencilInput.swift);
-        // nothing anywhere else, as before.
-        let pencilTap = TypedTapGestureRecognizer(target: context.coordinator,
-                                                  action: #selector(Coordinator.handlePencilTap(_:)),
-                                                  touchType: .pencil)
-        pencilTap.require(toFail: pencilDrag)
-        view.addGestureRecognizer(pencilTap)
+        // The app's own, as drawing apps on the iPad have it: a two-finger
+        // tap undoes and a three-finger tap redoes (GitHub issue 3), so a
+        // hand holding the Pencil need not reach for the top bar.
+        for fingers in [2, 3] {
+            let fingersTap = UITapGestureRecognizer(target: context.coordinator,
+                                                    action: #selector(Coordinator.handleFingersTap(_:)))
+            fingersTap.numberOfTouchesRequired = fingers
+            fingersTap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            view.addGestureRecognizer(fingersTap)
+        }
+
+        // One tap recogniser for every input. A second, for the Pencil alone
+        // (a dot in Draw Mode), stood here: two recognisers on one touch do
+        // not both fire, and when the Pencil's won, the tap above failed, so
+        // a clean Pencil tap selected nothing while one that slid did
+        // (GitHub issue 1). `tap(at:)` makes the Draw Mode dot itself.
 
         // A mouse's or a trackpad's right-click: Blender's context menu.
         // UIKit hands a right-click to a context-menu interaction whatever
@@ -192,6 +215,7 @@ struct MetalViewportView: UIViewRepresentable {
         context.coordinator.cutLaunchIfRequested()
         context.coordinator.measureLaunchIfRequested()
         context.coordinator.selectPickLaunchIfRequested()
+        context.coordinator.objectTapLaunchIfRequested()
         context.coordinator.modalLaunchIfRequested()
         context.coordinator.sculptLaunchStrokeIfRequested()
         context.coordinator.vwPaintLaunchStrokeIfRequested()
@@ -206,6 +230,17 @@ struct MetalViewportView: UIViewRepresentable {
         FocusLog.count("viewport update")
         #endif
         context.coordinator.parent = self
+        // Annotate Polygon ends when another tool is taken, as Blender's
+        // ends with Enter: what was drawn is kept.
+        if !context.coordinator.annotatePolygon.isEmpty, tool != .annotatePolygon {
+            let coordinator = context.coordinator
+            DispatchQueue.main.async { coordinator.finishAnnotatePolygon() }
+        }
+        // A Polyline outline half drawn belongs to the tool that began it.
+        if let held = context.coordinator.regionGesture, held.tool.sculptGesture?.shape == "POLYLINE", held.tool != tool {
+            let coordinator = context.coordinator
+            DispatchQueue.main.async { coordinator.clearSculptGesture() }
+        }
         (view as? ViewportMTKView)?.onTab = onToggleEditing
         (view as? ViewportMTKView)?.viewKeys = viewKeys
         // While a camera drag is under way the view's camera is a step behind
@@ -215,6 +250,8 @@ struct MetalViewportView: UIViewRepresentable {
         context.coordinator.renderer?.shading = shading
         context.coordinator.renderer?.options = options
         context.coordinator.renderer?.gizmoMode = Self.gizmoMode(for: tool, scene: scene)
+        // Sculpt Mode's Transform: Rotate's rings round Move's arrows.
+        context.coordinator.renderer?.gizmoSecondMode = scene.mode == .sculpt && tool == .sculptTransformTool ? .rotate : nil
         // G, R or S whose selection changed under it is cancelled — after
         // this update, as cancelling changes what the interface shows.
         if context.coordinator.modal != nil {
@@ -234,6 +271,22 @@ struct MetalViewportView: UIViewRepresentable {
         /// has passed through, and the operation the keyboard asked for as it
         /// began.
         var regionGesture: RegionGesture?
+        /// Annotate Polygon's corners so far, one per tap, until it is ended.
+        var annotatePolygon: [CGPoint] = []
+        /// Sculpt Mode's Move, Rotate or Scale while its drag is down: whether
+        /// Blender has shown it, where the pivot is, and when to ask again.
+        struct TransformPreview {
+            var shown = false
+            var pivot: CGPoint?
+            var next: CFTimeInterval = 0
+            /// Rotate, where the drag began on a ring of the Transform tool.
+            var kind: String?
+        }
+        var transformPreview = TransformPreview()
+        /// A handle of the gizmo dragged in Sculpt Mode (`sculptTransformDrag`).
+        var sculptGizmo: TransformGizmo.Session?
+        /// Rotate, for a drag begun on a ring of the Transform tool's gizmo.
+        var sculptDragKind: String?
         /// Shift+B: the next drag draws Zoom Region's box (ZoomRegion.swift);
         /// where that drag began, while it runs.
         var zoomRegionPending = false
@@ -254,6 +307,9 @@ struct MetalViewportView: UIViewRepresentable {
         /// The object a sculpt stroke in progress has changed, if any dab has
         /// landed yet.
         private var strokeObject: BKObject?
+        /// A finger's drag from off the mesh with a brush in hand, turning the
+        /// view (`brushOrbit`).
+        private var brushOrbiting = false
         /// Texture Paint's stroke in progress. See TexturePaintInput.swift.
         let texturePaintInput = TexturePaintInput()
         /// A stroke with Blender's own sculpt brush. See SculptStrokeInput.swift.
@@ -309,11 +365,14 @@ struct MetalViewportView: UIViewRepresentable {
         /// One finger: orbits with Tweak, and with a transform tool transforms
         /// what the drag started on — orbiting when it started on nothing.
         @objc func handleOrbit(_ g: UIPanGestureRecognizer) {
+            if handleAnnotate(g) { return }
             let p = g.translation(in: g.view)
             defer { lastPan = p }
             // G, R or S: a finger's drag anywhere steers it.
             if modalDrag(g) { return }
+            if brushOrbit(g) { return }
             if handleTexturePaint(g, pressure: 1) { return }
+            if handleSculptGesture(g) { return }
             if handleBlenderSculpt(g, pressure: 1) { return }
             if handleGreasePencil(g, pressure: 1, pencil: false) { return }
 
@@ -422,10 +481,61 @@ struct MetalViewportView: UIViewRepresentable {
             // the viewport completely dead to drags. And a transform tool whose
             // drag started on empty space rather than on the selection.
             if g.state == .changed {
-                moveCamera(.orbit, readout: Self.orbitReadout) { $0.orbit(dx: dx * 0.008, dy: dy * 0.008) }
+                moveCamera(.orbit, readout: Self.orbitReadout) { $0.orbitDrag(dx: dx * 0.008, dy: dy * 0.008) }
             } else if g.state == .ended || g.state == .cancelled {
                 endCameraMove(.orbit)
             }
+        }
+
+        /// A finger's drag with a brush in hand that came down off the mesh:
+        /// it turns the view, and the brush never sees it.
+        ///
+        /// Blender's stroke does nothing until the pointer is over the mesh,
+        /// and the view turns with the middle button, which a finger has not
+        /// got. So the drag that would have done nothing orbits, as a
+        /// transform tool's drag from empty space does (`startsOnSelection`):
+        /// before this the view in Sculpt Mode turned only by the navigation
+        /// gizmo (mail, 2026-12-08). The Pencil's drag is always the brush's,
+        /// and so is a drag with a Box, Lasso, Line, filter or transform tool.
+        private func brushOrbit(_ g: UIPanGestureRecognizer) -> Bool {
+            if g.state == .began {
+                brushOrbiting = false
+                guard let view, let renderer, modal == nil, sculptInput.owner == nil,
+                      view.bounds.width > 0, view.bounds.height > 0 else { return false }
+                let now = g.location(in: view), travelled = g.translation(in: view)
+                guard brushDragOrbits(from: CGPoint(x: now.x - travelled.x, y: now.y - travelled.y),
+                                      in: view, renderer: renderer) else { return false }
+                brushOrbiting = true
+                lastPan = .zero
+                return true
+            }
+            guard brushOrbiting else { return false }
+            let p = g.translation(in: g.view)
+            switch g.state {
+            case .changed:
+                let dx = Float(p.x - lastPan.x), dy = Float(p.y - lastPan.y)
+                moveCamera(.orbit, readout: Self.orbitReadout) { $0.orbitDrag(dx: dx * 0.008, dy: dy * 0.008) }
+            default:
+                brushOrbiting = false
+                endCameraMove(.orbit)
+            }
+            return true
+        }
+
+        /// Whether a finger's drag that came down at `down` turns the view
+        /// rather than strokes: a brush is in hand and the mesh is not under it.
+        func brushDragOrbits(from down: CGPoint, in view: UIView, renderer: ViewportRenderer) -> Bool {
+            let scene = parent.scene
+            switch scene.mode {
+            case .sculpt: guard !parent.tool.isSculptTool else { return false }
+            case .vertexPaint, .weightPaint, .texturePaint: break
+            default: return false
+            }
+            guard let obj = scene.active, obj.visible else { return false }
+            let ndc = SIMD2<Float>(Float(down.x / view.bounds.width) * 2 - 1,
+                                   1 - Float(down.y / view.bounds.height) * 2)
+            return renderer.surfaceHit(ndc: ndc, aspect: Float(view.bounds.width / view.bounds.height),
+                                       on: obj) == nil
         }
 
         /// A cursor drag or a ruler drag in progress owns the gesture until it
@@ -796,7 +906,7 @@ struct MetalViewportView: UIViewRepresentable {
                 endScrollReadout = { scene.endViewportDrag(.pan) }
             } else {
                 moveCamera(.orbit, readout: Self.orbitReadout) {
-                    $0.orbit(dx: Float(t.x) * 0.008, dy: Float(t.y) * 0.008)
+                    $0.orbitDrag(dx: Float(t.x) * 0.008, dy: Float(t.y) * 0.008)
                 }
                 endScrollReadout = { scene.endViewportDrag(.orbit) }
             }
@@ -998,7 +1108,7 @@ struct MetalViewportView: UIViewRepresentable {
 
         /// The handle under a point, or nil. Rebuilt each call — the gizmo is a
         /// handful of vectors and the alternative is a cache to invalidate.
-        private func gizmoHandle(at point: CGPoint) -> TransformGizmo.Handle? {
+        func gizmoHandle(at point: CGPoint) -> TransformGizmo.Handle? {
             guard parent.options.showGizmos, let view,
                   view.bounds.width > 0, view.bounds.height > 0,
                   let mode = MetalViewportView.gizmoMode(for: parent.tool, scene: parent.scene),
@@ -1239,12 +1349,18 @@ struct MetalViewportView: UIViewRepresentable {
             let p = g.translation(in: g.view)
             if modalDrag(g) { return }
             if zoomRegionDrag(g) { return }
+            if handleAnnotate(g) { return }
             if handleTexturePaint(g, pressure: g.pressure) { return }
+            if handleSculptGesture(g) { return }
             if handleBlenderSculpt(g, pressure: g.pressure) { return }
             if handleGreasePencil(g, pressure: g.pressure, pencil: true) { return }
 
             if g.state == .began {
                 lastPencilPan = .zero
+                pencilOrbiting = false
+                pencilPress = g.view.map { v in
+                    (CGPoint(x: g.location(in: v).x - p.x, y: g.location(in: v).y - p.y), Date())
+                }
                 // The Measure tool's drag and the Cursor tool's: Blender's
                 // press places the cursor, then the drag moves it.
                 if let view {
@@ -1264,9 +1380,13 @@ struct MetalViewportView: UIViewRepresentable {
                 if let view, beginRegion(at: g.location(in: view), modifiers: ScreenModifiers.shared.merged(g.modifierFlags)) {
                     return
                 }
-                if let view, !beginGizmoIfHit(at: g.location(in: view)) {
-                    _ = beginFreeTransform(at: g.location(in: view))
-                }
+                // A handle is taken at once. Past the handles a transform
+                // tool's drag moves the selection from anywhere, as Blender's
+                // does, but only once the tip has left its press (below): a
+                // tap that slid moved the selection a little and selected
+                // nothing.
+                pencilFreePending = false
+                if let view, !beginGizmoIfHit(at: g.location(in: view)) { pencilFreePending = true }
                 return
             }
             if continueCursorOrRuler(g) { return }
@@ -1279,8 +1399,39 @@ struct MetalViewportView: UIViewRepresentable {
                 if g.state == .ended || g.state == .cancelled || g.state == .failed { endGizmo() }
                 return
             }
-            guard g.state == .changed || g.state == .ended else { lastPencilPan = .zero; return }
+            guard g.state == .changed || g.state == .ended else {
+                lastPencilPan = .zero
+                parent.scene.clearViewportDrag()
+                return
+            }
 
+            // A Pencil's tip slides as it lands, and a pan begins on far less
+            // travel than a finger's. Until the tip has gone a fingertip's
+            // width from where it pressed, nothing orbits; lifted before
+            // that, it was a tap, however long it rested. It was a drag
+            // from the first point: each tap turned the view a little, and
+            // selected only when it was also quick (GitHub issue 1's video).
+            if !pencilOrbiting {
+                guard Self.pencilLeftTap(translation: p) else {
+                    lastPencilPan = p
+                    if g.state == .ended {
+                        endCameraMove(.orbit)
+                        if let press = pencilPress {
+                            tap(at: press.0, modifiers: ScreenModifiers.shared.merged(g.modifierFlags))
+                        }
+                        pencilPress = nil
+                    }
+                    return
+                }
+                // The orbit starts from here, so the view does not jump by
+                // the travel that was waited out.
+                pencilOrbiting = true
+                lastPencilPan = p
+                if pencilFreePending, g.state == .changed, let view,
+                   beginFreeTransform(at: g.location(in: view)) {
+                    return
+                }
+            }
             let dx = Float(p.x - lastPencilPan.x)
             let dy = Float(p.y - lastPencilPan.y)
             lastPencilPan = p
@@ -1289,10 +1440,25 @@ struct MetalViewportView: UIViewRepresentable {
             // that is because Tweak is active or because nothing is selected
             // for a transform tool to act on.
             if g.state == .changed {
-                moveCamera(.orbit, readout: Self.orbitReadout) { $0.orbit(dx: dx * 0.008, dy: dy * 0.008) }
+                moveCamera(.orbit, readout: Self.orbitReadout) { $0.orbitDrag(dx: dx * 0.008, dy: dy * 0.008) }
             } else if g.state == .ended || g.state == .cancelled {
                 endCameraMove(.orbit)
+                pencilPress = nil
             }
+        }
+
+        /// Where the Pencil's drag pressed, and when.
+        private var pencilPress: (CGPoint, Date)?
+        /// Whether the Pencil's drag has left its press far enough to orbit.
+        private var pencilOrbiting = false
+        /// A Pencil drag that pressed past the gizmo's handles: a transform
+        /// tool's free drag, begun when the tip leaves its press.
+        private var pencilFreePending = false
+
+        /// Whether a Pencil's tip has travelled too far from its press to be
+        /// a tap: 16 points, about the slide of a tip landing at an angle.
+        static func pencilLeftTap(translation: CGPoint) -> Bool {
+            hypot(translation.x, translation.y) >= 16
         }
 
         /// Pencil hover: highlights the object under the tip without selecting
@@ -1304,6 +1470,7 @@ struct MetalViewportView: UIViewRepresentable {
             default:               lastPointer = nil
             }
             ViewportPointer.location = lastPointer
+            if lastPointer != nil { ShaderEditorPointer.inside = false }
             // G, R or S follows the pointer, as Blender's do the mouse.
             if modal != nil {
                 modalHover(at: lastPointer, modifiers: g.modifierFlags)
@@ -1344,10 +1511,46 @@ struct MetalViewportView: UIViewRepresentable {
             }
         }
 
-        /// Barrel double-tap cycles the toolbar, matching the system setting.
+        /// The Pencil's double tap: what Preferences set for it, unless
+        /// iPadOS has the gesture off. Before iPadOS 17.5, which has no
+        /// squeeze and does not say where the tip is.
         func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
             guard UIPencilInteraction.preferredTapAction != .ignore else { return }
-            parent.onCycleTool()
+            pencilGesture(PencilAction.doubleTap, at: nil)
+        }
+
+        @available(iOS 17.5, *)
+        func pencilInteraction(_ interaction: UIPencilInteraction,
+                               didReceiveTap tap: UIPencilInteraction.Tap) {
+            guard UIPencilInteraction.preferredTapAction != .ignore else { return }
+            pencilGesture(PencilAction.doubleTap, at: tap.hoverPose?.location)
+        }
+
+        /// The Pencil Pro's squeeze, once, as it is let go. iPadOS's "Off"
+        /// turns it off; its "Shortcut" is the system's to run.
+        @available(iOS 17.5, *)
+        func pencilInteraction(_ interaction: UIPencilInteraction,
+                               didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+            guard squeeze.phase == .ended else { return }
+            let system = UIPencilInteraction.preferredSqueezeAction
+            guard system != .ignore, system != .runSystemShortcut else { return }
+            pencilGesture(PencilAction.squeeze, at: squeeze.hoverPose?.location)
+        }
+
+        /// Not while a stroke, a drag or G, R or S is under way: the gesture
+        /// is easy to make by accident with the tip down.
+        private func pencilGesture(_ action: PencilAction, at point: CGPoint?) {
+            guard action != .nothing, modal == nil, gizmo == nil, regionGesture == nil,
+                  !sculptInput.isStroking, touchWatcher?.fingerOrPencilDown != true else { return }
+            parent.onPencilAction(action, point ?? lastPointer)
+        }
+
+        /// Two fingers tapped: Undo. Three: Redo. Not under a stroke, a drag
+        /// or G, R or S.
+        @objc func handleFingersTap(_ g: UITapGestureRecognizer) {
+            guard g.state == .ended, TouchUndo.isOn, modal == nil, gizmo == nil, regionGesture == nil,
+                  !sculptInput.isStroking else { return }
+            parent.onPencilAction(g.numberOfTouchesRequired == 2 ? .undo : .redo, nil)
         }
 
         @objc func handlePan(_ g: UIPanGestureRecognizer) {
@@ -1478,6 +1681,7 @@ struct MetalViewportView: UIViewRepresentable {
                 modalConfirm()
                 return
             }
+            if touchWatcher?.lastTouchType == .pencil { GreasePencilStrokeInput.pencilSeen = true }
             tap(at: g.location(in: view), modifiers: ScreenModifiers.shared.merged(g.modifierFlags))
         }
 
@@ -1496,7 +1700,19 @@ struct MetalViewportView: UIViewRepresentable {
             )
             let aspect = Float(bounds.width / bounds.height)
 
+            // Weight Paint: Ctrl+click on a bone of the mesh's armature picks
+            // the bone and its vertex group, as Blender's does.
+            if parent.scene.mode == .weightPaint, modifiers.contains(.control),
+               let (armature, vertex) = MetalViewportView.paintBone(at: point, scene: parent.scene,
+                                                                     camera: parent.camera, size: bounds.size),
+               let mesh = parent.scene.active {
+                parent.bridge?.run("import _blenderkit_bones\n_blenderkit_bones.paint_bone("
+                                   + "\(Bpy.quote(mesh.name)), \(Bpy.quote(armature)), \(vertex))", undo: "Select Bone")
+                return
+            }
             if texturePaintTap(at: point) { return }
+            if annotatePolygonTap(at: point, in: view) { return }
+            if sculptGestureTap(at: point, in: view, modifiers: modifiers) { return }
             if tapBlenderSculpt(at: point, in: view) { return }
             if greasePencilTap(at: point) { return }
 
@@ -1592,13 +1808,46 @@ extension MetalViewportView {
     /// click takes the nearest, and a knot takes its handles with it
     /// (`ControlCage.tapped`). The tap gesture and the `-points-ops` launch
     /// hook both come through here.
+    /// The bone line nearest a tap, among the armatures the active mesh's
+    /// Armature modifiers name: the armature and one point of the line in
+    /// its wire (`_blenderkit_bones.paint_bone` finds the bone from it).
+    static func paintBone(at point: CGPoint, scene: BKScene, camera: ViewportCamera,
+                          size: CGSize) -> (armature: String, vertex: Int)? {
+        guard let mesh = scene.active, size.width > 0, size.height > 0 else { return nil }
+        let vp = camera.viewProjection(aspect: Float(size.width / size.height))
+        var best: (armature: String, vertex: Int, distance: CGFloat)?
+        for modifier in mesh.modifiers where modifier.kind == .armature && !modifier.targetName.isEmpty {
+            guard let armature = scene.objects.first(where: { $0.name == modifier.targetName }),
+                  armature.visible, armature.mesh.isWire else { continue }
+            let model = armature.modelMatrix
+            let screen = armature.mesh.vertices.map {
+                BoxSelect.project((model * SIMD4($0.position, 1)).xyz, viewProjection: vp, size: size)
+            }
+            let edges = armature.mesh.edges
+            for e in stride(from: 0, to: edges.count - 1, by: 2) {
+                let a = Int(edges[e]), b = Int(edges[e + 1])
+                guard a < screen.count, b < screen.count, let p = screen[a], let q = screen[b] else { continue }
+                let dx = q.x - p.x, dy = q.y - p.y
+                let length = dx * dx + dy * dy
+                let t = length > 0 ? max(0, min(1, ((point.x - p.x) * dx + (point.y - p.y) * dy) / length)) : 0
+                let d = hypot(p.x + t * dx - point.x, p.y + t * dy - point.y)
+                if d <= TransformGizmo.grabSlop, d < (best?.distance ?? .infinity) { best = (armature.name, a, d) }
+            }
+        }
+        return best.map { ($0.armature, $0.vertex) }
+    }
+
     static func pointTap(at point: CGPoint, scene: BKScene, camera: ViewportCamera, size: CGSize,
                          action: SelectAction) -> (object: BKObject, selection: Set<Int>)? {
         guard let (object, cage) = scene.editedPoints, size.width > 0, size.height > 0 else { return nil }
         let vp = camera.viewProjection(aspect: Float(size.width / size.height))
         let hit = cage.pick(at: point, model: object.modelMatrix, viewProjection: vp, size: size,
                             radius: TransformGizmo.grabSlop)
-        let next = action.apply(cage.selected, hit: hit.map(cage.tapped) ?? [])
+        // On a bone's body, with no end under the finger: the bone.
+        let picked = hit.map(cage.tapped)
+            ?? cage.pickBone(at: point, model: object.modelMatrix, viewProjection: vp, size: size,
+                             radius: TransformGizmo.grabSlop)
+        let next = action.apply(cage.selected, hit: picked)
         return next == cage.selected ? nil : (object, next)
     }
 
@@ -1643,7 +1892,13 @@ final class ViewportMTKView: MTKView {
         guard onTab != nil else { return nil }
         let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(tabPressed))
         tab.wantsPriorityOverSystemBehavior = true
-        return [tab] + (viewKeys == nil ? [] : Self.chordCommands)
+        guard let viewKeys else { return [tab] }
+        // The keymap's chords, and the keys Quick Favorites' rows were given.
+        if viewKeys.chords != chordsBuilt {
+            chordsBuilt = viewKeys.chords
+            chordCommandsBuilt = Self.commands(for: viewKeys.chords)
+        }
+        return [tab] + chordCommandsBuilt
     }
 
     /// Blender's transform modal map (blender_default.py, `km_transform_modal_map`,
@@ -1786,13 +2041,19 @@ final class ViewportMTKView: MTKView {
         modal?.modalKey(token)
     }
 
-    /// Built once: the chords are the keymap's, which do not change.
-    private static let chordCommands: [UIKeyCommand] = ViewportKey.viewKeys.compactMap { chord in
-        guard let key = ViewportKey.uiKey(chord) else { return nil }
-        let command = UIKeyCommand(title: "", action: #selector(chordPressed(_:)), input: key.input,
-                                   modifierFlags: key.modifiers, propertyList: chord)
-        command.wantsPriorityOverSystemBehavior = true
-        return command
+    /// Built when the chords change: the keymap's do not, the keys given to
+    /// Quick Favorites' rows do.
+    private var chordsBuilt: [String] = []
+    private var chordCommandsBuilt: [UIKeyCommand] = []
+
+    private static func commands(for chords: [String]) -> [UIKeyCommand] {
+        chords.compactMap { chord in
+            guard let key = ViewportKey.uiKey(chord) else { return nil }
+            let command = UIKeyCommand(title: "", action: #selector(chordPressed(_:)), input: key.input,
+                                       modifierFlags: key.modifiers, propertyList: chord)
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
     }
 
     @objc private func tabPressed() { onTab?() }
@@ -1854,6 +2115,7 @@ final class TouchKindWatcher: UIGestureRecognizer {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        ShaderEditorPointer.inside = false
         for touch in touches {
             lastTouchType = touch.type
             switch touch.type {
@@ -2196,6 +2458,15 @@ extension MetalViewportView.Coordinator {
     /// Every coordinator alive, for `debugDrag` to find the 3D View on screen.
     static var debugCoordinators: NSHashTable<MetalViewportView.Coordinator> { live }
 
+    /// `brushorbit:x,y` — whether a finger down at that fraction of the 3D
+    /// View would turn the view (`brushDragOrbits`).
+    static func debugBrushOrbit(_ fx: Double, _ fy: Double) -> String {
+        guard let c = debugCoordinators.allObjects.first(where: { $0.view?.window != nil }),
+              let view = c.view, let renderer = c.renderer else { return "no 3D View on screen" }
+        let down = CGPoint(x: view.bounds.width * fx, y: view.bounds.height * fy)
+        return c.brushDragOrbits(from: down, in: view, renderer: renderer) ? "orbits" : "strokes"
+    }
+
     /// One drag made of the calls `handleOrbit` makes for a finger that goes
     /// down at a handle of `mode`'s gizmo, moves by `amount` and lifts:
     /// `beginGizmo` (with `beginPointDragIfAny` and `beginConstrainedDragIfAny`),
@@ -2207,6 +2478,22 @@ extension MetalViewportView.Coordinator {
     /// re-implementing that sequence, so their numbers were not the shipped
     /// path's; this drives the shipped path. Returns what began, or why
     /// nothing did.
+    /// The frame the 3D View on screen draws now, written to Documents as
+    /// `name`, with the image empties' pictures it holds.
+    static func debugMidDragShot(_ name: String) -> String {
+        guard let c = debugCoordinators.allObjects.first(where: { $0.view?.window != nil && $0.parent.bridge != nil }),
+              let renderer = c.renderer, let view = c.view else { return "no view" }
+        let quads = ImageEmptyDraw.quads(in: c.parent.scene,
+                                         view: OverlayView(camera: c.parent.camera, size: view.bounds.size))
+        var said = "pictures mid-drag: \(quads.map { "\($0.object) \($0.pass)" })"
+        if let frame = renderer.captureFrame(scale: 1) {
+            let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
+            writePNG(frame.rgba, width: frame.width, height: frame.height, to: url)
+            said += " shot \(frame.width)x\(frame.height)"
+        }
+        return said
+    }
+
     static func debugDrag(mode: TransformGizmo.Mode, handle wanted: TransformGizmo.Handle, amount: Float,
                           between: (TransformGizmo.Session, TransformGizmo.Result, Bool) -> Void) -> String {
         guard let c = debugCoordinators.allObjects.first(where: { $0.view?.window != nil && $0.parent.bridge != nil }),

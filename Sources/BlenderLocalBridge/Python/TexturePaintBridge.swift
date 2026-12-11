@@ -65,6 +65,13 @@ func bk_paint_image_push(_ name: UnsafePointer<CChar>?, _ width: Int32, _ height
               width > 0, height > 0, channels > 0,
               Int(count) >= Int(width) * Int(height) * Int(channels)
         else { return -1 }
+        // A material's pattern for Material Preview comes the same way.
+        if name.hasPrefix(MaterialVolumes.mark) {
+            let taken = MaterialVolumes.receive(key: String(name.dropFirst(MaterialVolumes.mark.count)),
+                                                width: Int(width), height: Int(height), channels: Int(channels),
+                                                floats: UnsafeBufferPointer(start: pixels, count: Int(count)))
+            return taken ? 0 : -1
+        }
         TexturePaintImages.receive(name: name, width: Int(width), height: Int(height),
                                    channels: Int(channels), isFloat: isFloat != 0,
                                    floats: UnsafeBufferPointer(start: pixels, count: Int(count)))

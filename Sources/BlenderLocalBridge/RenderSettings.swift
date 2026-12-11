@@ -115,6 +115,21 @@ public struct RenderSettings: Decodable, Equatable, Sendable {
     public var ffmpegCrf: String
     public var ffmpegPreset: String
     public var isMovie: Bool
+    public var useCompositing: Bool?
+    public var useSequencer: Bool?
+    public var sequencerStrips: Int?
+    public var viewLayerUse: Bool?
+    /// Why Render Image shows something other than the 3D scene, in words,
+    /// or nil when it renders the scene.
+    public var notTheScene: String? {
+        if useSequencer == true, (sequencerStrips ?? 0) > 0 {
+            return "This is the Sequencer's strips, not the 3D scene. To render the scene, turn off Output ▸ Post Processing ▸ Sequencer."
+        }
+        if viewLayerUse == false {
+            return "The view layer is not used for rendering, so the picture is empty. Turn on Output ▸ View Layer ▸ Use for Rendering."
+        }
+        return nil
+    }
     /// Blender's factory Output (`_blenderkit_render.output_untouched`):
     /// Render Animation makes an MPEG-4 video of it, the app's default.
     public var outputUntouched: Bool

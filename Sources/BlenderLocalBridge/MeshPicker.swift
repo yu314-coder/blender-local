@@ -297,3 +297,40 @@ public enum MeshPicker {
         return dot(e2, q) * invDet
     }
 }
+
+/// Which object a tap in Object Mode takes: the one whose surface the ray
+/// meets first, as Blender's click takes what is drawn in front.
+public enum ObjectPicker {
+    /// The ray is taken into each object's own space, so the test runs on the
+    /// mesh as stored — and the distance is brought back to the world before
+    /// two objects are compared. It was compared as measured in each object's
+    /// own space: an object scaled to twice its size read as half as far, so
+    /// a large object behind took the tap meant for a small one in front of
+    /// it, and that one could not be selected at all from that side.
+    public static func nearest(in objects: [BKObject], origin: SIMD3<Float>,
+                               direction: SIMD3<Float>) -> BKObject? {
+        var best: (object: BKObject, distance: Float)?
+        for object in objects where object.visible {
+            let inverse = object.modelMatrix.inverse
+            let local = (inverse * SIMD4(direction, 0)).xyz
+            // How long one world unit of the ray is in this object's space.
+            let stretch = simd_length(local)
+            guard stretch > 1e-12, stretch.isFinite else { continue }
+            let o = (inverse * SIMD4(origin, 1)).xyz
+            let d = local / stretch
+            let mesh = object.mesh
+            var i = 0
+            while i + 2 < mesh.indices.count {
+                let a = mesh.vertices[Int(mesh.indices[i])].position
+                let b = mesh.vertices[Int(mesh.indices[i + 1])].position
+                let c = mesh.vertices[Int(mesh.indices[i + 2])].position
+                if let t = MeshPicker.rayTriangle(o, d, a, b, c), t > 0 {
+                    let world = t / stretch
+                    if best == nil || world < best!.distance { best = (object, world) }
+                }
+                i += 3
+            }
+        }
+        return best?.object
+    }
+}

@@ -285,7 +285,9 @@ static PyObject *bk_sync_shading_py(PyObject *self, PyObject *args)
     Py_buffer loops, normals;
     if (!PyArg_ParseTuple(args, "siy*y*", &name, &domain, &loops, &normals)) return NULL;
     int rc = -1;
-    if (loops.len % (3 * sizeof(unsigned int)) == 0 && normals.len % (3 * sizeof(float)) == 0) {
+    // Domain 3 carries four vertices a triangle (its face's corners) and no normals.
+    size_t per = (domain == 3 ? 4 : 3) * sizeof(unsigned int);
+    if (loops.len % per == 0 && normals.len % (3 * sizeof(float)) == 0) {
         rc = bk_sync_shading(name, domain,
                              (const unsigned int *)loops.buf, (int)(loops.len / sizeof(unsigned int)),
                              (const float *)normals.buf, (int)(normals.len / sizeof(float)));
@@ -747,6 +749,17 @@ static PyObject *bk_set_color(PyObject *self, PyObject *args)
     Py_RETURN_NONE;
 }
 
+void bk_main_hold(int on);
+static PyObject *bk_main_hold_py(PyObject *self, PyObject *args)
+{
+    int on = 0;
+    if (!PyArg_ParseTuple(args, "i", &on)) return NULL;
+    Py_BEGIN_ALLOW_THREADS
+    bk_main_hold(on);
+    Py_END_ALLOW_THREADS
+    Py_RETURN_NONE;
+}
+
 static PyObject *bk_sync_begin_py(PyObject *self, PyObject *args)
 {
     bk_sync_begin();
@@ -1177,6 +1190,22 @@ static PyObject *bk_anim_mesh_py(PyObject *self, PyObject *args)
     return PyLong_FromLong(rc);
 }
 
+/// anim_move_mesh(name, verts, normals) -> 1 moved, -1 when the viewport has
+/// no mesh of this many vertices to move (the caller then sends it whole).
+static PyObject *bk_anim_move_mesh_py(PyObject *self, PyObject *args)
+{
+    const char *name;
+    Py_buffer verts, norms;
+    if (!PyArg_ParseTuple(args, "sy*y*", &name, &verts, &norms)) return NULL;
+    int rc = -1;
+    if (verts.len % (3 * sizeof(float)) == 0 && norms.len == verts.len) {
+        rc = bk_anim_move_mesh(name, (const float *)verts.buf, (int)(verts.len / sizeof(float)),
+                               (const float *)norms.buf, (int)(norms.len / sizeof(float)));
+    }
+    PyBuffer_Release(&verts); PyBuffer_Release(&norms);
+    return PyLong_FromLong(rc);
+}
+
 /// sync_mask(name, bytes) — Blender's sculpt mask for one object, as float32
 /// per vertex of the mesh the viewport draws; b'' when nothing is masked.
 static PyObject *bk_sync_mask_py(PyObject *self, PyObject *args)
@@ -1342,6 +1371,7 @@ static PyMethodDef bk_methods[] = {
     {"modifier_set",      bk_mod_set,   METH_VARARGS, "Set one modifier setting."},
     {"get_color",         bk_get_color, METH_VARARGS, "Object viewport colour as RGBA."},
     {"sync_begin",        bk_sync_begin_py, METH_NOARGS,  "Start replacing the mirrored scene."},
+    {"main_hold",         bk_main_hold_py, METH_VARARGS, "Hold the main thread for one mirroring pass (1), or let it go (0)."},
     {"sync_push",         bk_sync_push_py,  METH_VARARGS, "Hand one evaluated mesh to the renderer."},
     {"sync_end",          bk_sync_end_py,   METH_NOARGS,  "Commit the mirrored scene."},
     {"sync_edit_selection", bk_sync_edit_selection_py, METH_VARARGS, "Mirror Blender's edit-mode selection for the object being edited."},
@@ -1369,6 +1399,7 @@ static PyMethodDef bk_methods[] = {
     {"anim_markers",      bk_anim_markers_py, METH_VARARGS, "Mirror the scene's timeline markers."},
     {"anim_frame",        bk_anim_frame_py, METH_VARARGS, "Mirror a frame change: the frame and what it moved."},
     {"anim_mesh",         bk_anim_mesh_py, METH_VARARGS, "Mirror one mesh a frame change deformed."},
+    {"anim_move_mesh",    bk_anim_move_mesh_py, METH_VARARGS, "Move one mirrored mesh's vertices, its triangles as they were."},
     {"sync_mask",         bk_sync_mask_py, METH_VARARGS, "Mirror Blender's sculpt mask onto one object."},
     {"sync_paint",        bk_sync_paint_py, METH_VARARGS, "Mirror Blender's painted weights or colours onto one object."},
     {"anim_notice",       bk_anim_notice_py, METH_VARARGS, "Show a report Blender would put in its status bar."},

@@ -43,7 +43,19 @@ enum Workspace: String, CaseIterable, Identifiable {
     /// panel showed — and switching tabs reframed the camera and lost your
     /// place in the scene you were working on. They are modes of the panel
     /// under the 3D View now, which is where the work already was.
-    static var visible: [Workspace] { [.scripting, .layout] }
+    ///
+    /// Shading is back as a tab (2026-11-30, the user: "should be easy to add
+    /// shader"): the Shader Editor was two menus deep. It is the same 3D View
+    /// as Layout, not another one, so the camera and the place in the scene
+    /// stay: the tab opens the Shader Editor under it and shows Material
+    /// Preview, as Blender's Shading workspace does.
+    ///
+    /// Animation too (2026-12-05): the same 3D View over the Dope Sheet, whose
+    /// footer carries the playback controls, as Blender's Animation workspace.
+    ///
+    /// UV Editing (1.4): the same 3D View in Edit Mode beside the UV Editor,
+    /// in Blender's order of tabs.
+    static var visible: [Workspace] { [.scripting, .layout, .uvEditing, .shading, .animation] }
 
     var id: String { rawValue }
 
@@ -85,10 +97,21 @@ struct TopBar: View {
     /// An iPhone or a narrow window: tighter spacing, and the run status
     /// (also in the console) leaves its room to the menus.
     @Environment(\.horizontalSizeClass) private var hSize
-    private var compact: Bool { hSize == .compact }
+    /// The bar's own width, once it is laid out: what fits is decided by
+    /// that, since an iPhone on its side and an iPad held upright are both
+    /// "regular" and neither has room for everything.
+    @State private var barWidth: CGFloat = 0
+    /// An iPhone held upright: one workspace button, no gear, no names.
+    private var compact: Bool { barWidth > 0 ? barWidth < 600 : hSize == .compact }
+    /// Narrower than an iPad on its side: the run status leaves, and the
+    /// memory gauge keeps only its graph.
+    /// Five tabs need about 530 points to show their names whole, beside
+    /// everything else on the bar.
+    private var foldsTabs: Bool { compact || (barWidth > 0 && barWidth < 1010) }
+    private var tight: Bool { compact || (barWidth > 0 && barWidth < 1000) }
 
     var body: some View {
-        HStack(spacing: compact ? 4 : 12) {
+        HStack(spacing: compact ? 4 : tight ? 8 : 12) {
             HStack(spacing: 0) {
                 FileMenu(scene: scene, session: session, bridge: bridge, savedFiles: $savedFiles,
                          showPreferences: $showPreferences)
@@ -99,11 +122,42 @@ struct TopBar: View {
                     .fixedSize()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Picker("Workspace", selection: $workspace) {
-                Text(compact ? "Script" : "Scripting").tag(Workspace.scripting)
-                Text(Workspace.layout.rawValue).tag(Workspace.layout)
-            }.pickerStyle(.segmented).frame(maxWidth: compact ? 172 : 300)
+            if foldsTabs {
+                // Where there is no room for four tabs with their names
+                // whole: the one shown, and the rest under it.
+                Menu {
+                    Picker("Workspace", selection: $workspace) {
+                        Text(Workspace.scripting.rawValue).tag(Workspace.scripting)
+                        Text(Workspace.layout.rawValue).tag(Workspace.layout)
+                        Text(Workspace.uvEditing.rawValue).tag(Workspace.uvEditing)
+                        Text(Workspace.shading.rawValue).tag(Workspace.shading)
+                        Text(Workspace.animation.rawValue).tag(Workspace.animation)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(workspace.rawValue).font(BTheme.Font.ui(13, weight: .semibold)).lineLimit(1)
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    }
+                    .foregroundStyle(BTheme.text)
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(BTheme.widget)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+                }
+                .fixedSize()
+                .accessibilityLabel("Workspace")
                 .helpAnchor(.workspaces)
+            } else {
+                Picker("Workspace", selection: $workspace) {
+                    Text("Scripting").tag(Workspace.scripting)
+                    Text(Workspace.layout.rawValue).tag(Workspace.layout)
+                    Text(Workspace.uvEditing.rawValue).tag(Workspace.uvEditing)
+                    Text(Workspace.shading.rawValue).tag(Workspace.shading)
+                    Text(Workspace.animation.rawValue).tag(Workspace.animation)
+                }.pickerStyle(.segmented).frame(maxWidth: tight ? 520 : 620)
+                    .helpAnchor(.workspaces)
+            }
             // Undo, Redo and what the last run did, the same on both tabs.
             //
             // Undo and Redo were two items deep in the 3D View's More menu and
@@ -118,12 +172,14 @@ struct TopBar: View {
                 historyButton("Redo", icon: "arrow.uturn.forward", enabled: canRedo) {
                     session.performRedo()
                 }
-                Rectangle().fill(BTheme.outline).frame(width: 1, height: 18)
-                    .padding(.horizontal, compact ? 2 : 8)
-                // Memory, over the last minute (MemoryGauge).
-                MemoryGauge(compact: compact)
-                    .padding(.trailing, compact ? 0 : 6)
                 if !compact {
+                    Rectangle().fill(BTheme.outline).frame(width: 1, height: 18)
+                        .padding(.horizontal, 8)
+                }
+                // Memory, over the last minute (MemoryGauge).
+                MemoryGauge(compact: tight)
+                    .padding(.trailing, tight ? 0 : 6)
+                if !tight {
                     RunStatusPill(session: session)
                 }
             }
@@ -152,11 +208,19 @@ struct TopBar: View {
                 Button { UIApplication.shared.open(Feedback.issues) } label: {
                     Label("Report a Bug", systemImage: "ladybug")
                 }
+                // An iPhone held upright has no room for the gear beside
+                // this: Preferences is here instead.
+                if compact {
+                    Divider()
+                    Button { showPreferences = true } label: {
+                        Label("Preferences…", systemImage: "gearshape")
+                    }
+                }
             } label: {
                 Image(systemName: "questionmark.circle")
                     .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(BTheme.text)
-                    .frame(width: 44, height: 44)
+                    .frame(width: compact ? 38 : 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -169,6 +233,7 @@ struct TopBar: View {
             // Preferences, where Test All Features and the Self-Test are: the
             // last thing on the bar, its size fixed, so a bar too narrow for
             // everything squeezes the rest before it.
+            if !compact {
             Button { showPreferences = true } label: {
                 Image(systemName: "gearshape")
                     .font(.system(size: 15, weight: .medium))
@@ -182,8 +247,14 @@ struct TopBar: View {
             .help("Preferences")
             .fixedSize()
             .layoutPriority(1)
+            }
         }
         .padding(.horizontal, compact ? 6 : 12).frame(height: 48)
+        .background(GeometryReader { geo in
+            Color.clear
+                .onAppear { barWidth = geo.size.width }
+                .onChange(of: geo.size.width) { _, width in barWidth = width }
+        })
         .background(BTheme.topbar)
         .overlay(alignment: .bottom) {
             Rectangle().fill(BTheme.editorOutline).frame(height: BTheme.Metric.hairline)
@@ -223,7 +294,7 @@ struct TopBar: View {
             Image(systemName: icon)
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(BTheme.text.opacity(enabled ? 1 : 0.35))
-                .frame(width: 44, height: 44)
+                .frame(width: compact ? 38 : 44, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

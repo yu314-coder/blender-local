@@ -11,6 +11,8 @@ public enum ObjectAddition: Hashable, Sendable {
     case camera
     /// `VIEW3D_MT_add`'s Lattice row: `object.add(type='LATTICE')`.
     case lattice
+    /// `VIEW3D_MT_add`'s Armature row: `object.armature_add`.
+    case armature
     /// `VIEW3D_MT_grease_pencil_add`'s Blank, Stroke and Monkey rows:
     /// `object.grease_pencil_add(type=…)`.
     case greasePencil(GreasePencilKind)
@@ -58,6 +60,7 @@ public enum ObjectAddition: Hashable, Sendable {
         case .light(let kind): return kind.label
         case .camera:          return "Camera"
         case .lattice:         return "Lattice"
+        case .armature:        return "Armature"
         case .greasePencil(let kind): return kind.label
         }
     }
@@ -70,6 +73,7 @@ public enum ObjectAddition: Hashable, Sendable {
         case .light(let kind): return kind.icon
         case .camera:          return "camera"
         case .lattice:         return "grid"
+        case .armature:        return "figure.stand"
         case .greasePencil(let kind): return kind.icon
         }
     }
@@ -150,6 +154,9 @@ public extension LastOperator {
 
         case .lattice:
             return addLattice(at: location)
+
+        case .armature:
+            return addArmature(at: location)
 
         case .greasePencil(let kind):
             // Read out of `get_rna_type()` in 5.2.1: "Add Grease Pencil",

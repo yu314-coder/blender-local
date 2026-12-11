@@ -628,8 +628,13 @@ public struct LastOperator: Sendable, Equatable {
     /// different but still wrong, adding the primitive into the mesh being
     /// edited rather than into the scene.
     public var requiredBlenderMode: String {
-        needsEditMode ? "EDIT" : "OBJECT"
+        needsPoseMode ? "POSE" : needsEditMode ? "EDIT" : "OBJECT"
     }
+
+    /// A Pose menu operator: it runs in the armature's Pose Mode, which the
+    /// Object Mode every other non-mesh operator is given would take it out of
+    /// (`pose.relax` then answers FINISHED over no bones).
+    public var needsPoseMode = false
 
     public var entryPython: String {
         // Asked for unconditionally and allowed to fail. Blender's `mode_set`

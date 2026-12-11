@@ -33,12 +33,11 @@ enum ScriptExample: String, CaseIterable, Identifiable {
         }
     }
 
+    // No example empties the scene: what a run adds goes beside what is
+    // there, or replaces it, as Options ▸ New Objects says.
     private static let clear = """
     import bpy
     import math
-
-    bpy.ops.object.select_all(action='SELECT')
-    bpy.ops.object.delete(use_global=False)
     """
 
     static let starterSource = """
@@ -47,14 +46,11 @@ enum ScriptExample: String, CaseIterable, Identifiable {
     # Everything here also happens when you use the Tools tab —
     # switch to it and watch the viewport update.
 
-    bpy.ops.object.select_all(action='SELECT')
-    bpy.ops.object.delete(use_global=False)
-
     bpy.ops.mesh.primitive_uv_sphere_add(radius=1.0, location=(0.0, 0.0, 1.0))
     bpy.ops.mesh.primitive_cube_add(size=2.0, location=(2.5, 0.0, 0.0))
     bpy.ops.mesh.primitive_torus_add(location=(-2.5, 0.0, 0.5))
 
-    print("scene rebuilt")
+    print("three objects added")
     """
 
     private static let spiralSource = clear + """
@@ -140,9 +136,6 @@ enum ScriptExample: String, CaseIterable, Identifiable {
     from mathutils import Vector
 
     WHEEL_R, SPOKES, WHEELBASE = 0.34, 24, 1.02
-
-    bpy.ops.object.select_all(action='SELECT')
-    bpy.ops.object.delete(use_global=False)
 
     def material(name, rgba, metallic=0.0, roughness=0.5):
         mat = bpy.data.materials.new(name)

@@ -122,7 +122,7 @@ struct PopupMenuModel: Identifiable {
     /// space_view3d.py: BLOCK_NO_ACCELERATOR_KEYS) — and the toolbar, whose
     /// letters are its tools' own keys.
     var hasAccelerators: Bool {
-        !["VIEW3D_MT_add", "VIEW3D_MT_mesh_add", "WM_OT_toolbar"].contains(name)
+        !["VIEW3D_MT_add", "VIEW3D_MT_mesh_add", "NODE_MT_add", "WM_OT_toolbar"].contains(name)
     }
 
     /// The letter of the key that opened it, which must be let go before it

@@ -1,4 +1,5 @@
 import GameController
+import Observation
 import SwiftTerm
 import SwiftUI
 import UIKit
@@ -142,6 +143,25 @@ struct ConsoleTerminalView: UIViewRepresentable {
             }
         }
 
+        /// The screen follows the session itself, not this view's updates:
+        /// a script's lines arrive while SwiftUI has nothing else to redraw
+        /// here, and waiting for it left a run's output off the screen.
+        private func watchSession() {
+            withObservationTracking {
+                let session = parent.session
+                _ = session.console.count
+                _ = session.console.last?.id
+                _ = session.isRunning
+                _ = session.consoleMode
+            } onChange: { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self, self.terminal != nil else { return }
+                    self.sync()
+                    self.watchSession()
+                }
+            }
+        }
+
         func attach(_ terminal: ConsoleTerminal) {
             self.terminal = terminal
             terminal.terminalDelegate = self
@@ -151,6 +171,7 @@ struct ConsoleTerminalView: UIViewRepresentable {
                 guard let self else { return }
                 UIPasteboard.general.string = ConsoleTranscript.plainText(self.parent.session.console)
             }
+            watchSession()
             parent.session.onConsoleOutput = { [weak self] chunk in self?.consoleOutput(chunk) }
             parent.session.onStop = { [weak self] in self?.stopConsoleInput() }
             // BenchCode's terminal colours, tuned for its near-black ground.

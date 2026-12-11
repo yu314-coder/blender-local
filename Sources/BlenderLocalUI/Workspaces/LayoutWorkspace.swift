@@ -14,7 +14,26 @@ struct LayoutWorkspace: View {
     /// The operator search is open over the whole window. Its field is where
     /// the keyboard's letters go, so the 3D View's keys stand down.
     var searchOpen: Bool = false
+    /// The Shading tab: this same view with the Shader Editor under the 3D
+    /// View and Material Preview, until the tab is left.
+    var shadingTab: Bool = false
+    /// Blender's Animation workspace: the 3D View over the Dope Sheet, whose
+    /// footer carries the playback controls.
+    var animationTab: Bool = false
+    /// The UV Editing tab: Blender's UV Editor beside this 3D View, which is
+    /// in Edit Mode, as its UV Editing workspace has them.
+    var uvTab: Bool = false
+    var leaveShading: () -> Void = {}
+    /// The viewport shading the Shading tab found, put back when it is left.
+    @State private var shadingBeforeTab: ViewportShading?
+    /// The workspace's whole height, for the share a tab's editor takes.
+    @State private var workspaceHeight: CGFloat = 0
     @State private var tool: ActiveTool = .select
+    /// The member of each Sculpt Mode tool group last in hand, keyed by the
+    /// group's first tool: the one its toolbar button shows.
+    @State private var sculptGroupPick: [ActiveTool: ActiveTool] = [:]
+    /// The object whose too-few-vertices card was closed.
+    @State private var coarseDismissed: String?
     @State private var shading: ViewportShading = .solid
     @State private var options = ViewportOptions()
     /// Circle select's radius in view points, Blender's tool setting
@@ -67,6 +86,9 @@ struct LayoutWorkspace: View {
     /// The view the navigation buttons' camera left, to go back to.
     @State private var viewBeforeCamera: ViewportCamera?
     @State private var showOperations = false
+    @State private var showQuickFavorites = false
+    /// The operator a Quick Favorites row opened, in Operator Search's form.
+    @State private var favoriteOperator: OperatorCatalogue.Entry?
     /// Blender's pop-up menu open at the pointer — a right-click's context
     /// menu, Shift+A's Add, M's Move to Collection (ViewportMenus.swift).
     @State private var popupMenu: PopupMenuModel?
@@ -77,6 +99,23 @@ struct LayoutWorkspace: View {
     @State private var renameText = ""
     /// View ▸ Toolbar, Blender's T.
     @AppStorage("bl_toolbar_shown") private var showsToolbar = true
+    /// The Shader Editor, docked under the 3D View as the Timeline is.
+    @State private var showsShaderEditor = ProcessInfo.processInfo.arguments.contains("-shader-editor")
+    @State private var showsSequencer = ProcessInfo.processInfo.arguments.contains("-sequencer")
+    /// The Dope Sheet or the Graph Editor, docked as the Shader Editor is.
+    @State private var showsAnimationEditor = LayoutWorkspace.launchAnimationEditor != nil
+    @State private var animationEditorKind = LayoutWorkspace.launchAnimationEditor ?? .dopeSheet
+    /// The 3D View split in two, and which way (SplitViewport.swift).
+    @State private var split: ViewportSplit? = LayoutWorkspace.launchSplit
+
+    /// `-bl_debug_split vertical|horizontal|quad`: the split a DEBUG launch opens in.
+    private static var launchSplit: ViewportSplit? {
+        #if DEBUG
+        return ViewportSplit(rawValue: UserDefaults.standard.string(forKey: "bl_debug_split") ?? "")
+        #else
+        return nil
+        #endif
+    }
     /// What Ctrl+Space's Toggle Maximize Area put away, to bring back.
     @State private var maximizedFrom: (editors: Bool, sidebar: Bool, toolbar: Bool)?
     /// The redo panel's own setting, which F9 opens.
@@ -145,7 +184,7 @@ struct LayoutWorkspace: View {
             bridge?.showReport(t.label, held)
             return
         }
-        // Object Mode and Edit Mode only (`InteractionMode.isOffered`): a
+        // Only the modes the app offers (`InteractionMode.isOffered`): a
         // brush needs a mode the app does not offer.
         if let needed = t.requiredMode, !needed.isOffered { return }
         if let next = t.mode(whenChosenFrom: scene.mode) {
@@ -243,6 +282,20 @@ struct LayoutWorkspace: View {
     /// the Curve or Lattice menu takes their place.
     private var editingPoints: Bool { editing && canEditPoints }
 
+    /// The active object is an armature; `posing` in its Pose Mode.
+    private var activeIsArmature: Bool { scene.active?.isArmature == true }
+    private var posing: Bool { editing && scene.posing && activeIsArmature }
+
+    /// Pose Mode from the mode menu: Blender's switch, on an armature.
+    private func enterPoseMode() {
+        guard let bridge else { return }
+        if let held = session.gestureHold {
+            bridge.showReport("Pose Mode", held)
+            return
+        }
+        bridge.run(Bpy.poseMode, undo: "Toggle Pose Mode")
+    }
+
     /// The active object is a lattice, in its Edit Mode or not.
     private var activeIsLattice: Bool { scene.active?.blenderType == "LATTICE" }
 
@@ -254,6 +307,7 @@ struct LayoutWorkspace: View {
 
     /// Select All, None or Invert, by what is being edited.
     private func selectAllCommand(_ action: String) -> String {
+        if editingPoints, activeIsArmature { return PointsBpy.selectAllBones(action, posing: posing) }
         if editingPoints { return PointsBpy.selectAll(action, lattice: activeIsLattice) }
         switch action {
         case "SELECT": return Bpy.selectAll(editing: editing)
@@ -314,6 +368,18 @@ struct LayoutWorkspace: View {
         let _ = LaunchTrace.once("layout workspace body")
         VStack(spacing: 0) {
             headerRow
+            // Blender's tool settings, the row under the header: the brush,
+            // Size, Strength and Direction, the Brush, Stroke and Falloff
+            // panels, then Dyntopo and Remesh — or the settings of the
+            // toolbar tool in hand.
+            if sculptingInBlender {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    SculptHeader(scene: scene, session: session, bridge: bridge, tool: tool)
+                        .containerRelativeFrame(.horizontal, alignment: .leading) { width, _ in max(width, 760) }
+                }
+                .background(BTheme.header)
+                .overlay(alignment: .top) { Rectangle().fill(BTheme.outline).frame(height: 1) }
+            }
 
             // Blender's layout: the toolbar down the left edge, and the
             // Outliner over the Properties editor beside the 3D View — on the
@@ -325,12 +391,35 @@ struct LayoutWorkspace: View {
             // underneath: an upright iPad's view alone is too short for Edit
             // Mode's twelve buttons.
             HStack(spacing: 0) {
+                // Blender's UV Editing workspace: the UV Editor on the left,
+                // the 3D View on the right. On an iPhone it is under the view.
+                if uvTab && !compact {
+                    UVEditor(scene: scene, session: session, bridge: bridge, close: leaveShading)
+                        .frame(maxWidth: .infinity)
+                    BEditorDivider(.vertical)
+                }
                 if showsToolbar { toolShelf.helpAnchor(.toolbar) }
                 GeometryReader { geo in
                     let wide = geo.size.width >= geo.size.height
                     let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
                     layout {
-                        ZStack(alignment: .topTrailing) {
+                        // View ▸ Area ▸ Vertical Split / Horizontal Split: a
+                        // second 3D View beside or under this one.
+                        (split == .horizontal ? AnyLayout(VStackLayout(spacing: 0))
+                                              : AnyLayout(HStackLayout(spacing: 0))) {
+                        // View ▸ Area ▸ Toggle Quad View: Top over Front on
+                        // the left; this view over Right on the right.
+                        if split == .quad {
+                            VStack(spacing: 0) {
+                                splitView(.quad, along: .top)
+                                BEditorDivider(.horizontal)
+                                splitView(.quad, along: .front)
+                            }
+                            BEditorDivider(.vertical)
+                        }
+                        (split == .vertical ? AnyLayout(HStackLayout(spacing: 0))
+                                            : AnyLayout(VStackLayout(spacing: 0))) {
+                        Group {
                             MetalViewportView(scene: scene, camera: $camera, tool: tool,
                                               shading: shading, options: options,
                                               circleRadius: circleRadius,
@@ -340,12 +429,14 @@ struct LayoutWorkspace: View {
                                               onSelectionChange: { _ in },
                                               onTransform: { session.log($0) },
                                               onCommit: { name in if !session.usesRealBlender { undo.push(name, scene) } },
-                                              onCycleTool: { choose(tool.next) },
+                                              onPencilAction: pencilAction,
                                               onToggleEditing: keysLive ? toggleEditingFromKeyboard : nil,
                                               onStrokeEnd: keepStroke,
                                               onSecondaryClick: keysLive ? { openMenu(.context, at: $0) } : nil,
                                               viewKeys: keysLive ? viewKeyCommands : nil)
                                 .helpAnchor(.viewport)
+                                .background(MaterialPatternFeeder(scene: scene, session: session, bridge: bridge,
+                                                                  on: shading == .material))
                                 .background(GeometryReader { geo in
                                     Color.clear
                                         .onAppear {
@@ -357,6 +448,12 @@ struct LayoutWorkspace: View {
                                             viewportOrigin = origin
                                         }
                                 })
+                            // Everything drawn over the view is an overlay of it, so the
+                            // view keeps the space it is given: as its siblings, the
+                            // navigation buttons made a short view as tall as they are,
+                            // and its lower half lay under the editor below.
+                            .overlay(alignment: .topTrailing) {
+                            ZStack(alignment: .topTrailing) {
                             // The rectangle a box-select drag is sweeping. Screen-space
                             // and changing every frame, so it is drawn here rather than in
                             // the renderer's 3D pass.
@@ -378,6 +475,7 @@ struct LayoutWorkspace: View {
                             }
                             // The Measure tool's rulers and Edit Mode's measurements
                             // (MeasureOverlay.swift).
+                            AnnotateOverlay(scene: scene, camera: camera, erasing: tool == .annotateEraser)
                             MeasureOverlay(scene: scene, camera: camera, showsRulers: tool == .measure,
                                            overlays: options.measure, editingMesh: editingMesh)
                             // Loop Cut's and the Knife's bar; with any other tool while
@@ -476,9 +574,14 @@ struct LayoutWorkspace: View {
                             // Blender's navigation region, top right of the 3D View:
                             // the axis gizmo — a tap on an axis is that view — and the
                             // buttons Blender stacks under it, with Frame All.
+                            // Over a clear layer, so a view shorter than the buttons
+                            // is not stretched by them: stretched, the row of hints
+                            // along the view's bottom fell under the editor below.
+                            Color.clear.overlay(alignment: .topTrailing) {
                             VStack(alignment: .trailing, spacing: 14) {
                                 VStack(alignment: .trailing, spacing: 10) {
-                                    NavigationGizmo(camera: camera) { camera.snap(to: $0) }
+                                    NavigationGizmo(camera: camera, onPick: { camera.snap(to: $0) },
+                                                    onOrbit: { dx, dy in camera.orbitDrag(dx: Float(dx) * 0.008, dy: Float(dy) * 0.008) })
                                     ViewportNavButtons(camera: $camera, inCameraView: inCameraView,
                                                        hasCamera: cameraToLookThrough != nil,
                                                        toggleCameraView: toggleCameraView,
@@ -495,6 +598,25 @@ struct LayoutWorkspace: View {
                             .padding(.top, 10)
                             // Beside the Sidebar when it is open, as Blender draws it.
                             .padding(.trailing, showsSidebar ? BTheme.Metric.sidebarWidth + 18 : 10)
+                            }
+                            // Blender's asset shelf: Sculpt Mode's brushes along
+                            // the bottom of the view, above the status row.
+                            if sculptingInBlender {
+                                VStack {
+                                    Spacer()
+                                    SculptBrushShelf(scene: scene, session: session, bridge: bridge,
+                                                     picked: { if tool.isSculptTool { tool = .sculptDraw } })
+                                        .padding(.bottom, 50)
+                                }
+                            }
+                            if let coarse = coarseSculptMesh {
+                                VStack {
+                                    coarseMeshCard(name: coarse.name, vertices: coarse.vertices, reached: coarse.reached)
+                                        .padding(.top, 56).padding(.leading, 12)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    Spacer()
+                                }
+                            }
                             ViewportInfoRow(scene: scene, tool: tool)
                             // G, R or S running: X, Y, Z, Cancel and Confirm
                             // for a finger, above the status row.
@@ -506,7 +628,16 @@ struct LayoutWorkspace: View {
                             if let report = shownReport {
                                 reportBanner(report)
                             }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                            }
                         }.foregroundStyle(BTheme.text)
+                        if let split {
+                            BEditorDivider(split == .vertical ? .vertical : .horizontal)
+                            splitView(split, along: split == .quad ? .right : nil)
+                        }
+                        }
+                        }
                         if showsEditors && !compact {
                             editorsDock(wide: wide, height: geo.size.height)
                                 .frame(width: wide ? min(360, geo.size.width * 0.36) : nil,
@@ -531,8 +662,48 @@ struct LayoutWorkspace: View {
             }
             // The Timeline's own menus (T, R, V, X, Shift+S, its right-click)
             // open over the workspace as the 3D View's do.
-            AnimationDock(scene: scene, session: session, bridge: bridge, openMenu: { popupMenu = $0 })
+            if showsShaderEditor || shadingTab {
+                ShaderEditorView(scene: scene, session: session, bridge: bridge,
+                                 close: { showsShaderEditor = false; if shadingTab { leaveShading() } },
+                                 openMenu: { popupMenu = $0 })
+                    .onAppear { shadingTabChanged(shadingTab) }
+                    .onChange(of: shadingTab) { _, on in shadingTabChanged(on) }
+                    .onDisappear { shadingTabChanged(false) }
+                    .frame(height: shadingTab ? tabEditorHeight : shaderEditorHeight)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if uvTab && compact {
+                UVEditor(scene: scene, session: session, bridge: bridge, close: leaveShading)
+                    .frame(height: tabEditorHeight)
+            }
+            if showsSequencer {
+                SequencerView(scene: scene, session: session, bridge: bridge, close: { showsSequencer = false })
+                    .frame(height: shaderEditorHeight)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            AnimationDock(scene: scene, session: session, bridge: bridge, openMenu: { popupMenu = $0 },
+                          editor: showsAnimationEditor || animationTab ? $animationEditorKind : nil,
+                          editorHeight: animationTab ? animationTabHeight : shaderEditorHeight,
+                          animationTab: animationTab,
+                          closeEditor: { showsAnimationEditor = false; if animationTab { leaveShading() } })
                 .helpAnchor(.timeline)
+        }
+        // The height the workspace is offered, not the height its rows came
+        // to: measured on the rows, a window made shorter kept the editors
+        // at the taller window's height, and they covered the 3D View.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(GeometryReader { geo in
+            Color.clear.onAppear { workspaceHeight = geo.size.height }
+                .onChange(of: geo.size.height) { _, h in workspaceHeight = h }
+        })
+        // Blender's Animation workspace opens on the Dope Sheet.
+        .onChange(of: animationTab) { _, on in if on { animationEditorKind = .dopeSheet } }
+        // Blender's UV Editing workspace opens in Edit Mode.
+        .onChange(of: uvTab, initial: true) { _, on in
+            if on, scene.mode == .object, scene.active?.hasEditMode == true, session.usesRealBlender,
+               !session.isRunning {
+                setEditing(true)
+            }
         }
         .sheet(isPresented: Binding(get: { panel != nil }, set: { if !$0 { panel = nil } }),
                onDismiss: { renderOpening = nil }) {
@@ -545,7 +716,7 @@ struct LayoutWorkspace: View {
                     case "Animation": TimelineView(scene: scene, session: session)
                     case "Render": RenderingWorkspace(scene: scene, session: session, bridge: bridge, camera: $camera,
                                                       opening: renderOpening)
-                    case "Image to 3D Model":
+                    case "Image to 3D Model" where !RegionGate.shared.hidesImageTo3D:
                         ImageToModelSheet(scene: scene, session: session, bridge: bridge) { panel = nil }
                     default: EmptyView()
                     }
@@ -621,6 +792,36 @@ struct LayoutWorkspace: View {
                   + "banner: \(bridge?.report.map { "\($0.operation): \($0.message)" } ?? "none")")
             fflush(stdout)
         }
+        #if DEBUG
+        // `-sculpt-tool <case>`: a Sculpt Mode tool taken in hand after
+        // `-sculpt-enter`, for a picture of its settings row.
+        .task(id: bridge == nil) {
+            let args = ProcessInfo.processInfo.arguments
+            guard let i = args.firstIndex(of: "-sculpt-tool"), i + 1 < args.count, bridge != nil,
+                  let wanted = ActiveTool.allCases.first(where: { "\($0)" == args[i + 1] }) else { return }
+            try? await Task.sleep(nanoseconds: 6_000_000_000)
+            choose(wanted)
+        }
+        // `-mode-walk`: the mode menu's rows one after another, from each
+        // mode to the next, printing the mode Blender is then in.
+        .task(id: bridge == nil) {
+            guard ProcessInfo.processInfo.arguments.contains("-mode-walk"), bridge != nil else { return }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            while session.isRunning { try? await Task.sleep(nanoseconds: 100_000_000) }
+            let steps: [(String, () -> Void)] = [
+                ("Draw Mode", { drawMode() }), ("Edit Mode", { enterMeshMode(.edit) }),
+                ("Sculpt Mode", { enterMeshMode(.sculpt) }), ("Draw Mode", { drawMode() }),
+                ("Sculpt Mode", { enterMeshMode(.sculpt) }), ("Edit Mode", { enterMeshMode(.edit) }),
+                ("Draw Mode", { drawMode() }), ("Object Mode", { toObjectMode() })]
+            for (name, step) in steps {
+                step()
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                print("[bk-mode] \(name): Blender in \(scene.mode.bpyMode) on \(scene.active?.name ?? "nothing"); "
+                      + "banner: \(bridge?.report.map { "\($0.operation): \($0.message)" } ?? "none")")
+                fflush(stdout)
+            }
+        }
+        #endif
         // `-xray` turns on X-Ray, as View Style ▸ X-Ray does.
         .task { if ProcessInfo.processInfo.arguments.contains("-xray") { options.xray = true } }
         // `-shading solid|material|wireframe` picks Viewport Shading, as the
@@ -633,6 +834,22 @@ struct LayoutWorkspace: View {
             }
         }
         #if DEBUG
+        // `-demo-orbit <degrees a second>[,<seconds before it starts>]` turns
+        // the view about the scene, for a recording of the app.
+        .task {
+            let args = ProcessInfo.processInfo.arguments
+            guard let i = args.firstIndex(of: "-demo-orbit"), i + 1 < args.count else { return }
+            let parts = args[i + 1].split(separator: ",").compactMap { Double($0) }
+            guard let rate = parts.first else { return }
+            try? await Task.sleep(nanoseconds: UInt64((parts.count > 1 ? parts[1] : 0) * 1e9))
+            var last = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 16_000_000)
+                let now = Date()
+                camera.azimuth += Float(rate * .pi / 180 * now.timeIntervalSince(last))
+                last = now
+            }
+        }
         // `-measure-overlays stats,length,eangle,area,fangle`: Viewport
         // Overlays' Statistics and Measurement switches, as the More menu
         // sets them, for `-measure-ops`.
@@ -733,284 +950,7 @@ struct LayoutWorkspace: View {
         // or both sides drawn as Blender's 3D View draws them) and
         // `shading:old` / `shading:blender` (every surface by its vertex
         // normals as before, or by Blender's face and corner normals).
-        .task(id: bridge == nil) {
-            let args = ProcessInfo.processInfo.arguments
-            guard let i = args.firstIndex(of: "-object-ops"), i + 1 < args.count, bridge != nil else { return }
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            while session.isRunning { try? await Task.sleep(nanoseconds: 100_000_000) }
-            for token in args[i + 1].split(separator: ",").map(String.init) {
-                bridge?.dismissReport(bridge?.report?.id ?? -1)
-                let started = Date()
-                var said = ""
-                switch token {
-                case _ where token.hasPrefix("select:"):
-                    let names = token.dropFirst("select:".count).split(separator: "+").map(String.init)
-                    for (k, name) in names.enumerated() { bridge?.select(Bpy.select(name, only: k == 0)) }
-                case "edit":   setEditing(true)
-                case "object": setEditing(false)
-                case "all":    bridge?.run(Bpy.selectAll(editing: editing), undo: SelectMenu.selectAllUndo)
-                case "none":   bridge?.run(Bpy.deselectAll(editing: editing), undo: SelectMenu.selectAllUndo)
-                case "dup":           duplicateSelected()
-                case "dup-linked":    performObjectRow(.duplicateLinked())
-                case "join":          performObjectRow(.join())
-                case "parent":        performObjectRow(.parent(keepTransform: false))
-                case "parent-keep":   performObjectRow(.parent(keepTransform: true))
-                case "clear":         performObjectRow(.clearParent(.clear))
-                case "clear-keep":    performObjectRow(.clearParent(.keepTransform))
-                case "clear-inverse": performObjectRow(.clearParent(.inverse))
-                case "convert-mesh":  performObjectRow(.convert(to: .mesh))
-                case "convert-curve": performObjectRow(.convert(to: .curve))
-                case "shear":         bridge?.perform(editing ? LastOperator.shear() : LastOperator.shearObjects())
-                case _ where token.hasPrefix("field:"):
-                    // `field:<location|rotation|scale>:<axis>=<value>`: one
-                    // Transform field of the active object, through the type
-                    // the fields themselves run (`TransformFieldDrag`: its
-                    // `change`, with Blender's preview of a field a constraint
-                    // decides, then its `commit`), the preview printed beside
-                    // where Blender then put the object and its children.
-                    let spec = token.dropFirst("field:".count).split(separator: "=").map(String.init)
-                    let path = spec.first?.split(separator: ":").map(String.init) ?? []
-                    guard spec.count == 2, path.count == 2, let value = Float(spec[1]), let axis = Int(path[1]),
-                          let group = TransformChannels.Group.allCases.first(where: { $0.title.lowercased() == path[0] }),
-                          let obj = scene.active, let start = obj.shownChannels else {
-                        said = "no field edit: no active object, no channels for it, or a malformed token"
-                        break
-                    }
-                    let shown = start.values(group).map { String(format: "%.4f", $0) }.joined(separator: ", ")
-                    let drag = TransformFieldDrag()
-                    drag.change(group, axis: axis, to: value, of: obj, in: scene, bridge: bridge)
-                    let constrained = drag.constrainedPreview
-                    let sent = drag.edit?.python
-                    let moving = [obj] + scene.carried(by: [obj.id]).map(\.object)
-                        + scene.objects.filter { !$0.constraints.isEmpty && $0.id != obj.id }
-                    let previewed = moving.map { ($0, $0.modelMatrix.columns.3) }
-                    // Mid-edit, as the bar's Undo would be: refused while
-                    // Blender previews it (BpySession.constrainedDragOpen).
-                    let hold = session.gestureHold ?? "no hold"
-                    let outcome = drag.commit(group, bridge: bridge)
-                    let worst = previewed.map { simd_distance($0.0.modelMatrix.columns.3, $0.1) }.max() ?? 0
-                    let after = obj.shownChannels?.values(group).map { String(format: "%.4f", $0) }
-                        .joined(separator: ", ") ?? "unknown"
-                    let held = bridge?.capture("""
-                        _o = bpy.data.objects[\(Bpy.quote(obj.name))]
-                        print(tuple(round(c, 4) for c in _o.location), tuple(round(c, 4) for c in _o.matrix_world.translation))
-                        """) ?? "?"
-                    said = "\(group.title) showed (\(shown)); sent \(sent ?? "nothing"); "
-                        + "\(outcome.map { $0.succeeded ? "succeeded" : "FAILED: \($0.error ?? "")" } ?? "not run"); "
-                        + "now shows (\(after)); Blender location, world: \(held); "
-                        + "preview vs Blender, worst of \(previewed.count) object(s): \(String(format: "%.6f", worst)) m"
-                        + (constrained ? " (Blender previewed it: constrained; mid-edit hold: \(hold))" : "")
-                        + "; hold after: \(session.gestureHold ?? "none")"
-                case "undo":          session.performUndo()
-                case "redo":          session.performRedo()
-                // What the screen says: every accessibility label in the
-                // windows, the bar's, the redo panel's and an open sheet's.
-                case "ax":            AccessibilityDump.print("object-ops")
-                // Blender's own undo history, by the names it shows.
-                case "steps":
-                    said = "Blender's undo steps: " + (bridge?.capture("""
-                        import _blenderkit_undo as _bk_u
-                        print([_r[2] + ('*' if _r[3] else '') for _r in (_bk_u.blender_steps() or [])][-14:])
-                        """)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?")
-                // A More-menu sheet, as its row opens it, or none.
-                case _ where token.hasPrefix("panel:"):
-                    panel = String(token.dropFirst("panel:".count))
-                    try? await Task.sleep(nanoseconds: 1_200_000_000)
-                case "close":         panel = nil; showOperations = false
-                // The Operator Search sheet, as More ▸ Operator Search opens it.
-                case "search":        showOperations = true
-                    try? await Task.sleep(nanoseconds: 1_200_000_000)
-                // Blender's Weight Paint or Vertex Paint, as the mode menu's
-                // row enters it (`enterPaintMode`).
-                case _ where token.hasPrefix("paintmode:"):
-                    guard let mode = InteractionMode(rawValue: String(token.dropFirst("paintmode:".count))),
-                          PaintModeBpy.modes.contains(mode) else { said = "paintmode:weightPaint|vertexPaint"; break }
-                    enterPaintMode(mode)
-                    said = "Blender: \(bridge?.paintState().map { "\($0.mode ?? "OBJECT") \($0.brush ?? "no brush") tool \($0.tool ?? "?") size \($0.size ?? -1)" } ?? "?")"
-                // Cameras ▸ Align Active Camera to View, as its row runs it,
-                // then where the camera ended up in the world beside the view.
-                case "aim-camera":
-                    aimCameraAtView()
-                    let view = camera.renderCamera
-                    said = "the view: location \(view.location), rotation \(view.rotation); Blender: " + (bridge?.capture("""
-                        _bk_c = bpy.context.scene.camera
-                        if _bk_c is None:
-                            print('no scene camera')
-                        else:
-                            bpy.context.view_layer.update()
-                            _bk_m = _bk_c.matrix_world
-                            print(_bk_c.name, _bk_c.rotation_mode, 'parent', _bk_c.parent.name if _bk_c.parent else '-',
-                                  'world', tuple(round(v, 4) for v in _bk_m.translation),
-                                  tuple(round(v, 4) for v in _bk_m.to_euler('XYZ')))
-                        """)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?")
-                // The viewport's own drawing of the scene, offscreen at 400 x
-                // 300 (the renderer's culling with each object's winding):
-                // how much of the frame the scene covers and how bright, by a
-                // 4 x 3 grid of cells, to compare two states by.
-                // `view-stats`: the same for the 3D View's own frame (its
-                // Solid pass, `captureFrame`), the overlays off so only the
-                // surfaces count.
-                case "render-stats", "view-stats":
-                    let w = 400, h = 300
-                    var frame: [UInt8]?
-                    if token == "view-stats" {
-                        if let device = MTLCreateSystemDefaultDevice(),
-                           let renderer = ViewportRenderer(device: device, scene: scene, camera: camera) {
-                            renderer.shading = shading
-                            renderer.options.showOverlays = false
-                            frame = renderer.captureFrame(points: CGSize(width: w, height: h), scale: 1,
-                                                          clear: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1))?.rgba
-                        }
-                    } else {
-                        frame = OfflineRenderer.render(scene: scene, camera: camera, width: w, height: h)
-                    }
-                    if let bytes = frame {
-                        var covered = 0
-                        var cells = [Double](repeating: 0, count: 12), counts = [Int](repeating: 0, count: 12)
-                        for y in 0..<h {
-                            for x in 0..<w {
-                                let i = (y * w + x) * 4
-                                let lum = (Double(bytes[i]) + Double(bytes[i + 1]) + Double(bytes[i + 2])) / 3
-                                guard lum > 20 else { continue }
-                                covered += 1
-                                let c = (y * 3 / h) * 4 + x * 4 / w
-                                cells[c] += lum
-                                counts[c] += 1
-                            }
-                        }
-                        said = "covered \(covered) px; mean brightness by cell: " + (0..<12).map {
-                            counts[$0] == 0 ? "-" : String(format: "%.1f", cells[$0] / Double(counts[$0]))
-                        }.joined(separator: " ")
-                        // Pixel by pixel against the last frame of this kind:
-                        // a cell's mean hides a flat face drawn smooth.
-                        let key = token
-                        if let last = Self.lastStatsFrame[key], last.count == bytes.count {
-                            var differ = 0, most = 0
-                            for k in stride(from: 0, to: bytes.count, by: 4) {
-                                let d = max(abs(Int(bytes[k]) - Int(last[k])), abs(Int(bytes[k + 1]) - Int(last[k + 1])),
-                                            abs(Int(bytes[k + 2]) - Int(last[k + 2])))
-                                if d > 8 { differ += 1 }
-                                most = max(most, d)
-                            }
-                            said += "; against the last \(key): \(differ) px differ by more than 8 of 255, at most \(most)"
-                        }
-                        Self.lastStatsFrame[key] = bytes
-                    } else {
-                        said = "no render"
-                    }
-                // `winding:old` / `winding:blender`: the renderer's front face
-                // for a mirrored object as it was (anticlockwise always), or
-                // flipped as Blender flips it — the in-app negative control
-                // for `render-stats` (`ViewportRenderer.frontFacing`).
-                // Read by `BpyBridge.beginConstrainedDrag`: the path the
-                // fields and the gizmo run.
-                case "constrained-preview:off": BpyBridge.debugSkipConstrainedPreview = true
-                case "constrained-preview:on":  BpyBridge.debugSkipConstrainedPreview = false
-                case "winding:old":     ViewportRenderer.debugOldWinding = true
-                case "winding:blender": ViewportRenderer.debugOldWinding = false
-                // `culling:old` / `culling:blender`: the surface passes culling
-                // back faces as they did, or drawing both sides as Blender's
-                // 3D View does (`ViewportRenderer.surfaceCull`).
-                // `shading:old` / `shading:blender`: every surface drawn by
-                // its vertex normals, as before, or by Blender's face and
-                // corner normals (`ViewportRenderer.drawSurface`).
-                case "shading:old":     ViewportRenderer.debugVertexNormalsOnly = true
-                case "shading:blender": ViewportRenderer.debugVertexNormalsOnly = false
-                case "culling:old":     ViewportRenderer.debugCullBackFaces = true
-                case "culling:blender": ViewportRenderer.debugCullBackFaces = false
-                // A tool, as its button or menu row picks it (`choose`).
-                case _ where token.hasPrefix("tool:"):
-                    guard let t = ActiveTool(rawValue: String(token.dropFirst("tool:".count))) else {
-                        said = "no such tool"; break
-                    }
-                    choose(t)
-                case _ where token.hasPrefix("mesh:"):
-                    guard let op = LastOperator.Mesh(rawValue: String(token.dropFirst("mesh:".count))) else {
-                        print("[bk] object-ops \(token): no such Mesh row"); continue
-                    }
-                    bridge?.perform(LastOperator.mesh(op, spinningAround: scene.active?.location,
-                                                      symmetry: scene.active?.symmetry, pointer: meshPointer))
-                // Mesh ▸ Vertex ▸ Extrude to Cursor or Add, as its row runs it.
-                case "extrude-cursor": extrudeToCursor()
-                // Mesh ▸ Separate ▸ <SELECTED|MATERIAL|LOOSE>, as its row runs it.
-                case _ where token.hasPrefix("separate:"):
-                    guard let type = Bpy.SeparateType(rawValue: String(token.dropFirst("separate:".count))) else {
-                        said = "separate:SELECTED|MATERIAL|LOOSE"; break
-                    }
-                    separate(type)
-                // `py:<base64>`: a script line between rows (a selection to
-                // set up, a file to save), as the console runs one, with an
-                // undo step of its own so an Undo after the next row stops
-                // there.
-                case _ where token.hasPrefix("py:"):
-                    guard let data = Data(base64Encoded: String(token.dropFirst("py:".count))),
-                          let script = String(data: data, encoding: .utf8) else { said = "py:<base64>"; break }
-                    let outcome = bridge?.run(script, undo: "Run Script")
-                    said = outcome.map { $0.succeeded ? "ran" : "FAILED: \($0.error ?? "")" } ?? "no bridge"
-                // `cap:<base64>`: what a script prints, read without a step —
-                // Blender's own numbers to hold the app's against.
-                case _ where token.hasPrefix("cap:"):
-                    guard let data = Data(base64Encoded: String(token.dropFirst("cap:".count))),
-                          let script = String(data: data, encoding: .utf8) else { said = "cap:<base64>"; break }
-                    said = bridge?.capture(script)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?"
-                // `normals`: the normals the 3D View shades the active mesh
-                // with (`MeshData.shadingNormal`), corner by corner, against
-                // the corner normals Blender's Solid view draws, read from
-                // Blender's evaluated mesh; and, as the control, the vertex
-                // normals the 3D View drew before against the same.
-                case "normals":
-                    guard let obj = scene.active, let bridge else { said = "no active object"; break }
-                    said = obj.shadingReport(bridge)
-                // The 3D cursor, as the Sidebar's View tab writes it.
-                case _ where token.hasPrefix("cursor:"):
-                    let c = token.dropFirst("cursor:".count).split(separator: ";").compactMap { Float($0) }
-                    guard c.count == 3 else { said = "cursor:x;y;z"; break }
-                    bridge?.run(ToolsBpy.setCursor(SIMD3(c[0], c[1], c[2])))
-                    said = "the cursor shows \(scene.cursor); the pointer: \(meshPointer.pythonArguments())"
-                case _ where token.hasPrefix("adjust:"):
-                    let pair = token.dropFirst("adjust:".count).split(separator: "=").map(String.init)
-                    said = "no adjustable operator"
-                    if pair.count == 2, let v = Double(pair[1]), var op = bridge?.adjustable {
-                        op[pair[0]] = v
-                        said = bridge?.readjust(op).map { "re-ran \($0.python)" } ?? "REFUSED"
-                    }
-                default:
-                    print("[bk] object-ops \(token): no such row"); continue
-                }
-                let took = Date().timeIntervalSince(started) * 1000
-                let blender = bridge?.capture("""
-                    import bmesh
-                    _dg = bpy.context.evaluated_depsgraph_get()
-                    def _bk_count(o):
-                        if o.type != 'MESH':
-                            return '-'
-                        if o.mode == 'EDIT':
-                            _bm = bmesh.from_edit_mesh(o.data)
-                            return f"{len(_bm.verts)}v/{len(_bm.faces)}f sel {sum(v.select for v in _bm.verts)}"
-                        _m = o.evaluated_get(_dg).data
-                        return f"{len(_m.vertices)}v/{len(_m.polygons)}f"
-                    print(' '.join(f"{o.name}:{o.type}:{o.parent.name if o.parent else '-'}:{_bk_count(o)}"
-                                   + ('*' if o.select_get() else '')
-                                   for o in bpy.context.view_layer.objects))
-                    """) ?? "?"
-                let shown = scene.objects.map {
-                    "\($0.name):\($0.blenderType):\($0.parentName ?? "-"):\($0.mesh.vertices.count)v"
-                        + (scene.selection.contains($0.id) ? "*" : "")
-                }.joined(separator: " ")
-                let tree = scene.outlinerRows().map { String(repeating: ">", count: $0.depth) + $0.object.name }
-                    .joined(separator: " ")
-                print("[bk] object-ops \(token) (\(Int(took)) ms)\(said.isEmpty ? "" : ": " + said); "
-                      + "\(scene.mode.bpyMode) mode; active \(scene.active?.name ?? "none")")
-                print("[bk]   Blender: \(blender)")
-                print("[bk]   app:     \(shown)")
-                print("[bk]   outliner: \(tree)")
-                print("[bk]   redo panel: \(bridge?.adjustable.map { $0.name + " — " + $0.python.replacingOccurrences(of: "\n", with: " ⏎ ") } ?? "none"); "
-                      + "banner: \(bridge?.report.map { "\($0.operation): \($0.message)" } ?? "none")")
-                fflush(stdout)
-                try? await Task.sleep(nanoseconds: 300_000_000)
-            }
-            print("[bk] object-ops: done"); fflush(stdout)
-        }
+        .task(id: bridge == nil) { await runObjectOps() }
         // `-symmetry-ops a,b,…` drives mirror editing through the calls the
         // controls make, once a `-eval64` script has finished, and prints
         // after each what Blender holds beside what the app shows. Tokens:
@@ -1205,13 +1145,13 @@ struct LayoutWorkspace: View {
                 bridge.capture("""
                     import _blenderkit_points as _bk_pts
                     _o = bpy.context.view_layer.objects.active
-                    if _o is None or not _bk_pts.edits_points(_o) or _o.mode != 'EDIT':
+                    if _o is None or not _bk_pts.edits_points(_o) or not _bk_pts._editing(_o):
                         print(f"{_o.name if _o else '-'} {_o.mode if _o else '-'}")
                     else:
                         _p, _f, _l = _bk_pts.cage(_o)
                         _sel = [i for i, f in enumerate(_f) if f & 1]
                         _cyc = [s.use_cyclic_u for s in _o.data.splines] if _o.type == 'CURVE' else []
-                        print(f"{_o.name} EDIT {len(_f)} points, cyclic {_cyc}, selected {_sel}; "
+                        print(f"{_o.name} {_o.mode} {len(_f)} points, cyclic {_cyc}, selected {_sel}; "
                               + ' '.join('%d:(%.4f %.4f %.4f)' % (i, _p[3*i], _p[3*i+1], _p[3*i+2]) for i in _sel[:9]))
                     """)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?"
             }
@@ -1244,6 +1184,44 @@ struct LayoutWorkspace: View {
                     let action: SelectAction = parts.count > 2 && parts[2] == "extend" ? .extend : .set
                     if let (target, next) = MetalViewportView.pointTap(at: CGPoint(x: p.x + 3, y: p.y - 2), scene: scene,
                                                                        camera: camera, size: size, action: action) {
+                        bridge.select(PointsBpy.select(next, object: target.name))
+                        said = "picked \(next.sorted())"
+                    } else {
+                        said = "the tap changed nothing"
+                    }
+                case "wpaint": enterPaintMode(.weightPaint)
+                case "paintbone":
+                    // Weight Paint's Ctrl+tap midway between two points of the
+                    // armature's wire.
+                    guard parts.count >= 4, let i = Int(parts[2]), let j = Int(parts[3]),
+                          let armature = scene.objects.first(where: { $0.name == parts[1] }),
+                          i < armature.mesh.vertices.count, j < armature.mesh.vertices.count else { said = "paintbone:Armature:i:j"; break }
+                    let vp = camera.viewProjection(aspect: Float(size.width / size.height))
+                    func at(_ k: Int) -> CGPoint? {
+                        BoxSelect.project((armature.modelMatrix * SIMD4(armature.mesh.vertices[k].position, 1)).xyz,
+                                          viewProjection: vp, size: size)
+                    }
+                    guard let p = at(i), let q = at(j) else { said = "off screen"; break }
+                    if let (name, vertex) = MetalViewportView.paintBone(at: CGPoint(x: (p.x + q.x) / 2, y: (p.y + q.y) / 2),
+                                                                        scene: scene, camera: camera, size: size),
+                       let mesh = scene.active {
+                        let outcome = bridge.run("import _blenderkit_bones\n_blenderkit_bones.paint_bone("
+                                                 + "\(Bpy.quote(mesh.name)), \(Bpy.quote(name)), \(vertex))", undo: "Select Bone")
+                        said = "bone point \(vertex) of \(name), mode \(scene.mode): \(outcome)"
+                    } else {
+                        said = "no bone under the tap (mode \(scene.mode), active \(scene.active?.name ?? "-"), \(armature.mesh.vertices.count) wire points)"
+                    }
+                case "tapbone":
+                    // A tap on the middle of bone k's body.
+                    guard parts.count >= 2, let k = Int(parts[1]), let (object, cage) = scene.editedPoints,
+                          2 * k + 1 < cage.count else { said = "no such bone"; break }
+                    let screen = cage.screenPoints(model: object.modelMatrix,
+                                                   viewProjection: camera.viewProjection(aspect: Float(size.width / size.height)),
+                                                   size: size)
+                    guard let p = screen[2 * k], let q = screen[2 * k + 1] else { said = "bone off screen"; break }
+                    let action: SelectAction = parts.count > 2 && parts[2] == "extend" ? .extend : .set
+                    if let (target, next) = MetalViewportView.pointTap(at: CGPoint(x: (p.x + q.x) / 2, y: (p.y + q.y) / 2),
+                                                                       scene: scene, camera: camera, size: size, action: action) {
                         bridge.select(PointsBpy.select(next, object: target.name))
                         said = "picked \(next.sorted())"
                     } else {
@@ -1397,6 +1375,86 @@ struct LayoutWorkspace: View {
                     guard let command else { said = "no such row"; break }
                     runPoints(command)
                     said = "sent \(command.python)"
+                case "bone":
+                    guard parts.count >= 2 else { said = "bone:<row>"; break }
+                    let command: PointsBpy.Command?
+                    switch parts[1] {
+                    case "extrude":    command = PointsBpy.extrudeBone
+                    case "add":        command = PointsBpy.addBone
+                    case "duplicate":  command = PointsBpy.duplicateBones
+                    case "subdivide":  command = PointsBpy.subdivideBones(cuts: parts.count > 2 ? Int(parts[2]) ?? 1 : 1)
+                    case "delete":     command = PointsBpy.deleteBones
+                    case "dissolve":   command = PointsBpy.dissolveBones
+                    case "switch":     command = PointsBpy.switchBoneDirection
+                    case "symmetrize": command = PointsBpy.symmetrizeBones
+                    case "parent":     command = PointsBpy.boneParent(connected: parts.count > 2 && parts[2] == "connected")
+                    case "clear":      command = PointsBpy.boneParentClear(disconnect: parts.count > 2 && parts[2] == "disconnect")
+                    default:           command = nil
+                    }
+                    guard let command else { said = "no such row"; break }
+                    runPoints(command)
+                    said = "sent \(command.python)"
+                case "pose":
+                    guard parts.count >= 2 else { said = "pose:<row>"; break }
+                    if parts[1] == "mode" { enterPoseMode() }
+                    else if parts[1] == "key", parts.count > 2 {
+                        let outcome = bridge.run(PointsBpy.poseInsertKeyframe(parts[2]), undo: "Insert Keyframe")
+                        said = outcome.succeeded ? "keyed" : "FAILED \(outcome.error ?? "")"
+                    } else if parts[1] == "slide", parts.count > 2, let slide = LastOperator.PoseSlide(rawValue: parts[2]) {
+                        let outcome = bridge.perform(.poseSlide(slide))
+                        said = outcome.succeeded ? "slid" : "FAILED \(outcome.error ?? "")"
+                    } else if parts[1] == "apply" {
+                        let outcome = bridge.run(PointsBpy.applyPose, undo: "Apply Pose as Rest Pose")
+                        said = outcome.succeeded ? "applied" : "FAILED \(outcome.error ?? "")"
+                    } else if let row = PointsBpy.poseClears.first(where: { $0.label.lowercased() == parts[1] }) {
+                        let outcome = bridge.run(row.python, undo: row.undo)
+                        said = outcome.succeeded ? "cleared" : "FAILED \(outcome.error ?? "")"
+                    } else { said = "no such row" }
+                case "hide":   showHide(.hideSelected)
+                case "reveal": showHide(.reveal)
+                case "bonecon":
+                    // bonecon:add:TYPE | set:Constraint:prop:literal |
+                    // target:Constraint:Object[:prop] | remove:Constraint | show
+                    guard let armature = scene.active, let bone = armature.constrainedBone else {
+                        said = "no active pose bone"; break
+                    }
+                    var command: BlenderCommand?
+                    if parts.count >= 3, parts[1] == "add" { command = ConstraintsBpy.add(parts[2], to: armature.name) }
+                    if parts.count >= 5, parts[1] == "set" {
+                        command = ConstraintsBpy.set(parts[3], of: parts[2], on: armature.name, to: parts[4], undo: parts[3])
+                    }
+                    if parts.count >= 4, parts[1] == "target" {
+                        command = ConstraintsBpy.setTarget(parts[3], of: parts[2], on: armature.name,
+                                                           property: parts.count > 4 ? parts[4] : "target")
+                    }
+                    if parts.count >= 3, parts[1] == "remove" { command = ConstraintsBpy.remove(parts[2], of: armature.name) }
+                    if let command {
+                        let outcome = bridge.run(ConstraintsBpy.onBone(bone, of: armature.name, command))
+                        said = outcome.succeeded ? "ok" : "FAILED \(outcome.error ?? "")"
+                    } else {
+                        said = "\(bone): " + armature.boneConstraints.map {
+                            "\($0.name)[\($0.kind) valid \($0.valid) target \($0.target ?? "-") "
+                            + $0.fields.filter { !$0.key.hasPrefix("options.") }.sorted { $0.key < $1.key }
+                                .map { "\($0.key)=\($0.value)" }.joined(separator: " ") + "]"
+                        }.joined(separator: "; ")
+                    }
+                case "add-armature":
+                    bridge.add(.armature, at: scene.cursor, view: camera)
+                case "parent-arm":
+                    guard parts.count == 2, let type = LastOperator.ArmatureParent(rawValue: parts[1]) else {
+                        said = "parent-arm:TYPE"; break
+                    }
+                    let outcome = bridge.perform(.parentArmature(type))
+                    said = outcome.succeeded ? "parented" : "FAILED \(outcome.error ?? "")"
+                case "run64", "cap64":
+                    guard parts.count == 2, let data = Data(base64Encoded: parts[1]),
+                          let python = String(data: data, encoding: .utf8) else { said = "run64:<base64>"; break }
+                    if parts[0] == "cap64" {
+                        said = bridge.capture(python)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "nothing"
+                    } else {
+                        let outcome = bridge.run(python, undo: "Test")
+                        said = outcome.succeeded ? "ran" : "FAILED \(outcome.error ?? "")"
+                    }
                 case "data":
                     let pair = token.dropFirst("data:".count).split(separator: "=", maxSplits: 1).map(String.init)
                     guard pair.count == 2, let object = scene.active else { said = "data:property=value"; break }
@@ -1492,6 +1550,14 @@ struct LayoutWorkspace: View {
         .sheet(isPresented: $showOperations) {
             OperatorSearch(catalogue: catalogue, bridge: bridge, isPresented: $showOperations)
         }
+        .sheet(isPresented: $showQuickFavorites) {
+            QuickFavoritesPanel(commands: favoriteCommands, catalogue: catalogue, bridge: bridge,
+                                meaning: { ViewportKey.entry($0, viewportKeys)?.title },
+                                run: { runFavorite($0) })
+        }
+        .sheet(item: $favoriteOperator) { entry in
+            BlenderOperatorForm(entry: entry, bridge: bridge)
+        }
         // F2, and the context menu's Rename Active Object…: Blender's name
         // panel (TOPBAR_PT_name), one field.
         .alert("Rename Active Object", isPresented: $renaming) {
@@ -1562,7 +1628,7 @@ struct LayoutWorkspace: View {
         .onChange(of: session.isRunning) { _, running in if !running { leaveHiddenMode() } }
         // Loop Cut's ring and the Knife's path belong to the tool, the mode
         // and the object they were made with.
-        .onChange(of: tool) { _, next in CutToolActions.keep(for: next, scene: scene) }
+        .onChange(of: tool) { _, next in toolChanged(next) }
         .task(id: measureKey) { await measureChanged() }
         .onChange(of: scene.mode) { _, _ in CutToolActions.keep(for: tool, scene: scene) }
         .onChange(of: scene.activeID) { _, _ in CutToolActions.keep(for: tool, scene: scene) }
@@ -1723,6 +1789,281 @@ struct LayoutWorkspace: View {
     }
 
     #if DEBUG
+    /// `-object-ops`: the rows above, run one by one.
+    private func runObjectOps() async {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-object-ops"), i + 1 < args.count, bridge != nil else { return }
+        try? await Task.sleep(nanoseconds: 3_000_000_000)
+        while session.isRunning { try? await Task.sleep(nanoseconds: 100_000_000) }
+        for token in args[i + 1].split(separator: ",").map(String.init) {
+            bridge?.dismissReport(bridge?.report?.id ?? -1)
+            let started = Date()
+            var said = ""
+            switch token {
+            case _ where token.hasPrefix("select:"):
+                let names = token.dropFirst("select:".count).split(separator: "+").map(String.init)
+                for (k, name) in names.enumerated() { bridge?.select(Bpy.select(name, only: k == 0)) }
+            case "edit":   setEditing(true)
+            case "object": setEditing(false)
+            case "all":    bridge?.run(Bpy.selectAll(editing: editing), undo: SelectMenu.selectAllUndo)
+            case "none":   bridge?.run(Bpy.deselectAll(editing: editing), undo: SelectMenu.selectAllUndo)
+            case "dup":           duplicateSelected()
+            case "dup-linked":    performObjectRow(.duplicateLinked())
+            case "join":          performObjectRow(.join())
+            case "parent":        performObjectRow(.parent(keepTransform: false))
+            case "parent-keep":   performObjectRow(.parent(keepTransform: true))
+            case "clear":         performObjectRow(.clearParent(.clear))
+            case "clear-keep":    performObjectRow(.clearParent(.keepTransform))
+            case "clear-inverse": performObjectRow(.clearParent(.inverse))
+            case "convert-mesh":  performObjectRow(.convert(to: .mesh))
+            case "convert-curve": performObjectRow(.convert(to: .curve))
+            case "shear":         bridge?.perform(editing ? LastOperator.shear() : LastOperator.shearObjects())
+            case _ where token.hasPrefix("field:"):
+                // `field:<location|rotation|scale>:<axis>=<value>`: one
+                // Transform field of the active object, through the type
+                // the fields themselves run (`TransformFieldDrag`: its
+                // `change`, with Blender's preview of a field a constraint
+                // decides, then its `commit`), the preview printed beside
+                // where Blender then put the object and its children.
+                let spec = token.dropFirst("field:".count).split(separator: "=").map(String.init)
+                let path = spec.first?.split(separator: ":").map(String.init) ?? []
+                guard spec.count == 2, path.count == 2, let value = Float(spec[1]), let axis = Int(path[1]),
+                      let group = TransformChannels.Group.allCases.first(where: { $0.title.lowercased() == path[0] }),
+                      let obj = scene.active, let start = obj.shownChannels else {
+                    said = "no field edit: no active object, no channels for it, or a malformed token"
+                    break
+                }
+                let shown = start.values(group).map { String(format: "%.4f", $0) }.joined(separator: ", ")
+                let drag = TransformFieldDrag()
+                drag.change(group, axis: axis, to: value, of: obj, in: scene, bridge: bridge)
+                let constrained = drag.constrainedPreview
+                let sent = drag.edit?.python
+                let moving = [obj] + scene.carried(by: [obj.id]).map(\.object)
+                    + scene.objects.filter { !$0.constraints.isEmpty && $0.id != obj.id }
+                let previewed = moving.map { ($0, $0.modelMatrix.columns.3) }
+                // Mid-edit, as the bar's Undo would be: refused while
+                // Blender previews it (BpySession.constrainedDragOpen).
+                let hold = session.gestureHold ?? "no hold"
+                let outcome = drag.commit(group, bridge: bridge)
+                let worst = previewed.map { simd_distance($0.0.modelMatrix.columns.3, $0.1) }.max() ?? 0
+                let after = obj.shownChannels?.values(group).map { String(format: "%.4f", $0) }
+                    .joined(separator: ", ") ?? "unknown"
+                let held = bridge?.capture("""
+                    _o = bpy.data.objects[\(Bpy.quote(obj.name))]
+                    print(tuple(round(c, 4) for c in _o.location), tuple(round(c, 4) for c in _o.matrix_world.translation))
+                    """) ?? "?"
+                said = "\(group.title) showed (\(shown)); sent \(sent ?? "nothing"); "
+                    + "\(outcome.map { $0.succeeded ? "succeeded" : "FAILED: \($0.error ?? "")" } ?? "not run"); "
+                    + "now shows (\(after)); Blender location, world: \(held); "
+                    + "preview vs Blender, worst of \(previewed.count) object(s): \(String(format: "%.6f", worst)) m"
+                    + (constrained ? " (Blender previewed it: constrained; mid-edit hold: \(hold))" : "")
+                    + "; hold after: \(session.gestureHold ?? "none")"
+            case "undo":          session.performUndo()
+            case "redo":          session.performRedo()
+            // What the screen says: every accessibility label in the
+            // windows, the bar's, the redo panel's and an open sheet's.
+            case "ax":            AccessibilityDump.print("object-ops")
+            // Blender's own undo history, by the names it shows.
+            case "steps":
+                said = "Blender's undo steps: " + (bridge?.capture("""
+                    import _blenderkit_undo as _bk_u
+                    print([_r[2] + ('*' if _r[3] else '') for _r in (_bk_u.blender_steps() or [])][-14:])
+                    """)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?")
+            // A More-menu sheet, as its row opens it, or none.
+            case _ where token.hasPrefix("panel:"):
+                panel = String(token.dropFirst("panel:".count))
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+            case "close":         panel = nil; showOperations = false; showQuickFavorites = false
+            // The Operator Search sheet, as More ▸ Operator Search opens it.
+            case "search":        showOperations = true
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+            // Blender's Weight Paint or Vertex Paint, as the mode menu's
+            // row enters it (`enterPaintMode`).
+            case _ where token.hasPrefix("paintmode:"):
+                guard let mode = InteractionMode(rawValue: String(token.dropFirst("paintmode:".count))),
+                      PaintModeBpy.modes.contains(mode) else { said = "paintmode:weightPaint|vertexPaint"; break }
+                enterPaintMode(mode)
+                said = "Blender: \(bridge?.paintState().map { "\($0.mode ?? "OBJECT") \($0.brush ?? "no brush") tool \($0.tool ?? "?") size \($0.size ?? -1)" } ?? "?")"
+            // Cameras ▸ Align Active Camera to View, as its row runs it,
+            // then where the camera ended up in the world beside the view.
+            case "aim-camera":
+                aimCameraAtView()
+                let view = camera.renderCamera
+                said = "the view: location \(view.location), rotation \(view.rotation); Blender: " + (bridge?.capture("""
+                    _bk_c = bpy.context.scene.camera
+                    if _bk_c is None:
+                        print('no scene camera')
+                    else:
+                        bpy.context.view_layer.update()
+                        _bk_m = _bk_c.matrix_world
+                        print(_bk_c.name, _bk_c.rotation_mode, 'parent', _bk_c.parent.name if _bk_c.parent else '-',
+                              'world', tuple(round(v, 4) for v in _bk_m.translation),
+                              tuple(round(v, 4) for v in _bk_m.to_euler('XYZ')))
+                    """)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?")
+            // The viewport's own drawing of the scene, offscreen at 400 x
+            // 300 (the renderer's culling with each object's winding):
+            // how much of the frame the scene covers and how bright, by a
+            // 4 x 3 grid of cells, to compare two states by.
+            // `view-stats`: the same for the 3D View's own frame (its
+            // Solid pass, `captureFrame`), the overlays off so only the
+            // surfaces count.
+            case "render-stats", "view-stats":
+                let w = 400, h = 300
+                var frame: [UInt8]?
+                if token == "view-stats" {
+                    if let device = MTLCreateSystemDefaultDevice(),
+                       let renderer = ViewportRenderer(device: device, scene: scene, camera: camera) {
+                        renderer.shading = shading
+                        renderer.options.showOverlays = false
+                        frame = renderer.captureFrame(points: CGSize(width: w, height: h), scale: 1,
+                                                      clear: MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1))?.rgba
+                    }
+                } else {
+                    frame = OfflineRenderer.render(scene: scene, camera: camera, width: w, height: h)
+                }
+                if let bytes = frame {
+                    var covered = 0
+                    var cells = [Double](repeating: 0, count: 12), counts = [Int](repeating: 0, count: 12)
+                    for y in 0..<h {
+                        for x in 0..<w {
+                            let i = (y * w + x) * 4
+                            let lum = (Double(bytes[i]) + Double(bytes[i + 1]) + Double(bytes[i + 2])) / 3
+                            guard lum > 20 else { continue }
+                            covered += 1
+                            let c = (y * 3 / h) * 4 + x * 4 / w
+                            cells[c] += lum
+                            counts[c] += 1
+                        }
+                    }
+                    said = "covered \(covered) px; mean brightness by cell: " + (0..<12).map {
+                        counts[$0] == 0 ? "-" : String(format: "%.1f", cells[$0] / Double(counts[$0]))
+                    }.joined(separator: " ")
+                    // Pixel by pixel against the last frame of this kind:
+                    // a cell's mean hides a flat face drawn smooth.
+                    said += Self.statsAgainstLast(String(token), bytes)
+                } else {
+                    said = "no render"
+                }
+            // `winding:old` / `winding:blender`: the renderer's front face
+            // for a mirrored object as it was (anticlockwise always), or
+            // flipped as Blender flips it — the in-app negative control
+            // for `render-stats` (`ViewportRenderer.frontFacing`).
+            // Read by `BpyBridge.beginConstrainedDrag`: the path the
+            // fields and the gizmo run.
+            case "constrained-preview:off": BpyBridge.debugSkipConstrainedPreview = true
+            case "constrained-preview:on":  BpyBridge.debugSkipConstrainedPreview = false
+            case "winding:old":     ViewportRenderer.debugOldWinding = true
+            case "winding:blender": ViewportRenderer.debugOldWinding = false
+            // `culling:old` / `culling:blender`: the surface passes culling
+            // back faces as they did, or drawing both sides as Blender's
+            // 3D View does (`ViewportRenderer.surfaceCull`).
+            // `shading:old` / `shading:blender`: every surface drawn by
+            // its vertex normals, as before, or by Blender's face and
+            // corner normals (`ViewportRenderer.drawSurface`).
+            case "shading:old":     ViewportRenderer.debugVertexNormalsOnly = true
+            case "shading:blender": ViewportRenderer.debugVertexNormalsOnly = false
+            case "culling:old":     ViewportRenderer.debugCullBackFaces = true
+            case "culling:blender": ViewportRenderer.debugCullBackFaces = false
+            // A tool, as its button or menu row picks it (`choose`).
+            case _ where token.hasPrefix("tool:"):
+                guard let t = ActiveTool(rawValue: String(token.dropFirst("tool:".count))) else {
+                    said = "no such tool"; break
+                }
+                choose(t)
+            case _ where token.hasPrefix("mesh:"):
+                guard let op = LastOperator.Mesh(rawValue: String(token.dropFirst("mesh:".count))) else {
+                    print("[bk] object-ops \(token): no such Mesh row"); continue
+                }
+                bridge?.perform(LastOperator.mesh(op, spinningAround: scene.active?.location,
+                                                  symmetry: scene.active?.symmetry, pointer: meshPointer))
+            // Mesh ▸ Vertex ▸ Extrude to Cursor or Add, as its row runs it.
+            case "extrude-cursor": extrudeToCursor()
+            // E, Extrude Edges, Extrude Vertices: `extrude-move:context|edges|vertices`.
+            case _ where token.hasPrefix("extrude-move:"):
+                guard let kind = MeshMenuTools.ExtrudeMove(rawValue: String(token.dropFirst("extrude-move:".count))) else {
+                    said = "extrude-move:context|edges|vertices"; break
+                }
+                extrudeMove(kind)
+            // Mesh ▸ Separate ▸ <SELECTED|MATERIAL|LOOSE>, as its row runs it.
+            case _ where token.hasPrefix("separate:"):
+                guard let type = Bpy.SeparateType(rawValue: String(token.dropFirst("separate:".count))) else {
+                    said = "separate:SELECTED|MATERIAL|LOOSE"; break
+                }
+                separate(type)
+            // `py:<base64>`: a script line between rows (a selection to
+            // set up, a file to save), as the console runs one, with an
+            // undo step of its own so an Undo after the next row stops
+            // there.
+            case _ where token.hasPrefix("py:"):
+                guard let data = Data(base64Encoded: String(token.dropFirst("py:".count))),
+                      let script = String(data: data, encoding: .utf8) else { said = "py:<base64>"; break }
+                let outcome = bridge?.run(script, undo: "Run Script")
+                said = outcome.map { $0.succeeded ? "ran" : "FAILED: \($0.error ?? "")" } ?? "no bridge"
+            // `cap:<base64>`: what a script prints, read without a step —
+            // Blender's own numbers to hold the app's against.
+            case _ where token.hasPrefix("cap:"):
+                guard let data = Data(base64Encoded: String(token.dropFirst("cap:".count))),
+                      let script = String(data: data, encoding: .utf8) else { said = "cap:<base64>"; break }
+                said = bridge?.capture(script)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?"
+            // `normals`: the normals the 3D View shades the active mesh
+            // with (`MeshData.shadingNormal`), corner by corner, against
+            // the corner normals Blender's Solid view draws, read from
+            // Blender's evaluated mesh; and, as the control, the vertex
+            // normals the 3D View drew before against the same.
+            case "normals":
+                guard let obj = scene.active, let bridge else { said = "no active object"; break }
+                said = obj.shadingReport(bridge)
+            // The 3D cursor, as the Sidebar's View tab writes it.
+            case _ where token.hasPrefix("cursor:"):
+                let c = token.dropFirst("cursor:".count).split(separator: ";").compactMap { Float($0) }
+                guard c.count == 3 else { said = "cursor:x;y;z"; break }
+                bridge?.run(ToolsBpy.setCursor(SIMD3(c[0], c[1], c[2])))
+                said = "the cursor shows \(scene.cursor); the pointer: \(meshPointer.pythonArguments())"
+            case _ where token.hasPrefix("adjust:"):
+                let pair = token.dropFirst("adjust:".count).split(separator: "=").map(String.init)
+                said = "no adjustable operator"
+                if pair.count == 2, let v = Double(pair[1]), var op = bridge?.adjustable {
+                    op[pair[0]] = v
+                    said = bridge?.readjust(op).map { "re-ran \($0.python)" } ?? "REFUSED"
+                }
+            default:
+                print("[bk] object-ops \(token): no such row"); continue
+            }
+            let took = Date().timeIntervalSince(started) * 1000
+            let blender = bridge?.capture("""
+                import bmesh
+                _dg = bpy.context.evaluated_depsgraph_get()
+                def _bk_count(o):
+                    if o.type != 'MESH':
+                        return '-'
+                    if o.mode == 'EDIT':
+                        _bm = bmesh.from_edit_mesh(o.data)
+                        return f"{len(_bm.verts)}v/{len(_bm.faces)}f sel {sum(v.select for v in _bm.verts)}"
+                    _m = o.evaluated_get(_dg).data
+                    return f"{len(_m.vertices)}v/{len(_m.polygons)}f"
+                print(' '.join(f"{o.name}:{o.type}:{o.parent.name if o.parent else '-'}:{_bk_count(o)}"
+                               + ('*' if o.select_get() else '')
+                               for o in bpy.context.view_layer.objects))
+                """) ?? "?"
+            let shown = scene.objects.map {
+                "\($0.name):\($0.blenderType):\($0.parentName ?? "-"):\($0.mesh.vertices.count)v"
+                    + (scene.selection.contains($0.id) ? "*" : "")
+            }.joined(separator: " ")
+            let tree = scene.outlinerRows().map { String(repeating: ">", count: $0.depth) + $0.object.name }
+                .joined(separator: " ")
+            print("[bk] object-ops \(token) (\(Int(took)) ms)\(said.isEmpty ? "" : ": " + said); "
+                  + "\(scene.mode.bpyMode) mode; active \(scene.active?.name ?? "none")")
+            print("[bk]   Blender: \(blender)")
+            print("[bk]   app:     \(shown)")
+            print("[bk]   outliner: \(tree)")
+            print("[bk]   redo panel: \(bridge?.adjustable.map { $0.name + " — " + $0.python.replacingOccurrences(of: "\n", with: " ⏎ ") } ?? "none"); "
+                  + "banner: \(bridge?.report.map { "\($0.operation): \($0.message)" } ?? "none")")
+            fflush(stdout)
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        print("[bk] object-ops: done"); fflush(stdout)
+    }
+
     /// The `-groups-ops` hook. Tokens: `select:Name` (the Outliner's tap),
     /// `edit` and `object` (Edit Mesh and Done); `pick:x<0` (the vertices with
     /// x below 0 selected in Blender, everything else deselected first, as
@@ -2003,6 +2344,13 @@ struct LayoutWorkspace: View {
     }
 
     /// Blender is in its own Sculpt Mode, with its brushes on the mesh.
+    private func toolChanged(_ next: ActiveTool) {
+        CutToolActions.keep(for: next, scene: scene)
+        if let group = ActiveTool.sculptGestureGroups.first(where: { $0.contains(next) }) {
+            sculptGroupPick[group[0]] = next
+        }
+    }
+
     private var sculptingInBlender: Bool { scene.mode == .sculpt && session.usesRealBlender }
 
     /// The object and mesh operations, refused in Blender's Sculpt Mode with
@@ -2048,8 +2396,9 @@ struct LayoutWorkspace: View {
             // Bevel, Inset and the rest are the mesh's; the Curve or
             // Lattice menu has what a curve or a lattice has.
             bridge?.showReport(op.displayName, "\(op.displayName) works on meshes. The "
-                               + (activeIsLattice ? "Lattice" : "Curve") + " menu has the "
-                               + (activeIsLattice ? "lattice's" : "curve's") + " tools.")
+                               + (activeIsArmature ? (posing ? "Pose" : "Armature") : activeIsLattice ? "Lattice" : "Curve")
+                               + " menu has the "
+                               + (activeIsArmature ? "armature's" : activeIsLattice ? "lattice's" : "curve's") + " tools.")
             return
         }
         guard !refusedInSculptMode(op.displayName) else { return }
@@ -2067,6 +2416,7 @@ struct LayoutWorkspace: View {
         ViewportKeyActions(
             isRunning: session.isRunning,
             hasActiveObject: scene.active != nil,
+            hasSelectedObjects: !scene.selection.isEmpty,
             editing: editing,
             editingMesh: editing && !editingPoints,
             selectMode: scene.selectMode,
@@ -2148,7 +2498,7 @@ struct LayoutWorkspace: View {
             addObject: { bridge?.add($0, at: scene.cursor, view: camera) },
             addImage: session.usesRealBlender ? { imageRequest = $0 } : nil,
             mode: scene.mode,
-            editingCurve: editingPoints && !activeIsLattice,
+            editingCurve: editingPoints && !activeIsLattice && !activeIsArmature,
             editingLattice: editingPoints && activeIsLattice,
             selectedCount: scene.selection.count,
             activeType: scene.active?.blenderType,
@@ -2164,6 +2514,7 @@ struct LayoutWorkspace: View {
             modes: availableModes,
             enterMode: { enterMode($0) },
             extrudeToCursor: extrudeToCursor,
+            extrudeMove: { extrudeMove($0) },
             shear: {
                 guard session.usesRealBlender else { return }
                 bridge?.perform(editing ? LastOperator.shear() : LastOperator.shearObjects())
@@ -2191,6 +2542,8 @@ struct LayoutWorkspace: View {
             canRepeatLast: { bridge?.repeatable != nil },
             repeatLast: { if let op = bridge?.repeatable { bridge?.perform(op) } },
             searchOperators: { showOperations = true },
+            quickFavorites: { showQuickFavorites = true },
+            toggleQuadView: { split = split == .quad ? nil : .quad },
             renderAction: { openRender($0) },
             brushPanel: session.usesRealBlender && [.sculpt, .vertexPaint, .weightPaint].contains(scene.mode)
                 ? { AnyView(BrushContextPanel(scene: scene, session: session, bridge: bridge)) } : nil,
@@ -2240,6 +2593,43 @@ struct LayoutWorkspace: View {
             }
             openMenu(menu, at: point)
             said = popupMenu == nil ? "nothing opened" : "opened"
+        case "brushorbit":
+            let xy = rest.split(separator: ",").compactMap { Double($0) }
+            said = xy.count == 2 ? MetalViewportView.Coordinator.debugBrushOrbit(xy[0], xy[1]) : "x,y"
+        case "nodeptr":
+            // The pointer put over the Shader Editor's nodes, at x,y in them.
+            let xy = rest.split(separator: ",").compactMap { Double($0) }
+            ShaderEditorPointer.inside = rest != "off"
+            ShaderEditorPointer.location = xy.count == 2 ? CGPoint(x: xy[0], y: xy[1]) : nil
+            said = ShaderEditorPointer.inside ? "over the nodes" : "left"
+        // Quick Favorites: a command added with a key ("favorite:Toolbar=shift+ctrl+k"),
+        // a key pressed as the 3D View's key commands take it, the sheet,
+        // and the rows cleared.
+        case "favorite":
+            let pair = rest.split(separator: "=", maxSplits: 1).map(String.init)
+            let item = QuickFavorite(kind: .command, title: pair.first ?? "")
+            QuickFavorites.shared.add(item)
+            if pair.count > 1 { QuickFavorites.shared.assign(pair[1], to: item) }
+            said = QuickFavorites.shared.items.map { $0.title + ($0.shortcut.map { " [" + $0 + "]" } ?? "") }.joined(separator: ", ")
+        // An operator as a row, then run: "favorite-op:mesh.subdivide".
+        case "favorite-op":
+            let item = QuickFavorite(kind: .operation, title: rest, path: rest)
+            QuickFavorites.shared.add(item)
+            let ran = runFavorite(item)
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            said = ran ? "form for " + (favoriteOperator?.path ?? "nothing") : "not run"
+        case "favkey":
+            let keys = viewKeyCommands
+            let registered = keys.chords.contains(rest)
+            if registered, keys.canPress(rest) { keys.press(rest); said = "pressed" }
+            else { said = registered ? "means nothing here" : "not a key of the 3D View" }
+        case "favorites":
+            showQuickFavorites = rest != "close"
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            said = showQuickFavorites ? "open" : "closed"
+        case "favorites-clear":
+            QuickFavorites.shared.items.forEach(QuickFavorites.shared.remove)
+            said = "\(QuickFavorites.shared.items.count) rows"
         case "key":
             let known = ViewportKey.canPressViewKey(rest, viewportKeys) || ViewportKey.entry(rest, viewportKeys) != nil
             let pressed = known && ViewportKey.pressViewKey(rest, viewportKeys)
@@ -2333,12 +2723,18 @@ struct LayoutWorkspace: View {
     // MARK: Blender's menus at the pointer, and its other keys
 
     /// The workspace's coordinate space, which the pop-up menu is drawn in.
-    private static let space = "bk-layout"
+    static let space = "bk-layout"
 
     /// Opens one of Blender's menus where the pointer is over the 3D View —
     /// where a right-click was, or for a key, where the mouse or trackpad
     /// last hovered — or in the middle of the view without a pointer.
     private func openMenu(_ menu: ViewportMenu, at point: CGPoint? = nil) {
+        // Shift+A with the pointer over the Shader Editor, or a finger last
+        // down in it, is that editor's Add menu, as Blender gives a key to
+        // the editor under the mouse.
+        if menu == .add, point == nil, ShaderEditorPointer.inside, let open = ShaderEditorPointer.openAdd, open() {
+            return
+        }
         let local = point ?? ViewportPointer.location
             ?? CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
         let anchor = CGPoint(x: viewportOrigin.x + local.x, y: viewportOrigin.y + local.y)
@@ -2365,6 +2761,48 @@ struct LayoutWorkspace: View {
     /// Edge Loops — are on the right-click menu and in Mesh ▸ Delete.
     private func deleteKey() {
         deleteSelected()
+    }
+
+    static var launchAnimationEditor: AnimationEditorKind? {
+        #if DEBUG
+        return AnimationEditorsDebug.launchKind
+        #else
+        return nil
+        #endif
+    }
+
+    /// One dock for both key editors: a switch shows its editor, and turning
+    /// the other on changes the dock to that one.
+    private func animationEditorShown(_ kind: AnimationEditorKind) -> Binding<Bool> {
+        Binding(get: { showsAnimationEditor && animationEditorKind == kind },
+                set: { on in
+                    if on { animationEditorKind = kind }
+                    showsAnimationEditor = on
+                })
+    }
+
+    /// Half the window at most, and room for a Principled BSDF's first rows.
+    private var shaderEditorHeight: CGFloat {
+        fitted(UIDevice.current.userInterfaceIdiom == .phone ? 260 : 320)
+    }
+
+    /// An editor under the 3D View never takes more than 45% of the
+    /// workspace: on a short screen (an iPhone on its side) a fixed height
+    /// covered the whole view, and nothing in it could be tapped.
+    private func fitted(_ height: CGFloat) -> CGFloat {
+        workspaceHeight > 0 ? min(height, (workspaceHeight * 0.45).rounded()) : height
+    }
+
+    /// The editor of a tab that is a workspace of Blender's — Shading's node
+    /// editor, Animation's Dope Sheet — takes the share Blender gives it:
+    /// close to half the window.
+    private var tabEditorHeight: CGFloat {
+        fitted(max(shaderEditorHeight, (workspaceHeight * 0.44).rounded()))
+    }
+
+    private var animationTabHeight: CGFloat {
+        // Blender's Dope Sheet has four tenths of its Animation workspace.
+        fitted(max(shaderEditorHeight - 40, (workspaceHeight * 0.38).rounded()))
     }
 
     /// The modes the mode menu offers the active object, in its order.
@@ -2426,9 +2864,62 @@ struct LayoutWorkspace: View {
     /// The keys the 3D View carries itself (ViewportKeymap.swift): Blender's
     /// ⌘ twins and the F keys.
     private var viewKeyCommands: ViewKeyCommands {
-        ViewKeyCommands(chords: ViewportKey.viewKeys,
-                        canPress: { ViewportKey.canPressViewKey($0, viewportKeys) },
-                        press: { _ = ViewportKey.pressViewKey($0, viewportKeys) })
+        // A key given to a Quick Favorites row comes before the keymap's own.
+        let favorites = QuickFavorites.shared
+        return ViewKeyCommands(chords: favorites.chords + ViewportKey.viewKeys.filter { !favorites.chords.contains($0) },
+                        canPress: { favorites.item(for: $0) != nil || ViewportKey.canPressViewKey($0, viewportKeys) },
+                        press: {
+                            if let item = favorites.item(for: $0) { runFavorite(item) }
+                            else { _ = ViewportKey.pressViewKey($0, viewportKeys) }
+                        })
+    }
+
+    /// The 3D View's commands that mean something now, for Quick Favorites'
+    /// list: each title with Blender's key for it.
+    private var favoriteCommands: [(title: String, chord: String)] {
+        let keys = viewportKeys
+        return ViewportKey.all.filter { $0.title != "Quick Favorites" && $0.when(keys) }
+            .map { ($0.title, $0.chord) }
+    }
+
+    /// A second 3D View of the split, or one of a Quad View's axis views.
+    private func splitView(_ split: ViewportSplit, along viewpoint: ViewportCamera.Viewpoint?) -> some View {
+        SplitViewport(scene: scene, session: session, bridge: bridge, tool: tool,
+                      options: options, circleRadius: circleRadius,
+                      regionAction: regionAction,
+                      pick: editing && !editingPoints ? pick : nil, pickShift: pickShift,
+                      camera: viewpoint.map { SplitViewport.camera(camera, along: $0) } ?? camera, shading: shading,
+                      onCommit: { name in if !session.usesRealBlender { undo.push(name, scene) } },
+                      onStrokeEnd: keepStroke,
+                      close: { self.split = nil },
+                      locked: viewpoint)
+            .id(split.rawValue + (viewpoint?.rawValue ?? ""))
+    }
+
+    /// Runs a Quick Favorites row: a command as its key would, an operator
+    /// through Operator Search's form. A command that means nothing in this
+    /// mode says so.
+    @discardableResult
+    private func runFavorite(_ item: QuickFavorite) -> Bool {
+        switch item.kind {
+        case .command:
+            let keys = viewportKeys
+            guard let entry = ViewportKey.all.first(where: { $0.title == item.title && $0.when(keys) }) else {
+                session.note("\(item.title): not available in this mode")
+                return false
+            }
+            entry.runPressed(keys)
+            return true
+        case .operation:
+            guard let path = item.path else { return false }
+            if let bridge { catalogue.load(using: bridge) }
+            guard let entry = catalogue.entries.first(where: { $0.path == path }) else {
+                session.note("\(item.title): operator not found")
+                return false
+            }
+            favoriteOperator = entry
+            return true
+        }
     }
 
     /// Delete, Backspace or X — and More ▸ Delete Selected. Objects in object
@@ -2443,7 +2934,22 @@ struct LayoutWorkspace: View {
             return
         }
         guard !refusedInSculptMode("Delete") else { return }
-        guard let bridge, scene.active != nil else { return }
+        guard let bridge else { return }
+        // Blender's `object.delete` needs a selection, not an active object:
+        // after a delete nothing is active, and Select All or a box select
+        // leaves it so. Delete then did nothing at all.
+        guard scene.active != nil else {
+            if !scene.selection.isEmpty { bridge.run(Bpy.deleteSelected, undo: UndoStep.delete) }
+            return
+        }
+        if editingPoints, activeIsArmature {
+            guard !posing else {
+                bridge.showReport("Delete", "Bones are deleted in the armature's Edit Mode.")
+                return
+            }
+            runPoints(PointsBpy.deleteBones)
+            return
+        }
         if editingPoints {
             // Blender's lattice has no Delete: its points are its grid, and
             // the grid is its resolution.
@@ -2465,6 +2971,10 @@ struct LayoutWorkspace: View {
     private func showHide(_ what: Bpy.ShowHide) {
         guard !refusedInSculptMode("Show/Hide") else { return }
         guard let bridge, !session.isRunning else { return }
+        if editingPoints, activeIsArmature {
+            bridge.run(PointsBpy.showHideBones(what, posing: posing), undo: what.undoName(editing: true))
+            return
+        }
         if editingPoints {
             guard !activeIsLattice else {
                 bridge.showReport(what.label(editing: true), "A lattice's points cannot be hidden.")
@@ -2577,7 +3087,12 @@ struct LayoutWorkspace: View {
     /// points) it is refused in words rather than copying the whole object.
     private func duplicateSelected() {
         guard !refusedInSculptMode("Duplicate Objects") else { return }
-        guard let bridge, let active = scene.active, !session.isRunning else { return }
+        guard let bridge, !session.isRunning else { return }
+        // As Delete: Blender duplicates the selection, active object or not.
+        guard let active = scene.active else {
+            if !scene.selection.isEmpty { bridge.run(Bpy.duplicate, undo: UndoStep.duplicateObjects) }
+            return
+        }
         if editing {
             guard active.hasEditMode else {
                 bridge.showReport("Duplicate", "Duplicate in Edit Mode copies mesh elements here, and "
@@ -2590,6 +3105,25 @@ struct LayoutWorkspace: View {
             return
         }
         bridge.run(Bpy.duplicate, undo: UndoStep.duplicateObjects)
+    }
+
+    /// The Apple Pencil's double tap or squeeze (`PencilAction`, set in
+    /// Preferences), at the point its tip hovers over.
+    private func pencilAction(_ action: PencilAction, at point: CGPoint?) {
+        guard keysLive else { return }
+        switch action {
+        // In Sculpt Mode the tools are brushes, and going round the
+        // transform tools would leave the brush: the double tap flips the
+        // brush's Direction instead, Add to Subtract, as the header's + and
+        // − do (Blender's Ctrl) and as a Pencil's eraser switch would.
+        case .nextTool:
+            if scene.mode == .sculpt { scene.sculpt.invert.toggle() } else { choose(tool.next) }
+        case .contextMenu:    openMenu(.context, at: point)
+        case .undo:           if !session.isRunning { session.performUndo() }
+        case .redo:           if !session.isRunning { session.performRedo() }
+        case .toggleEditMode: toggleEditingFromKeyboard()
+        case .nothing:        break
+        }
     }
 
     /// Tab, from the viewport's own key command (see ViewportMTKView).
@@ -2665,11 +3199,23 @@ struct LayoutWorkspace: View {
                                revision: session.backendRevision)
                 .toolbar(.visible, for: .navigationBar)
         } label: {
-            BLinkRow(icon: "list.bullet.indent", title: "Data API",
-                     caption: onObject ? "Every setting of this object, under Blender's names"
-                                       : "Every setting of the scene, under Blender's names")
+            // One line in the panel's own colours: with its caption it was
+            // a tall, darker block under every tab (mail, 2026-12-02).
+            HStack(spacing: 8) {
+                Image(systemName: "list.bullet.indent").font(.system(size: 12))
+                Text("Data API").font(BTheme.Font.ui(12))
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(BTheme.textDim)
+            .padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, minHeight: 30)
+            .background(BTheme.header)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityHint(Translation.iface(onObject ? "Every setting of this object, under Blender's names"
+                                                      : "Every setting of the scene, under Blender's names"))
         .accessibilityIdentifier("properties.dataAPI")
     }
 
@@ -2710,8 +3256,8 @@ struct LayoutWorkspace: View {
                             // settings, then Dyntopo, Remesh, Multires, Mask
                             // and Face Sets. No Add or Mesh menu: Blender's
                             // Sculpt Mode has neither.
-                            sculptMenu
-                            SculptHeader(scene: scene, session: session, bridge: bridge)
+                            SculptMenus(scene: scene, session: session, bridge: bridge, compact: compactHeader,
+                                        choose: { choose($0) })
                         } else if scene.mode == .drawGreasePencil {
                             // Blender's Draw Mode tool header: the brush, its
                             // colour (the material), Size and Strength; the
@@ -2721,7 +3267,9 @@ struct LayoutWorkspace: View {
                             // Blender's Weight Paint and Vertex Paint headers:
                             // the brush and its settings. No Add or Mesh menu:
                             // neither mode has them.
-                            sculptMenu
+                            // The second mode menu, for a build with the
+                            // other paint modes; the mode menu has them all.
+                            if InteractionMode.vertexPaint.isOffered { sculptMenu }
                             PaintModeHeader(scene: scene, session: session, bridge: bridge)
                         } else {
                             if scene.mode == .object { selectMenu }
@@ -2731,6 +3279,10 @@ struct LayoutWorkspace: View {
                             // app's: its rows run without entering Edit Mode.
                             if scene.mode == .object { objectMenu }
                             meshMenu
+                            // Blender's Edit Mode header ends with UV
+                            // (`VIEW3D_MT_uv_map`), which only the U key
+                            // opened here.
+                            if editingMesh { uvMenu }
                             // The brushes, in the modes that have them.
                             if scene.mode != .object { sculptMenu }
                             if scene.mode == .texturePaint { TexturePaintHeader(scene: scene, tool: tool) }
@@ -2797,10 +3349,20 @@ struct LayoutWorkspace: View {
                 Label(InteractionMode.object.label,
                       systemImage: current == .object ? "checkmark" : InteractionMode.object.icon)
             }
-            if canEdit || canEditPoints {
-                Button { if !editing { setEditing(true) } } label: {
+            // Always, as Draw Mode is: from a Grease Pencil object (Draw
+            // Mode) or an empty selection it goes to a mesh (`enterMeshMode`).
+            // It was offered for a mesh only, so from Draw Mode there was no
+            // way to Edit Mode (the user, November 27).
+            if canEdit || canEditPoints || session.usesRealBlender {
+                Button { if posing { setEditing(true) } else { enterMeshMode(.edit) } } label: {
                     Label(InteractionMode.edit.label,
-                          systemImage: current == .edit ? "checkmark" : InteractionMode.edit.icon)
+                          systemImage: current == .edit && !posing ? "checkmark" : InteractionMode.edit.icon)
+                }
+            }
+            // Pose Mode, Blender's row for an armature.
+            if activeIsArmature, session.usesRealBlender {
+                Button { if !posing { enterPoseMode() } } label: {
+                    Label("Pose Mode", systemImage: posing ? "checkmark" : "figure.walk")
                 }
             }
             // Draw Mode, always (`drawMode`): Blender lists it only for a
@@ -2811,9 +3373,9 @@ struct LayoutWorkspace: View {
                           systemImage: current == .drawGreasePencil ? "checkmark" : InteractionMode.drawGreasePencil.icon)
                 }
             }
-            // Object Mode and Edit Mode only (`InteractionMode.isOffered`).
-            if canEdit, InteractionMode.sculpt.isOffered {
-                Button { if current != .sculpt { choose(.sculptDraw) } } label: {
+            // Sculpt Mode is offered; the paint modes are not (`InteractionMode.isOffered`).
+            if canEdit || session.usesRealBlender, InteractionMode.sculpt.isOffered {
+                Button { enterMeshMode(.sculpt) } label: {
                     Label(InteractionMode.sculpt.label,
                           systemImage: current == .sculpt ? "checkmark" : InteractionMode.sculpt.icon)
                 }
@@ -2836,7 +3398,10 @@ struct LayoutWorkspace: View {
                     }
                 }
             }
-        } label: { menuLabel(current.label, icon: current.icon, active: current != .object) }
+        } label: {
+            menuLabel(posing ? "Pose Mode" : current.label, icon: posing ? "figure.walk" : current.icon,
+                      active: current != .object)
+        }
         // Never greyed out: with nothing active it was disabled whole, so
         // after a tap on empty space no mode could be picked (build 59).
     }
@@ -2865,8 +3430,17 @@ struct LayoutWorkspace: View {
         if scene.active?.isGreasePencil != true {
             if editing { setEditing(false) } else if scene.mode != .object { toObjectMode() }
             guard scene.mode == .object else { return }
-            let added = bridge.add(.greasePencil(.blank), at: scene.cursor, view: camera)
-            guard added.succeeded, scene.active?.isGreasePencil == true else { return }
+            // Back to the Grease Pencil object the scene already has — the
+            // selected one, or the first — before another is added: coming
+            // back from Edit Mode or Sculpt Mode added one each time.
+            let pencils = scene.objects.filter { $0.isGreasePencil && $0.visible }
+            if let pencil = pencils.first(where: { scene.selection.contains($0.id) }) ?? pencils.first {
+                bridge.run(Bpy.select(pencil.name), undo: "Select")
+                guard scene.active?.name == pencil.name else { return }
+            } else {
+                let added = bridge.add(.greasePencil(.blank), at: scene.cursor, view: camera)
+                guard added.succeeded, scene.active?.isGreasePencil == true else { return }
+            }
         }
         enterDrawMode()
     }
@@ -2884,6 +3458,46 @@ struct LayoutWorkspace: View {
         guard scene.mode == .drawGreasePencil else { return }
         scene.greasePencilDraw = bridge.greasePencilState()
         tool = .gpDraw
+    }
+
+    /// The toolbar's Mask and Draw Face Sets: Blender's brush of that name,
+    /// with the Brush tool in hand.
+    private func sculptBrush(_ name: String) {
+        guard let bridge, !session.isRunning, session.gestureHold == nil else { return }
+        bridge.run(SculptBpy.activate(name))
+        scene.sculptBlender = bridge.sculptState()
+        tool = .sculptDraw
+    }
+
+    /// The mode menu's Edit Mode and Sculpt Mode from anywhere. With a mesh
+    /// active it is Blender's switch. With anything else active — in Draw
+    /// Mode it is the Grease Pencil object — the mode in hand is left first
+    /// and a mesh made active: the selected one, or the first there is, as
+    /// Draw Mode adds an object to draw on when there is none.
+    private func enterMeshMode(_ mode: InteractionMode) {
+        guard let bridge else { return }
+        if let held = session.gestureHold {
+            bridge.showReport(mode.label, held)
+            return
+        }
+        if scene.active?.hasEditMode != true, !(mode == .edit && canEditPoints) {
+            toObjectMode()
+            guard scene.mode == .object else { return }
+            let meshes = scene.objects.filter { $0.hasEditMode && $0.visible }
+            guard let mesh = meshes.first(where: { scene.selection.contains($0.id) }) ?? meshes.first else {
+                bridge.showReport(mode.label, "\(mode.label) works on a mesh, and the scene has none to switch to.")
+                return
+            }
+            bridge.run(Bpy.select(mesh.name), undo: "Select")
+            guard scene.active?.name == mesh.name else { return }
+        }
+        if mode == .edit {
+            if scene.mode == .drawGreasePencil { leaveDrawMode() }
+            if !editing { setEditing(true) }
+        } else if scene.mode != .sculpt {
+            if scene.mode == .drawGreasePencil { leaveDrawMode() }
+            choose(.sculptDraw)
+        }
     }
 
     private func leaveDrawMode() {
@@ -2918,26 +3532,32 @@ struct LayoutWorkspace: View {
             VStack(spacing: 2) {
                 if scene.mode == .drawGreasePencil {
                     // Blender's Draw Mode toolbar: Cursor, then Draw and Erase.
-                    ForEach([ActiveTool.cursor, .gpDraw, .gpErase], id: \.self) { item in
+                    ForEach([ActiveTool.cursor, .gpDraw, .gpErase, .gpLine, .gpBox, .gpCircle], id: \.self) { item in
                         Button { choose(item) } label: {
-                            shelfItem(item.label, icon: item.icon, active: tool == item)
+                            shelfItem(item.label, icon: item.icon, blender: item.blenderIcon, active: tool == item)
                         }
                         .accessibilityLabel(item.label)
                     }
+                } else if sculptingInBlender {
+                    // Blender's Sculpt Mode toolbar: the Brush tool (its
+                    // brushes are in the shelf along the bottom of the view),
+                    // Mask and Draw Face Sets, then the Box, Lasso and Line
+                    // tools, Line Project and Mesh Filter.
+                    sculptToolbar
                 } else {
                 selectToolMenu
                 // Blender's toolbar order: the select tools, Cursor, the
                 // transforms, then Measure (after Annotate, which is not built).
                 ForEach([ActiveTool.cursor, .move, .rotate, .scale, .measure], id: \.self) { item in
                     Button { choose(item) } label: {
-                        shelfItem(item.label, icon: item.icon, active: tool == item)
+                        shelfItem(item.label, icon: item.icon, blender: item.blenderIcon, active: tool == item)
                     }
                     .accessibilityLabel(item.label)
                 }
                 }
                 // Image to 3D Model, the app's own, where it can be seen
                 // without opening a menu.
-                if scene.mode == .object {
+                if scene.mode == .object, !RegionGate.shared.hidesImageTo3D {
                     Rectangle().fill(BTheme.outline).frame(width: 36, height: 1).padding(.vertical, 4)
                     Button { panel = "Image to 3D Model" } label: {
                         shelfItem("Image to 3D", icon: "photo.artframe", active: panel == "Image to 3D Model")
@@ -2951,7 +3571,7 @@ struct LayoutWorkspace: View {
                             bridge?.perform(LastOperator.mesh(op, spinningAround: scene.active?.location,
                                                               symmetry: scene.active?.symmetry))
                         } label: {
-                            shelfItem(op.toolLabel, icon: shelfIcon(op), active: false)
+                            shelfItem(op.toolLabel, icon: shelfIcon(op), blender: shelfBlenderIcon(op), active: false)
                         }
                         .accessibilityLabel(op.toolLabel)
                     }
@@ -2960,7 +3580,7 @@ struct LayoutWorkspace: View {
                     // knife's path (CutToolInput.swift).
                     ForEach([ActiveTool.loopCut, .knife], id: \.self) { item in
                         Button { choose(item) } label: {
-                            shelfItem(item.label, icon: item.icon, active: tool == item)
+                            shelfItem(item.label, icon: item.icon, blender: item.blenderIcon, active: tool == item)
                         }
                         .accessibilityLabel(item.label)
                     }
@@ -2975,7 +3595,7 @@ struct LayoutWorkspace: View {
             .padding(.vertical, 6)
             .frame(maxWidth: .infinity)
         }
-        .frame(width: 64)
+        .frame(width: sculptingInBlender && scene.mode != .drawGreasePencil ? 98 : 64)
         .buttonStyle(.plain)
         .foregroundStyle(BTheme.text)
         .background(BTheme.header)
@@ -2996,9 +3616,220 @@ struct LayoutWorkspace: View {
         }
     }
 
-    private func shelfItem(_ title: String, icon: String, active: Bool) -> some View {
-        VStack(spacing: 3) {
-            Image(systemName: icon).font(.system(size: 17, weight: .medium))
+    /// The mesh in Sculpt Mode when it has too few vertices for a brush to
+    /// shape: a new Plane has 4 and a Cube 8, and a brush moves the vertices
+    /// a mesh has, so a stroke over one changes nothing — in Blender too,
+    /// which says nothing either. Under Dynamic Topology too, until strokes
+    /// have added enough: Grab and its kind add none there. Nil once the card
+    /// has been closed for it.
+    private var coarseSculptMesh: (name: String, vertices: Int, reached: Int?)? {
+        guard sculptingInBlender, let state = scene.sculptBlender,
+              let object = scene.active, coarseDismissed != object.name else { return nil }
+        let drawn = object.mesh.vertices.count
+        let count = state.multires == nil ? (state.vertices ?? drawn) : drawn
+        if count < 500 { return (object.name, count, nil) }
+        // Enough vertices to sculpt, but the last stroke's brush lay over a
+        // handful: pulled far they are spikes, in Blender too.
+        if let reach = scene.sculptReach, reach.object == object.name, state.dyntopo != true,
+           state.multires == nil {
+            return (object.name, count, reach.vertices)
+        }
+        return nil
+    }
+
+    /// What to do about it, one tap each: Dyntopo, or a Multires Subdivide
+    /// (again and again, until there is enough to sculpt).
+    private func coarseMeshCard(name: String, vertices: Int, reached: Int? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top) {
+                Text(reached.map {
+                    String(format: Translation.iface("The brush reached only %d vertices of %@. Remesh for a finer mesh, or use a larger brush."),
+                           $0, name)
+                } ?? String(format: Translation.iface("%@ has %d vertices. A brush moves the vertices a mesh has, so add detail before sculpting."),
+                            name, vertices))
+                    .font(BTheme.Font.ui(12)).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button { coarseDismissed = name; scene.sculptReach = nil } label: {
+                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                        .frame(width: 28, height: 28).contentShape(Rectangle())
+                }
+                .accessibilityLabel(Translation.iface("Close"))
+            }
+            HStack(spacing: 8) {
+                // First, and the one that leaves a mesh every brush shapes
+                // smoothly: Grab and its kind add no vertices under Dyntopo.
+                coarseAction("Remesh", icon: "circle.grid.3x3.fill") {
+                    bridge?.run(SculptBpy.remeshForSculpting, undo: SculptBpy.voxelRemeshUndo)
+                }
+                if scene.sculptBlender?.dyntopo != true, reached == nil {
+                    coarseAction("Dyntopo", icon: "triangle.inset.filled") {
+                        bridge?.run(SculptBpy.dyntopo(true), undo: SculptBpy.dyntopoUndo)
+                    }
+                    coarseAction("Subdivide", icon: "square.grid.3x3") {
+                        bridge?.run(SculptBpy.multiresSubdivide, undo: SculptBpy.multiresSubdivideUndo)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: 440)
+        .background(BTheme.header.opacity(0.96))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(BTheme.outline, lineWidth: 1))
+        .buttonStyle(.plain)
+        .disabled(session.isRunning || session.gestureHold != nil)
+    }
+
+    private func coarseAction(_ title: String, icon: String, _ action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            scene.sculptReach = nil
+            scene.sculptBlender = bridge?.sculptState()
+        } label: {
+            Label(Translation.iface(title), systemImage: icon)
+                .font(BTheme.Font.ui(12, weight: .semibold))
+                .padding(.horizontal, 14).frame(height: 36)
+                .background(BTheme.select).foregroundStyle(Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    /// Blender's Sculpt Mode toolbar, tool for tool and in its order
+    /// (space_toolsystem_toolbar.py, 5.2.1): Brush, Paint, Mask, Draw Face
+    /// Sets (holding the Multires Displacement brushes); the Box, Lasso, Line
+    /// and Polyline tools and Line Project; Mesh Filter and Color Filter;
+    /// Edit Face Set and Mask by Color; Move, Rotate and Scale. Two columns of
+    /// pictures, as Blender's toolbar is once widened, so the whole of it is
+    /// in view without scrolling.
+    @ViewBuilder private var sculptToolbar: some View {
+        let brush = scene.sculptBlender?.brush
+        let brushing = !tool.isSculptTool
+        let special = ["Mask", "Face Set Paint", "Erase Multires Displacement", "Smear Multires Displacement"]
+        let painting = brushing && (brush.map { BrushPreviews.catalog($0) == "Paint" } ?? false)
+        let faceSets = ["Face Set Paint", "Erase Multires Displacement", "Smear Multires Displacement"]
+        let faceSetShown = brushing ? (faceSets.first { $0 == brush } ?? "Face Set Paint") : "Face Set Paint"
+        let columns = [GridItem(.fixed(44), spacing: 2), GridItem(.fixed(44), spacing: 2)]
+        VStack(spacing: 0) {
+            LazyVGrid(columns: columns, spacing: 2) {
+                Button { choose(.sculptDraw); if painting || special.contains(brush ?? "") { sculptBrush("Draw") } } label: {
+                    toolCell("Brush", icon: "paintbrush.pointed", blender: "brush.sculpt",
+                             active: brushing && !painting && !special.contains(brush ?? ""))
+                }
+                Button { sculptBrush("Paint Hard") } label: {
+                    toolCell("Paint", icon: "paintbrush", blender: "brush.sculpt.paint", active: painting)
+                }
+                Button { sculptBrush("Mask") } label: {
+                    toolCell("Mask", icon: "circle.lefthalf.filled", blender: "brush.sculpt.mask", active: brushing && brush == "Mask")
+                }
+                Menu {
+                    Button { sculptBrush("Face Set Paint") } label: { ToolMenuLabel(title: Translation.iface("Draw Face Sets"), blender: "brush.sculpt.draw_face_sets", symbol: "square.grid.2x2") }
+                    Button { sculptBrush("Erase Multires Displacement") } label: { ToolMenuLabel(title: Translation.iface("Multires Displacement Eraser"), blender: "brush.sculpt.displacement_eraser", symbol: "eraser") }
+                    Button { sculptBrush("Smear Multires Displacement") } label: { ToolMenuLabel(title: Translation.iface("Multires Displacement Smear"), blender: "brush.sculpt.displacement_smear", symbol: "hand.draw") }
+                } label: {
+                    toolCell(faceSetShown == "Face Set Paint" ? "Draw Face Sets"
+                                 : faceSetShown == "Erase Multires Displacement" ? "Multires Displacement Eraser"
+                                 : "Multires Displacement Smear",
+                             icon: faceSetShown == "Face Set Paint" ? "square.grid.2x2"
+                                 : faceSetShown == "Erase Multires Displacement" ? "eraser" : "hand.draw",
+                             blender: faceSetShown == "Face Set Paint" ? "brush.sculpt.draw_face_sets"
+                                 : faceSetShown == "Erase Multires Displacement" ? "brush.sculpt.displacement_eraser"
+                                 : "brush.sculpt.displacement_smear",
+                             active: brushing && faceSets.contains(brush ?? ""), more: true)
+                } primaryAction: {
+                    sculptBrush(faceSetShown)
+                }
+            }
+            toolbarRule
+            LazyVGrid(columns: columns, spacing: 2) {
+                // Blender's tool groups: a button is the member last used,
+                // and holding it lists the Box, Lasso, Line and Polyline of
+                // its kind, as holding Blender's does.
+                ForEach(ActiveTool.sculptGestureGroups, id: \.first) { group in
+                    let shown = group.first { $0 == tool } ?? sculptGroupPick[group[0]] ?? group[0]
+                    Menu {
+                        ForEach(group, id: \.self) { item in
+                            Button { choose(item) } label: {
+                                ToolMenuLabel(title: Translation.iface(item.label), blender: item.blenderIcon, symbol: item.icon)
+                            }
+                        }
+                    } label: {
+                        toolCell(shown.label, icon: shown.icon, blender: shown.blenderIcon, active: tool == shown, more: true)
+                    } primaryAction: {
+                        choose(shown)
+                    }
+                }
+                toolButton(.lineProject)
+            }
+            toolbarRule
+            LazyVGrid(columns: columns, spacing: 2) {
+                toolButton(.meshFilter)
+                toolButton(.clothFilter)
+                toolButton(.colorFilter)
+            }
+            toolbarRule
+            LazyVGrid(columns: columns, spacing: 2) {
+                toolButton(.faceSetEdit)
+                toolButton(.maskByColor)
+            }
+            toolbarRule
+            LazyVGrid(columns: columns, spacing: 2) {
+                toolButton(.sculptMove)
+                toolButton(.sculptRotate)
+                toolButton(.sculptScale)
+                toolButton(.sculptTransformTool)
+            }
+            toolbarRule
+            LazyVGrid(columns: columns, spacing: 2) {
+                toolButton(.annotate)
+                toolButton(.annotateLine)
+                toolButton(.annotatePolygon)
+                toolButton(.annotateEraser)
+            }
+        }
+    }
+
+    private var toolbarRule: some View {
+        Rectangle().fill(BTheme.outline).frame(width: 72, height: 1).padding(.vertical, 5)
+    }
+
+    private func toolButton(_ item: ActiveTool) -> some View {
+        Button { choose(item) } label: { toolCell(item.label, icon: item.icon, blender: item.blenderIcon, active: tool == item) }
+    }
+
+    /// One tool of the two-column toolbar: its picture, 44 points square, with
+    /// Blender's corner mark when holding it lists more tools. Its name is in
+    /// the tool settings row once it is in hand, and under a pointer.
+    private func toolCell(_ title: String, icon: String, blender: String? = nil,
+                          active: Bool, more: Bool = false) -> some View {
+        ToolIcon(blender: blender, symbol: icon, side: 34, tint: active ? Color.white : BTheme.text)
+            .frame(width: 44, height: 44)
+            .background(active ? BTheme.select : BTheme.field)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(alignment: .bottomTrailing) {
+                if more {
+                    Image(systemName: "arrowtriangle.down.fill")
+                        .font(.system(size: 5)).rotationEffect(.degrees(-45))
+                        .foregroundStyle(active ? Color.white : BTheme.textDim).padding(4)
+                }
+            }
+            .contentShape(Rectangle())
+            .accessibilityLabel(Translation.iface(title))
+            .help(Translation.iface(title))
+    }
+
+    /// Blender's picture for a mesh action of the toolbar, where it has one.
+    private func shelfBlenderIcon(_ op: LastOperator.Mesh) -> String? {
+        switch op {
+        case .extrude: return ActiveTool.extrudeRegion.blenderIcon
+        case .inset:   return ActiveTool.insetFaces.blenderIcon
+        case .bevel:   return ActiveTool.bevel.blenderIcon
+        default:       return nil
+        }
+    }
+
+    private func shelfItem(_ title: String, icon: String, blender: String? = nil, active: Bool) -> some View {
+        VStack(spacing: 1) {
+            ToolIcon(blender: blender, symbol: icon, side: 28, tint: active ? Color.white : BTheme.text)
             Text(title)
                 .font(.system(size: 10, weight: .medium))
                 .lineLimit(2).multilineTextAlignment(.center)
@@ -3035,10 +3866,17 @@ struct LayoutWorkspace: View {
                         Color.clear
                             .frame(height: 24)
                             .contentShape(Rectangle())
-                            .gesture(DragGesture(minimumDistance: 2)
+                            // In the window's coordinates: the strip moves
+                            // with the line it drags, and in its own the
+                            // translation was measured from a moving origin,
+                            // so the line shook and fell behind the finger.
+                            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
                                 .onChanged { drag in
-                                    let start = outlinerShareAtDrag ?? outlinerShare
-                                    if outlinerShareAtDrag == nil { outlinerShareAtDrag = outlinerShare }
+                                    // From the height it is drawn at, which
+                                    // the limits may hold away from the share.
+                                    let drawn = min(max(height * outlinerShare, 120), max(height - 220, 120))
+                                    let start = outlinerShareAtDrag ?? drawn / max(height, 1)
+                                    if outlinerShareAtDrag == nil { outlinerShareAtDrag = start }
                                     outlinerShare = min(max(start + drag.translation.height / max(height, 1), 0.15), 0.8)
                                 }
                                 .onEnded { _ in outlinerShareAtDrag = nil })
@@ -3126,15 +3964,169 @@ struct LayoutWorkspace: View {
     /// point and segment rows) or its Lattice menu (`VIEW3D_MT_edit_lattice`).
     /// Each row is Blender's operator through the bridge, and a CANCELLED is
     /// said in words rather than read as done.
+    /// One Pose menu row: Blender's operator, its failure said in a report.
+    private func poseButton(_ row: PointsBpy.PoseRow) -> some View {
+        Button(row.label) { bridge?.run(row.python, undo: row.undo) }
+    }
+
+    /// The active armature's settings as Blender holds them.
+    private var activeArmature: ArmatureSettings? {
+        if case .armature(let settings)? = scene.active?.dataSettings { return settings }
+        return nil
+    }
+
+    /// One of Blender's armature options, ticked when on (`use_mirror_x`,
+    /// `pose.use_mirror_x`, `pose.use_auto_ik`).
+    @ViewBuilder private func armatureOption(_ label: String, _ property: String) -> some View {
+        if let name = scene.active?.name, let on = activeArmature?.options[property] {
+            Button {
+                bridge?.run(PointsBpy.setArmatureOption(property, to: !on, object: name), undo: label)
+            } label: {
+                if on { Label(label, systemImage: "checkmark") } else { Text(label) }
+            }
+        }
+    }
+
+    private func poseRows(_ rows: [PointsBpy.PoseRow]) -> some View {
+        ForEach(rows, id: \.label) { poseButton($0) }
+    }
+
     @ViewBuilder private var pointsMenus: some View {
         Menu {
             Button("All") { bridge?.run(selectAllCommand("SELECT"), undo: SelectMenu.selectAllUndo) }
             Button("None") { bridge?.run(selectAllCommand("DESELECT"), undo: SelectMenu.selectAllUndo) }
             Button("Invert") { bridge?.run(selectAllCommand("INVERT"), undo: SelectMenu.selectAllUndo) }
+            if activeIsArmature {
+                ForEach(Array(PointsBpy.boneSelectRows(posing: posing).enumerated()), id: \.offset) { _, group in
+                    Divider()
+                    ForEach(group, id: \.label) { row in
+                        Button(row.label) { bridge?.run(row.python, undo: row.undo) }
+                    }
+                }
+                Divider()
+                Menu(posing ? "Grouped" : "Similar") {
+                    ForEach(PointsBpy.boneSelectSimilar(posing: posing), id: \.label) { row in
+                        Button(row.label) { bridge?.run(row.python, undo: row.undo) }
+                    }
+                }
+            }
             Divider()
-            Text("Tap a point; a knot takes its handles. Shift adds.")
+            Text(activeIsArmature ? "Tap a bone, or one of its ends. Shift adds."
+                 : "Tap a point; a knot takes its handles. Shift adds.")
         } label: { menuLabel("Select", icon: "selection.pin.in.out") }
-        if activeIsLattice {
+        if activeIsArmature, posing {
+            Menu {
+                Menu("Clear Transform") {
+                    ForEach(PointsBpy.poseClears, id: \.label) { row in
+                        Button(row.label) { bridge?.run(row.python, undo: row.undo) }
+                    }
+                    Divider()
+                    poseButton(PointsBpy.poseResetUnkeyed)
+                }
+                Menu("Apply") { poseRows(PointsBpy.poseApply) }
+                Divider()
+                Menu("Insert Keyframe") {
+                    ForEach(PointsBpy.poseKeyKinds, id: \.self) { kind in
+                        Button(kind == "LocRotScale" ? "Location, Rotation & Scale" : kind) {
+                            bridge?.run(PointsBpy.poseInsertKeyframe(kind), undo: "Insert Keyframe")
+                        }
+                    }
+                }
+                Menu("In-Betweens") {
+                    ForEach(LastOperator.PoseSlide.allCases, id: \.self) { slide in
+                        Button(slide.label) { bridge?.perform(.poseSlide(slide)) }
+                    }
+                }
+                Menu("Propagate") { poseRows(PointsBpy.posePropagate) }
+                Divider()
+                poseRows(PointsBpy.poseCopyPaste)
+                Divider()
+                Menu("Inverse Kinematics") { poseRows(PointsBpy.poseIK) }
+                Menu("Constraints") { poseRows(PointsBpy.poseConstraints) }
+                Divider()
+                Menu("Names") { poseRows(PointsBpy.poseNames) }
+                poseButton(PointsBpy.poseFlipQuats)
+                Divider()
+                ForEach(Bpy.ShowHide.allCases, id: \.self) { what in
+                    Button(what.label(editing: true)) { showHide(what) }
+                }
+                // Blender's Pose Options, in the header's right corner there.
+                Divider()
+                armatureOption("Auto IK", "pose.use_auto_ik")
+                armatureOption("X-Axis Mirror", "pose.use_mirror_x")
+            } label: { menuLabel("Pose", icon: "figure.walk") }
+        } else if activeIsArmature {
+            Menu {
+                Menu("Bone Roll") {
+                    Menu("Recalculate Roll") {
+                        ForEach(Array(PointsBpy.boneRollTypes.enumerated()), id: \.offset) { index, group in
+                            if index > 0 { Divider() }
+                            ForEach(group, id: \.identifier) { type in
+                                Button(type.label) { runPoints(PointsBpy.recalculateRoll(type.identifier, label: type.label)) }
+                            }
+                        }
+                    }
+                    Button(PointsBpy.clearRoll.label) { runPoints(PointsBpy.clearRoll) }
+                }
+                Divider()
+                Button(PointsBpy.extrudeBone.label) { runPoints(PointsBpy.extrudeBone) }
+                Button(PointsBpy.duplicateBones.label) { runPoints(PointsBpy.duplicateBones) }
+                Button(PointsBpy.fillBones.label) { runPoints(PointsBpy.fillBones) }
+                Divider()
+                Button(PointsBpy.splitBones.label) { runPoints(PointsBpy.splitBones) }
+                Button(PointsBpy.separateBones.label) { runPoints(PointsBpy.separateBones) }
+                Divider()
+                Menu("Subdivide") {
+                    ForEach(1...4, id: \.self) { cuts in
+                        Button(PointsBpy.subdivideBones(cuts: cuts).label) {
+                            runPoints(PointsBpy.subdivideBones(cuts: cuts))
+                        }
+                    }
+                }
+                Button(PointsBpy.switchBoneDirection.label) { runPoints(PointsBpy.switchBoneDirection) }
+                Button(PointsBpy.symmetrizeBones.label) { runPoints(PointsBpy.symmetrizeBones) }
+                Menu("Names") {
+                    ForEach(PointsBpy.autoNameAxes, id: \.identifier) { axis in
+                        Button(axis.label) { runPoints(PointsBpy.autoName(axis.identifier, label: axis.label)) }
+                    }
+                    Button(PointsBpy.flipBoneNames.label) { runPoints(PointsBpy.flipBoneNames) }
+                }
+                Divider()
+                Menu("Parent") {
+                    Menu("Make") {
+                        Button(PointsBpy.boneParent(connected: true).label) {
+                            runPoints(PointsBpy.boneParent(connected: true))
+                        }
+                        Button(PointsBpy.boneParent(connected: false).label) {
+                            runPoints(PointsBpy.boneParent(connected: false))
+                        }
+                    }
+                    Menu("Clear") {
+                        Button(PointsBpy.boneParentClear(disconnect: false).label) {
+                            runPoints(PointsBpy.boneParentClear(disconnect: false))
+                        }
+                        Button(PointsBpy.boneParentClear(disconnect: true).label) {
+                            runPoints(PointsBpy.boneParentClear(disconnect: true))
+                        }
+                    }
+                }
+                Divider()
+                Menu("Delete") {
+                    Button(PointsBpy.deleteBones.label) { runPoints(PointsBpy.deleteBones) }
+                    Button(PointsBpy.dissolveBones.label) { runPoints(PointsBpy.dissolveBones) }
+                }
+                Divider()
+                ForEach(Bpy.ShowHide.allCases, id: \.self) { what in
+                    Button(what.label(editing: true)) { showHide(what) }
+                }
+                // Blender's Armature Options, in the header's right corner there.
+                Divider()
+                armatureOption("X-Axis Mirror", "use_mirror_x")
+            } label: { menuLabel("Armature", icon: ObjectAddition.armature.icon) }
+            Menu {
+                Button(PointsBpy.addBone.label) { runPoints(PointsBpy.addBone) }
+            } label: { menuLabel("Add", icon: "plus") }
+        } else if activeIsLattice {
             Menu {
                 Button(PointsBpy.makeRegular.label) { runPoints(PointsBpy.makeRegular) }
                 Menu("Flip (Distortion Free)") {
@@ -3238,6 +4230,7 @@ struct LayoutWorkspace: View {
         } label: {
             shelfItem(tool.isRegionSelect ? tool.label : ActiveTool.select.label,
                       icon: tool.isRegionSelect ? tool.icon : ActiveTool.select.icon,
+                      blender: tool.isRegionSelect ? tool.blenderIcon : ActiveTool.select.blenderIcon,
                       active: tool == .select || tool.isRegionSelect)
         }
     }
@@ -3340,6 +4333,11 @@ struct LayoutWorkspace: View {
         }
     }
 
+    private func refreshAnnotations() {
+        guard !session.isRunning, let shown = bridge?.annotations(), shown != scene.annotations else { return }
+        scene.annotations = shown
+    }
+
     private var measureKey: MeasureKey {
         let edit = scene.editSelection
         return MeasureKey(revision: session.backendRevision, running: session.isRunning, editing: editingMesh,
@@ -3359,7 +4357,23 @@ struct LayoutWorkspace: View {
     /// once the view has rested for a quarter of a second: an orbit is a new
     /// view every frame, and each read of a mesh of 490,000 faces costs about
     /// half a second (measured in desktop 5.2.1, `_blenderkit_measure`).
+    /// Entering the Shading tab shows Material Preview, as Blender's Shading
+    /// workspace does; leaving it puts back what the 3D View showed.
+    private func shadingTabChanged(_ on: Bool) {
+        if on {
+            guard shadingBeforeTab == nil else { return }
+            shadingBeforeTab = shading
+            if shading == .solid || shading == .wireframe { shading = .material }
+        } else if let before = shadingBeforeTab {
+            if shading == .material { shading = before }
+            shadingBeforeTab = nil
+        }
+    }
+
     private func measureChanged() async {
+        // Blender's annotations too, read again whenever its history moves
+        // (the key holds the revision).
+        refreshAnnotations()
         let key = measureKey
         if let last = measuredFor, last.sameRead(as: key) {
             guard last.view != key.view, scene.editMeasurements?.thinning?.culled == true else { return }
@@ -3454,8 +4468,10 @@ struct LayoutWorkspace: View {
         Menu {
             // First, where it is seen: at the bottom, under every primitive,
             // curve, light and camera, nobody found it (the user, November 4).
-            Button("Image to 3D Model…", systemImage: "photo.artframe") { panel = "Image to 3D Model" }
-            Divider()
+            if !RegionGate.shared.hidesImageTo3D {
+                Button("Image to 3D Model…", systemImage: "photo.artframe") { panel = "Image to 3D Model" }
+                Divider()
+            }
             ForEach(PrimitiveKind.allCases) { kind in
                 Button(kind.displayName, systemImage: kind.icon) {
                     bridge?.perform(LastOperator.add(kind, at: scene.cursor))
@@ -3586,6 +4602,32 @@ struct LayoutWorkspace: View {
         .disabled(!canEdit)
     }
 
+    /// Blender's UV menu in the 3D View's Edit Mode header
+    /// (`VIEW3D_MT_uv_map`), the rows the U key's menu has, in its order.
+    /// Project from View needs the 3D View's own region and is left out.
+    private var uvMenu: some View {
+        Menu {
+            let rows: [[UVOperator]] = [[.unwrapAngleBased, .unwrapConformal, .unwrapMinimumStretch],
+                                        [.smartProject, .lightmapPack, .followActiveQuads],
+                                        [.cubeProjection, .cylinderProjection, .sphereProjection]]
+            ForEach(rows, id: \.self) { group in
+                ForEach(group) { op in
+                    Button(op.label) { bridge?.run(Bpy.uv(op), undo: op.label) }
+                }
+                Divider()
+            }
+            ForEach([LastOperator.Mesh.markSeam, .clearSeam], id: \.self) { op in
+                Button(op.menuLabel) {
+                    bridge?.perform(LastOperator.mesh(op, spinningAround: scene.active?.location,
+                                                      symmetry: scene.active?.symmetry, pointer: meshPointer))
+                }
+            }
+            Divider()
+            Button(UVOperator.reset.label) { bridge?.run(Bpy.uv(.reset), undo: UVOperator.reset.label) }
+        } label: { menuLabel("UV", icon: "square.grid.3x3") }
+        .disabled(session.isRunning)
+    }
+
     /// Move, Rotate and Scale as Blender's Transform menus have them: G, R
     /// and S (ModalTransform.swift).
     @ViewBuilder private var modalTransformRows: some View {
@@ -3614,6 +4656,7 @@ struct LayoutWorkspace: View {
             // Vertices, and Rip Vertices, Rip Vertices and Fill before Rip
             // Vertices and Extend (MeshMenuTools).
             if op == .bevelVertices { extrudeToCursorRow }
+            if group == .extrude, op == .spin { extrudeMoveRows }
             if op == .ripVerticesExtend {
                 ForEach(MeshMenuTools.ripRows, id: \.self) { row in
                     Button {} label: {
@@ -3666,6 +4709,24 @@ struct LayoutWorkspace: View {
     private func extrudeToCursor() {
         guard let bridge, editing else { return }
         bridge.run(MeshMenuTools.extrudeToCursorPython(meshPointer), undo: MeshMenuTools.extrudeToCursor)
+    }
+
+    /// E, Extrude ▸ Extrude Edges and Extrude ▸ Extrude Vertices: Blender's
+    /// extrude, then the app's Move on what it made (`MeshMenuTools.ExtrudeMove`).
+    private func extrudeMove(_ kind: MeshMenuTools.ExtrudeMove) {
+        guard let bridge, editing, !session.isRunning else { return }
+        let outcome = bridge.run(kind.python, undo: kind.label)
+        guard outcome.succeeded else { return }
+        ModalTransformState.begin(.translate)
+    }
+
+    /// Blender's Extrude menu has Extrude Edges and Extrude Vertices after
+    /// its face rows, before Spin.
+    @ViewBuilder private var extrudeMoveRows: some View {
+        ForEach([MeshMenuTools.ExtrudeMove.edges, .vertices], id: \.self) { kind in
+            Button(kind.label) { extrudeMove(kind) }
+                .disabled(!editing || session.isRunning)
+        }
     }
 
     /// Blender's Mesh ▸ Transform ▸ Shear, through the startup screen's 3D
@@ -3981,6 +5042,19 @@ struct LayoutWorkspace: View {
                                  enabled: !scene.selection.isEmpty || editing) {
                             camera.frameSelected(in: scene)
                         }
+                        // View ▸ Area: the 3D View in two, and back to one.
+                        moreTile("Vertical Split", icon: "rectangle.split.2x1", active: split == .vertical) {
+                            split = split == .vertical ? nil : .vertical
+                        }
+                        moreTile("Horizontal Split", icon: "rectangle.split.1x2", active: split == .horizontal) {
+                            split = split == .horizontal ? nil : .horizontal
+                        }
+                        moreTile("Toggle Quad View", icon: "rectangle.split.2x2", active: split == .quad) {
+                            split = split == .quad ? nil : .quad
+                        }
+                        if split != nil {
+                            moreTile("Close Area", icon: "xmark.rectangle") { split = nil }
+                        }
                         // View ▸ Local View: the selection by itself, through
                         // the borrowed 3D View's own (`_blenderkit_localview`).
                         moreTile("Toggle Local View", icon: "circle.dashed.inset.filled",
@@ -4051,13 +5125,25 @@ struct LayoutWorkspace: View {
                 // Render menu's window, the Tool Settings bar's settings, and
                 // Edit ▸ Operator Search.
                 moreSection("Editors") {
-                    moreRow("Properties", icon: "slider.horizontal.3") { show("Properties") }
+                    // A switch, as the editors under it are: the row only
+                    // ever showed the dock, so with the dock already shown a
+                    // tap closed this menu and changed nothing (a GitHub
+                    // report, December 9, "Properties not working").
+                    moreSwitch("Properties", icon: "slider.horizontal.3", isOn: $showsEditors)
                     moreSwitch("Sidebar", icon: "sidebar.right", isOn: $showsSidebar)
                     moreSwitch("Timeline", icon: "timeline.selection",
                                isOn: Bindable(scene).animation.showsTimeline)
+                    moreSwitch("Shader Editor", icon: "point.3.connected.trianglepath.dotted",
+                               isOn: $showsShaderEditor)
+                    moreSwitch("Dope Sheet", icon: "square.grid.3x3.topleft.filled",
+                               isOn: animationEditorShown(.dopeSheet))
+                    moreSwitch("Graph Editor", icon: "point.topleft.down.to.point.bottomright.curvepath",
+                               isOn: animationEditorShown(.graph))
+                    moreSwitch("Video Sequencer", icon: "film", isOn: $showsSequencer)
                     moreRow("Render", icon: "camera.aperture") { panel = "Render" }
                     moreRow("Tool Settings", icon: "wrench.and.screwdriver") { panel = "Tool Settings" }
                     moreRow("Operator Search", icon: "magnifyingglass") { showOperations = true }
+                    moreRow("Quick Favorites", icon: "star") { showQuickFavorites = true }
                 }
                 // Blender keeps it under Object Data ▸ Remesh.
                 moreSection("Remesh") {
@@ -4387,7 +5473,7 @@ struct LayoutWorkspace: View {
             .disabled(scene.objects.isEmpty || session.isRunning)
         Button("Delete", role: .destructive) {
             deleteSelected()
-        }.disabled(scene.active == nil)
+        }.disabled(scene.active == nil && scene.selection.isEmpty)
     }
 }
 
@@ -4457,7 +5543,7 @@ extension LayoutWorkspace {
             case "edit":   setEditing(true)
             case "object": setEditing(false)
             case "view":
-                if parts.count >= 2, parts[1] == "top" { camera.snap(to: .top) }
+                if parts.count >= 2, let v = ViewportCamera.Viewpoint(rawValue: parts[1]) { camera.snap(to: v) }
                 if parts.count >= 3, parts[1] == "persp", let d = Float(parts[2]) {
                     camera.isOrthographic = false; camera.distance = d
                 }
@@ -4591,6 +5677,12 @@ extension LayoutWorkspace {
             readout = TransformGizmo.readout(result, session: session)
             axes = Self.axesText(simd_float3x3(session.gizmo.axes[0], session.gizmo.axes[1], session.gizmo.axes[2]))
             constrained = blender
+            // `-gizmo-mid-shot <file>`: the frame the 3D View draws while
+            // the drag is held, into Documents, and the pictures it holds.
+            let args = ProcessInfo.processInfo.arguments
+            if let i = args.firstIndex(of: "-gizmo-mid-shot"), i + 1 < args.count {
+                held += MetalViewportView.Coordinator.debugMidDragShot(args[i + 1]) + "; "
+            }
             points = session.points != nil
             // An object drag's objects; an edit drag reads the edit mesh.
             moved = session.edit == nil ? session.snapshot.map(\.object.name) : []
@@ -4686,6 +5778,24 @@ extension LayoutWorkspace {
     /// `-object-ops view-stats` / `render-stats`: the last frame each took,
     /// to tell the next one pixel by pixel what changed.
     nonisolated(unsafe) static var lastStatsFrame: [String: [UInt8]] = [:]
+
+    /// How a stats frame differs from the last of its kind, which it replaces.
+    static func statsAgainstLast(_ key: String, _ bytes: [UInt8]) -> String {
+        defer { lastStatsFrame[key] = bytes }
+        guard let last = lastStatsFrame[key], last.count == bytes.count else { return "" }
+        var differ = 0
+        var most = 0
+        for k in stride(from: 0, to: bytes.count, by: 4) {
+            let dr: Int = abs(Int(bytes[k]) - Int(last[k]))
+            let dg: Int = abs(Int(bytes[k + 1]) - Int(last[k + 1]))
+            let db: Int = abs(Int(bytes[k + 2]) - Int(last[k + 2]))
+            let d: Int = max(dr, dg, db)
+            if d > 8 { differ += 1 }
+            most = max(most, d)
+        }
+        let text: String = "; against the last " + key + ": " + String(differ)
+        return text + " px differ by more than 8 of 255, at most " + String(most)
+    }
 
     /// Every object's drawn world place, in the scene's order.
     private static func watchedPlaces(_ scene: BKScene) -> [Float] {
@@ -5223,6 +6333,10 @@ extension BKObject {
     /// vertex normals the 3D View drew before against the same. Only for the
     /// active object, which is the one the capture reads.
     func shadingReport(_ bridge: BpyBridge) -> String {
+        // The comparison builds a Python float per corner coordinate, and
+        // Python keeps it: 219 MB for a 378,008-vertex mesh, which then read
+        // as the app's own memory in every dense measurement.
+        guard mesh.indices.count <= 300_000 else { return "not compared, \(mesh.indices.count) corners" }
         let held = bridge.capture("""
             import json
             _o = bpy.context.view_layer.objects.active
@@ -5231,7 +6345,7 @@ extension BKObject {
             _e = _o.evaluated_get(bpy.context.evaluated_depsgraph_get())
             _m = _e.to_mesh()
             _m.calc_loop_triangles()
-            _hidden = _o.mode == 'EDIT'
+            _hidden = _o.mode in ('EDIT', 'SCULPT')
             _n = [round(_c, 6) for _t in _m.loop_triangles
                   if not (_hidden and _m.polygons[_t.polygon_index].hide)
                   for _l in _t.loops for _c in _m.corner_normals[_l].vector]
@@ -5319,13 +6433,22 @@ extension LayoutWorkspace {
 /// shows (Blender's iPad design adds "a helper overlay with curated
 /// shortcuts" for the same reason). The active object's name it showed is in
 /// the view's own text now (`ViewportInfoText`).
-private struct ViewportInfoRow: View {
+struct ViewportInfoRow: View {
     var scene: BKScene
     var tool: ActiveTool
     var keys = ScreenModifiers.shared
     var modal = ModalTransformState.shared
+    /// Window ▸ Show Status Bar, in the app's Preferences. Off, the row is
+    /// drawn only while it has something running to say: G, R or S, or a
+    /// drag's readout.
+    @AppStorage(ViewportInfoRow.shownKey) private var shown = true
+    static let shownKey = "bl_show_status_bar"
 
     var body: some View {
+        if shown || modal.shown != nil || scene.dragReadout != nil { row }
+    }
+
+    private var row: some View {
         VStack {
             Spacer()
             HStack(spacing: 18) {
@@ -5436,6 +6559,17 @@ private struct ViewportInfoRow: View {
         // `brush_toggle='ERASE'`.
         case .gpDraw:  hints = [Hint(gesture: "Drag", action: "Draw"), Hint(gesture: "Ctrl Drag", action: "Erase")]
         case .gpErase: hints = [Hint(gesture: "Drag", action: "Erase")]
+        case .gpLine, .gpBox, .gpCircle: hints = [Hint(gesture: "Drag", action: tool.label)]
+        // Sculpt Mode: a drag is the brush's stroke, or the tool's gesture.
+        // Blender's filters: the drag's distance to the right is the strength.
+        case .meshFilter: hints = [Hint(gesture: "Drag left or right", action: tool.label)]
+        case .colorFilter, .clothFilter: hints = [Hint(gesture: "Drag left or right", action: tool.label)]
+        case .faceSetEdit, .maskByColor: hints = [Hint(gesture: "Tap", action: tool.label)]
+        case .sculptMove, .sculptRotate, .sculptScale, .sculptTransformTool: hints = [Hint(gesture: "Drag", action: tool.label)]
+        case _ where scene.mode == .sculpt && tool.sculptGesture != nil:
+            hints = [Hint(gesture: "Drag", action: tool.label)]
+        case _ where scene.mode == .sculpt:
+            hints = [Hint(gesture: "Drag", action: "Sculpt")]
         default:       hints = [Hint(gesture: "Tap", action: select), Hint(gesture: "Drag", action: "Rotate View")]
         }
         return hints + [Hint(gesture: "Two fingers", action: "Move View"), Hint(gesture: "Pinch", action: "Zoom")]

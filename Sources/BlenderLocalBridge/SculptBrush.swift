@@ -226,5 +226,34 @@ public struct SculptSettings: Sendable {
     public var strength: Float = 0.5
     /// Blender's Ctrl-invert: Draw digs instead of raising.
     public var invert = false
+    /// The Trim tools' Trim Mode (`sculpt.trim_box_gesture`).
+    public var trimMode = "DIFFERENCE"
+    /// The Mesh Filter tool's Filter Type and Strength.
+    public var filterType = "INFLATE"
+    public var filterStrength: Float = 1
+    /// The Cloth Filter tool's Filter Type, Strength, Force Axis, Orientation,
+    /// Cloth Mass, Cloth Damping, Use Face Sets and Use Collisions.
+    public var clothFilterType = "GRAVITY"
+    public var clothFilterStrength: Float = 1
+    public var clothForceAxis: Set<String> = ["X", "Y", "Z"]
+    public var clothOrientation = "LOCAL"
+    public var clothMass: Float = 1
+    public var clothDamping: Float = 0
+    public var clothUseFaceSets = false
+    public var clothUseCollisions = false
+    /// The Color Filter tool's Filter Type, Strength and Fill Color (sRGB).
+    public var colorFilterType = "FILL"
+    public var colorFilterStrength: Float = 1
+    public var fillColour = SIMD3<Float>(1, 1, 1)
+    /// The Edit Face Set tool's Mode and Modify Hidden.
+    public var faceSetEditMode = "GROW"
+    public var faceSetModifyHidden = false
+    /// Mask by Color's Threshold, Contiguous, Invert and Preserve Previous Mask.
+    public var maskThreshold: Float = 0.35
+    public var maskContiguous = false
+    public var maskInvert = false
+    public var maskPreserve = false
+    /// Where Move, Rotate and Scale turn about (Sculpt ▸ Set Pivot).
+    public var pivot = "UNMASKED"
     public init() {}
 }

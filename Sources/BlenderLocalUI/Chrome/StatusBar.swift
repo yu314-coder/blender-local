@@ -80,6 +80,13 @@ struct StatusBar: View {
             // Mode. A curve with every point deleted has no cage and counts
             // 0/0 here too — it is not a mesh to count.
             let cage = scene.editedPoints?.cage
+            if obj.isArmature, let cage {
+                // Blender counts bones: "Bones 1/2".
+                let chosen = stride(from: 0, to: cage.count - 1, by: 2).filter {
+                    cage.isSelected($0) && (scene.posing || cage.isSelected($0 + 1))
+                }.count
+                return "Bones \(chosen)/\(cage.count / 2)"
+            }
             let label = obj.blenderType == "LATTICE" ? "Verts" : "Points"
             return label + " \(cage?.selected.count ?? 0)/\(cage?.count ?? 0)"
         }

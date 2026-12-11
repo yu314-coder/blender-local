@@ -633,7 +633,10 @@ public enum ObjectOverlayPicking {
         guard let best else { return nil }
         // A face in front takes it. Blender's selection is depth-tested the
         // same way, so a camera behind a wall cannot be picked through it.
-        if let surface = surfaceDistance(at: point, in: scene, view: view),
+        // Not one with In Front on: it is drawn over the face, and Blender
+        // selects what it drew (an armature inside its mesh).
+        if !best.object.inFront,
+           let surface = surfaceDistance(at: point, in: scene, view: view),
            surface < best.depth - max(1e-4, abs(best.depth) * 1e-4) {
             return nil
         }

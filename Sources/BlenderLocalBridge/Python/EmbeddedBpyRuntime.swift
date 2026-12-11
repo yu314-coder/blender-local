@@ -1122,6 +1122,9 @@ enum SceneSync {
 @_cdecl("bk_sync_begin")
 func bk_sync_begin() {
     onMain {
+        #if DEBUG
+        MainHopTimes.report("since the last sync began")
+        #endif
         SceneSync.pending = []
         SceneSync.pendingSelection = []
         SceneSync.pendingActive = nil
@@ -1270,7 +1273,9 @@ func bk_sync_uvs(_ name: UnsafePointer<CChar>?, _ mapName: UnsafePointer<CChar>?
                 triangleLoops: UnsafeBufferPointer(start: loops, count: Int(loopCount)),
                 loopUVs: UnsafeBufferPointer(start: uvs, count: Int(uvCount)),
                 seams: UnsafeBufferPointer(start: seams, count: Int(seamCount)),
-                on: target)
+                on: target,
+                shown: SceneMirror.frameIndex.object(named: name,
+                                                     in: PythonSceneBridge.scene?.objects ?? [])?.evaluatedBase)
         else { return -1 }
         if changed { SceneSync.unchanged.remove(name) }
         return 0
@@ -1422,7 +1427,7 @@ func bk_scene_mesh_arrays(_ name: UnsafePointer<CChar>?,
 func bk_scene_mode(_ out: UnsafeMutablePointer<CChar>?, _ cap: Int32) -> Int32 {
     onMain {
         guard let scene = PythonSceneBridge.scene else { return -1 }
-        return copyOut(scene.mode.bpyMode, out, cap)
+        return copyOut(scene.posing ? "POSE" : scene.mode.bpyMode, out, cap)
     }
 }
 
@@ -1435,7 +1440,15 @@ func bk_scene_set_mode(_ mode: UnsafePointer<CChar>?) -> Int32 {
         // Driven from the enum so a new mode cannot be reachable from the UI but
         // not from bpy — which is exactly how VERTEX_PAINT and WEIGHT_PAINT were
         // missing here after the mode picker gained them.
+        // Pose Mode is shown as the armature's Edit Mode with `posing` set:
+        // its bones are selected and moved through the same points.
+        if m == "POSE" {
+            scene.setMode(.edit)
+            if !scene.posing { scene.posing = true }
+            return 0
+        }
         guard let mode = InteractionMode.allCases.first(where: { $0.bpyMode == m }) else { return -1 }
+        if scene.posing { scene.posing = false }
         scene.setMode(mode)
         return 0
     }
@@ -1911,6 +1924,19 @@ func bk_anim_set_mesh(_ name: UnsafePointer<CChar>?, _ verts: UnsafePointer<Floa
                                                triangles: animationBuffer(tris, tcount),
                                                edges: ecount < 0 ? nil : animationBuffer(edges, ecount),
                                                to: scene, index: SceneMirror.frameIndex))
+    }
+}
+
+@_cdecl("bk_anim_move_mesh")
+func bk_anim_move_mesh(_ name: UnsafePointer<CChar>?, _ verts: UnsafePointer<Float>?, _ vcount: Int32,
+                       _ normals: UnsafePointer<Float>?, _ ncount: Int32) -> Int32 {
+    onMain {
+        guard let scene = PythonSceneBridge.scene,
+              let name = name.map({ String(cString: $0) }) else { return -1 }
+        return Int32(AnimationMirror.applyPositions(named: name,
+                                                    positions: animationBuffer(verts, vcount),
+                                                    normals: animationBuffer(normals, ncount),
+                                                    to: scene, index: SceneMirror.frameIndex))
     }
 }
 

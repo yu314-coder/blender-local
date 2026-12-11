@@ -144,6 +144,8 @@ public struct SculptState: Decodable, Equatable, Sendable {
     /// How many steps Blender's undo stack holds, read from it; nil where it
     /// cannot be read, and then a stroke's steps are counted as they are made.
     public var undoStack: Int?
+    /// Blender's sculpt pivot in world space, where it can be read (`pivot_now`).
+    public var pivot: [Double]?
 
     enum CodingKeys: String, CodingKey {
         case real, essentials, object, mode, brush, region, size, strength, strategy
@@ -152,7 +154,7 @@ public struct SculptState: Decodable, Equatable, Sendable {
         case detailType = "detail_type", detailSize = "detail_size"
         case detailPercent = "detail_percent", detailResolution = "detail_resolution"
         case dyntopo, voxelSize = "voxel_size", vertices, faces, multires, masked, scale
-        case faceSets = "face_sets", undoStack = "undo_stack"
+        case faceSets = "face_sets", undoStack = "undo_stack", pivot
         case multiresBaseBudget = "multires_base_budget"
     }
 
@@ -231,6 +233,14 @@ public struct SculptStrokeStart: Decodable, Equatable, Sendable {
     public var region: [Int]
 }
 
+/// `_blenderkit_sculpt.transform_preview`'s answer: where the pivot is in the
+/// 3D View's points, and what the preview cost.
+public struct SculptTransformPreview: Decodable, Equatable, Sendable {
+    public var pivot: [Double]?
+    public var ms: Double
+    public var pushed: Bool
+}
+
 /// `_blenderkit_sculpt.chunk`'s answer.
 public struct SculptChunkResult: Decodable, Equatable, Sendable {
     public var dabs: Int
@@ -265,9 +275,12 @@ public struct SculptStrokeEnd: Decodable, Equatable, Sendable {
     /// Brush" — which the app's history records it under too. Nil when the
     /// stack could not be read.
     public var step: String?
+    /// How many vertices lay inside the brush where the stroke began, on a
+    /// mesh coarse enough for that to matter (`_under_brush`); nil otherwise.
+    public var under: Int?
 
     enum CodingKeys: String, CodingKey {
-        case pushed, counted, chunks, cuts, dabs, strategy, refused, step
+        case pushed, counted, chunks, cuts, dabs, strategy, refused, step, under
         case strokeMs = "stroke_ms", mirrorMs = "mirror_ms"
     }
 }
@@ -383,6 +396,12 @@ public enum SculptBpy {
 
     public static let voxelRemesh = "import _blenderkit_sculpt\n_blenderkit_sculpt.voxel_remesh()"
     public static let voxelRemeshUndo = "Voxel Remesh"
+    /// Shade Smooth or Shade Flat from Sculpt Mode (`shade`).
+    public static func shade(smooth: Bool) -> String {
+        "import _blenderkit_sculpt\n_blenderkit_sculpt.shade(\(smooth ? "True" : "False"))"
+    }
+    /// The too-few-vertices card's Remesh (`remesh_for_sculpting`).
+    public static let remeshForSculpting = "import _blenderkit_sculpt\n_blenderkit_sculpt.remesh_for_sculpting()"
 
     public static let multiresSubdivide = "import _blenderkit_sculpt\n_blenderkit_sculpt.multires_subdivide()"
     public static let multiresSubdivideUndo = "Multires Subdivide"
@@ -400,6 +419,277 @@ public enum SculptBpy {
     public static let faceSetFromMask = "import _blenderkit_sculpt\n_blenderkit_sculpt.face_set_from_mask()"
     public static let faceSetFromMaskUndo = "Create Face Set"
 
+    // The toolbar's gesture tools, Visibility, Mesh Filter and the Brush panel.
+
+    public static func gesture(tool: String, shape: String, points: [CGPoint], camera: SculptCamera,
+                               viewWidth: Float, viewHeight: Float, invert: Bool, trimMode: String) -> String {
+        let list = points.map { String(format: "(%.2f, %.2f)", $0.x, $0.y) }.joined(separator: ", ")
+        return "import _blenderkit_sculpt\n_blenderkit_sculpt.gesture('\(tool)', '\(shape)', [\(list)], \(camera.python), "
+            + String(format: "(%.3f, %.3f)", viewWidth, viewHeight)
+            + ", invert=\(invert ? "True" : "False"), trim_mode='\(trimMode)')"
+    }
+
+    public static let trimModes: [(id: String, name: String)] =
+        [("DIFFERENCE", "Difference"), ("UNION", "Union"), ("JOIN", "Join")]
+
+    /// One row of Blender's Sculpt, Mask or Face Sets menu
+    /// (`_blenderkit_sculpt.MENU`).
+    public static func menu(_ key: String) -> String {
+        "import _blenderkit_sculpt\n_blenderkit_sculpt.menu('\(key)')"
+    }
+
+    /// A menu row: the key, the name Blender's menu gives it and the undo
+    /// step Blender names its operator. An empty key is a separator.
+    public struct MenuRow: Sendable, Identifiable {
+        public let key: String
+        public let name: String
+        public let undo: String
+        public var id: String { key + name }
+        public static let separator = MenuRow(key: "", name: "", undo: "")
+        init(_ key: String, _ name: String, _ undo: String) { self.key = key; self.name = name; self.undo = undo }
+        init(key: String, name: String, undo: String) { self.key = key; self.name = name; self.undo = undo }
+    }
+
+    // VIEW3D_MT_sculpt, 5.2.1, in its order.
+    public static let sculptVisibilityRows: [MenuRow] = [
+        MenuRow("fs_toggle_visibility", "Toggle Visibility", "Face Sets Visibility"),
+        MenuRow("fs_hide_active", "Hide Active Face Set", "Face Sets Visibility"),
+        MenuRow("show_all", "Show All", "Hide/Show All"),
+        MenuRow("invert_visible", "Invert Visible", "Invert Visibility"),
+        MenuRow("hide_masked", "Hide Masked", "Hide/Show Masked"),
+        MenuRow("grow_visibility", "Grow Visibility", "Visibility Filter"),
+        MenuRow("shrink_visibility", "Shrink Visibility", "Visibility Filter")]
+    public static let sculptFairRows: [MenuRow] = [
+        MenuRow("fair_positions", "Fair Positions", "Edit Face Set"),
+        MenuRow("fair_tangency", "Fair Tangency", "Edit Face Set")]
+    public static let sculptFilterRows: [MenuRow] = [
+        MenuRow("filter_SMOOTH", "Smooth", "Filter Mesh"),
+        MenuRow("filter_SURFACE_SMOOTH", "Surface Smooth", "Filter Mesh"),
+        MenuRow("filter_INFLATE", "Inflate", "Filter Mesh"),
+        MenuRow("filter_RELAX", "Relax Topology", "Filter Mesh"),
+        MenuRow("filter_RELAX_FACE_SETS", "Relax Face Sets", "Filter Mesh"),
+        MenuRow("filter_SHARPEN", "Sharpen", "Filter Mesh"),
+        MenuRow("filter_ENHANCE_DETAILS", "Enhance Details", "Filter Mesh"),
+        MenuRow("filter_ERASE_DISPLACEMENT", "Erase Multires Displacement", "Filter Mesh"),
+        MenuRow("filter_RANDOM", "Randomize", "Filter Mesh")]
+    public static let sculptPivotRows: [MenuRow] = [
+        MenuRow("pivot_ORIGIN", "Pivot to Origin", "Set Pivot Position"),
+        MenuRow("pivot_UNMASKED", "Pivot to Unmasked", "Set Pivot Position"),
+        MenuRow("pivot_BORDER", "Pivot to Mask Border", "Set Pivot Position")]
+    public static let toSphereRow = MenuRow("to_sphere", "To Sphere", "Filter Mesh")
+    public static let optimizeRow = MenuRow("optimize", "Rebuild BVH", "Rebuild BVH")
+
+    // VIEW3D_MT_mask, 5.2.1, in its order; the gesture rows between the
+    // first and second group pick the toolbar's tools.
+    public static let maskFillRows: [MenuRow] = [
+        MenuRow("mask_fill", "Fill Mask", "Mask Flood Fill"),
+        MenuRow("mask_clear", "Clear Mask", "Mask Flood Fill"),
+        MenuRow("mask_invert", "Invert Mask", "Mask Flood Fill")]
+    public static let maskFilterRows: [MenuRow] = [
+        MenuRow("mask_smooth", "Smooth Mask", "Mask Filter"),
+        MenuRow("mask_sharpen", "Sharpen Mask", "Mask Filter"),
+        MenuRow("mask_grow", "Grow Mask", "Mask Filter"),
+        MenuRow("mask_shrink", "Shrink Mask", "Mask Filter"),
+        MenuRow("mask_contrast_increase", "Increase Contrast", "Mask Filter"),
+        MenuRow("mask_contrast_decrease", "Decrease Contrast", "Mask Filter")]
+    public static let maskSliceRows: [MenuRow] = [
+        MenuRow("mask_slice", "Mask Slice", "Mask Slice"),
+        MenuRow("mask_slice_fill", "Mask Slice and Fill Holes", "Mask Slice")]
+    public static let maskFromRows: [MenuRow] = [
+        MenuRow("mask_from_cavity", "Mask from Cavity", "Mask From Cavity"),
+        MenuRow("mask_from_boundary", "Mask from Mesh Boundary", "Mask From Boundary"),
+        MenuRow("mask_from_face_sets", "Mask from Face Sets Boundary", "Mask From Boundary")]
+    public static let maskRandomRows: [MenuRow] = [
+        MenuRow("mask_random_vertex", "Per Vertex", "Init Mask"),
+        MenuRow("mask_random_face_set", "Per Face Set", "Init Mask"),
+        MenuRow("mask_random_loose", "Per Loose Part", "Init Mask")]
+
+    // VIEW3D_MT_face_sets and VIEW3D_MT_face_sets_init, 5.2.1.
+    public static let faceSetCreateRows: [MenuRow] = [
+        MenuRow("fs_from_masked", "Face Set from Masked", "Create Face Set"),
+        MenuRow("fs_from_visible", "Face Set from Visible", "Create Face Set"),
+        MenuRow("fs_from_selection", "Face Set from Edit Mode Selection", "Create Face Set")]
+    public static let faceSetInitRows: [MenuRow] = [
+        MenuRow("fs_init_LOOSE_PARTS", "By Loose Parts", "Init Face Sets"),
+        MenuRow("fs_init_FACE_SET_BOUNDARIES", "By Face Set Boundaries", "Init Face Sets"),
+        MenuRow("fs_init_MATERIALS", "By Materials", "Init Face Sets"),
+        MenuRow("fs_init_NORMALS", "By Normals", "Init Face Sets"),
+        MenuRow("fs_init_UV_SEAMS", "By UV Seams", "Init Face Sets"),
+        MenuRow("fs_init_CREASES", "By Edge Creases", "Init Face Sets"),
+        MenuRow("fs_init_BEVEL_WEIGHT", "By Edge Bevel Weight", "Init Face Sets"),
+        MenuRow("fs_init_SHARP_EDGES", "By Sharp Edges", "Init Face Sets")]
+    public static let faceSetEditRows: [MenuRow] = [
+        MenuRow("fs_grow", "Grow Face Set", "Edit Face Set"),
+        MenuRow("fs_shrink", "Shrink Face Set", "Edit Face Set")]
+    public static let faceSetRandomizeRow = MenuRow("fs_randomize_colors", "Randomize Colors", "Randomize Face Sets Colors")
+
+    public static func visibility(_ action: String) -> String {
+        "import _blenderkit_sculpt\n_blenderkit_sculpt.visibility('\(action)')"
+    }
+    /// Sculpt ▸ Show All, Invert Visible and Hide Masked, with the steps
+    /// Blender names their operators.
+    public static let visibilityRows: [(id: String, name: String, undo: String)] =
+        [("SHOW_ALL", "Show All", "Hide/Show All"), ("INVERT", "Invert Visible", "Visibility Invert"),
+         ("HIDE_MASKED", "Hide Masked", "Hide/Show Masked")]
+
+    public static func meshFilter(_ type: String, strength: Float) -> String {
+        "import _blenderkit_sculpt\n" + String(format: "_blenderkit_sculpt.mesh_filter('%@', %.4f)", type, strength)
+    }
+    public static let meshFilterUndo = "Filter Mesh"
+
+    private static func point(_ p: CGPoint) -> String { String(format: "(%.2f, %.2f)", p.x, p.y) }
+    private static func flag(_ on: Bool) -> String { on ? "True" : "False" }
+
+    public static func colorFilter(_ type: String, strength: Float, fill: SIMD3<Float>) -> String {
+        "import _blenderkit_sculpt\n" + String(format: "_blenderkit_sculpt.color_filter('%@', %.4f, (%.5f, %.5f, %.5f))",
+                                               type, strength, fill.x, fill.y, fill.z)
+    }
+    public static let colorFilterUndo = "Filter Color"
+
+    public static let faceSetEditModes: [(id: String, name: String)] =
+        [("GROW", "Grow Face Set"), ("SHRINK", "Shrink Face Set"), ("DELETE_GEOMETRY", "Delete Geometry"),
+         ("FAIR_POSITIONS", "Fair Positions"), ("FAIR_TANGENCY", "Fair Tangency")]
+
+    public static func faceSetEdit(at p: CGPoint, camera: SculptCamera, viewWidth: Float, viewHeight: Float,
+                                   mode: String, modifyHidden: Bool) -> String {
+        "import _blenderkit_sculpt\n_blenderkit_sculpt.face_set_edit(\(point(p)), \(camera.python), "
+            + String(format: "(%.3f, %.3f)", viewWidth, viewHeight)
+            + ", mode='\(mode)', modify_hidden=\(flag(modifyHidden)))"
+    }
+    public static let faceSetEditUndo = "Edit Face Set"
+
+    public static func maskByColor(at p: CGPoint, camera: SculptCamera, viewWidth: Float, viewHeight: Float,
+                                   threshold: Float, contiguous: Bool, invert: Bool, preserve: Bool) -> String {
+        "import _blenderkit_sculpt\n_blenderkit_sculpt.mask_by_color(\(point(p)), \(camera.python), "
+            + String(format: "(%.3f, %.3f), threshold=%.4f", viewWidth, viewHeight, threshold)
+            + ", contiguous=\(flag(contiguous)), invert=\(flag(invert)), preserve=\(flag(preserve)))"
+    }
+    public static let maskByColorUndo = "Mask by Color"
+
+    public static let pivots: [(id: String, name: String)] =
+        [("ORIGIN", "Origin"), ("UNMASKED", "Unmasked"), ("BORDER", "Mask Border")]
+
+    public static func transform(_ kind: String, from a: CGPoint, to b: CGPoint, camera: SculptCamera,
+                                 viewWidth: Float, viewHeight: Float, pivot: String? = nil,
+                                 value: SculptGizmoValue? = nil) -> String {
+        "import _blenderkit_sculpt\n_blenderkit_sculpt.transform('\(kind)', \(point(a)), \(point(b)), \(camera.python), "
+            + String(format: "(%.3f, %.3f)", viewWidth, viewHeight) + (pivot.map { ", pivot='\($0)'" } ?? "")
+            + (value.map { ", value=\($0.python)" } ?? "") + ")"
+    }
+
+    /// The transform so far, shown while the drag is down
+    /// (`_blenderkit_sculpt.transform_preview`): no step of the history.
+    public static func transformPreview(_ kind: String, from a: CGPoint, to b: CGPoint, camera: SculptCamera,
+                                        viewWidth: Float, viewHeight: Float, pivot: String? = nil,
+                                        value: SculptGizmoValue? = nil) -> String {
+        lead + "print(json.dumps(_bk_sculpt.transform_preview('\(kind)', \(point(a)), \(point(b)), \(camera.python), "
+            + String(format: "(%.3f, %.3f)", viewWidth, viewHeight) + (pivot.map { ", pivot='\($0)'" } ?? "")
+            + (value.map { ", value=\($0.python)" } ?? "") + ")))"
+    }
+
+    /// What a handle of the gizmo worked out for Move, Rotate or Scale in
+    /// Sculpt Mode, in world space (`_blenderkit_sculpt._transform_apply`).
+    public enum SculptGizmoValue: Equatable, Sendable {
+        case move(SIMD3<Float>)
+        /// A right-handed turn about `axis`.
+        case rotate(axis: SIMD3<Float>, angle: Float)
+        /// Factors along the gizmo's `axes`.
+        case scale(SIMD3<Float>, axes: [SIMD3<Float>])
+
+        var python: String {
+            func tuple(_ v: SIMD3<Float>) -> String { String(format: "(%.6f, %.6f, %.6f)", v.x, v.y, v.z) }
+            switch self {
+            case .move(let v): return "dict(vector=\(tuple(v)))"
+            case .rotate(let axis, let angle): return "dict(axis=\(tuple(axis)), angle=" + String(format: "%.6f", angle) + ")"
+            case .scale(let f, let axes):
+                return "dict(factors=\(tuple(f)), axes=(" + axes.map(tuple).joined(separator: ", ") + "))"
+            }
+        }
+    }
+
+    /// Gives the shown transform up, the mesh back as it was.
+    public static let transformPreviewEnd = lead + "print(json.dumps(_bk_sculpt.preview_end(show=True)))"
+
+    private static func list(_ xs: [CGFloat]) -> String {
+        "[" + xs.map { String(format: "%.1f", $0) }.joined(separator: ",") + "]"
+    }
+
+    /// The Mesh Filter tool's drag, through every x the pointer was at
+    /// (`_blenderkit_sculpt.mesh_filter_drag`).
+    public static func meshFilterDrag(_ type: String, strength: Float, xs: [CGFloat]) -> String {
+        "import _blenderkit_sculpt\n" + String(format: "_blenderkit_sculpt.mesh_filter_drag('%@', %.4f, ", type, strength)
+            + list(xs) + ")"
+    }
+
+    /// The drag so far, shown (`_blenderkit_sculpt.mesh_filter_preview`).
+    public static func meshFilterPreview(_ type: String, strength: Float, xs: [CGFloat]) -> String {
+        lead + String(format: "print(json.dumps(_bk_sculpt.mesh_filter_preview('%@', %.4f, ", type, strength)
+            + list(xs) + ")))"
+    }
+
+    /// The Cloth Filter tool's options, as `_blenderkit_sculpt.cloth_filter_drag` takes them.
+    public struct ClothFilter {
+        public var type: String, strength: Float, axes: Set<String>, orientation: String
+        public var mass: Float, damping: Float, faceSets: Bool, collisions: Bool
+        public init(type: String, strength: Float, axes: Set<String>, orientation: String,
+                    mass: Float, damping: Float, faceSets: Bool, collisions: Bool) {
+            self.type = type; self.strength = strength; self.axes = axes; self.orientation = orientation
+            self.mass = mass; self.damping = damping; self.faceSets = faceSets; self.collisions = collisions
+        }
+        fileprivate func call(_ name: String, start: CGPoint, xs: [CGFloat], camera: SculptCamera,
+                              viewWidth: Float, viewHeight: Float) -> String {
+            name + String(format: "('%@', %.4f, ", type, strength) + SculptBpy.point(start) + ", " + SculptBpy.list(xs)
+                + ", \(camera.python), " + String(format: "(%.3f, %.3f)", viewWidth, viewHeight)
+                + ", axes='\(axes.sorted().joined())', orientation='\(orientation)'"
+                + String(format: ", mass=%.4f, damping=%.4f", mass, damping)
+                + ", face_sets=\(SculptBpy.flag(faceSets)), collisions=\(SculptBpy.flag(collisions)))"
+        }
+    }
+
+    /// The Cloth Filter tool's drag, begun at `start` (`_blenderkit_sculpt.cloth_filter_drag`).
+    public static func clothFilterDrag(_ filter: ClothFilter, start: CGPoint, xs: [CGFloat], camera: SculptCamera,
+                                       viewWidth: Float, viewHeight: Float) -> String {
+        "import _blenderkit_sculpt\n" + filter.call("_blenderkit_sculpt.cloth_filter_drag", start: start, xs: xs,
+                                                    camera: camera, viewWidth: viewWidth, viewHeight: viewHeight)
+    }
+
+    /// The drag so far, shown (`_blenderkit_sculpt.cloth_filter_preview`).
+    public static func clothFilterPreview(_ filter: ClothFilter, start: CGPoint, xs: [CGFloat], camera: SculptCamera,
+                                          viewWidth: Float, viewHeight: Float) -> String {
+        lead + "print(json.dumps(" + filter.call("_bk_sculpt.cloth_filter_preview", start: start, xs: xs,
+                                                 camera: camera, viewWidth: viewWidth, viewHeight: viewHeight) + "))"
+    }
+    public static let clothFilterUndo = "Filter Cloth"
+
+    /// The Color Filter tool's drag, `drag` points to the right.
+    public static func colorFilterDrag(_ type: String, strength: Float, fill: SIMD3<Float>, drag: CGFloat) -> String {
+        "import _blenderkit_sculpt\n"
+            + String(format: "_blenderkit_sculpt.color_filter('%@', %.4f, (%.5f, %.5f, %.5f), drag=%.1f)",
+                     type, strength, fill.x, fill.y, fill.z, drag)
+    }
+
+    public static func colorFilterPreview(_ type: String, strength: Float, fill: SIMD3<Float>, drag: CGFloat) -> String {
+        lead + String(format: "print(json.dumps(_bk_sculpt.color_filter_preview('%@', %.4f, (%.5f, %.5f, %.5f), %.1f)))",
+                      type, strength, fill.x, fill.y, fill.z, drag)
+    }
+
+    public static let settingsQuery = lead + "print(json.dumps(_bk_sculpt.settings()))"
+
+    /// The brush's panels as Blender draws them (`_blenderkit_brushpanel`).
+    public static let panelsQuery =
+        "import json, _blenderkit_brushpanel as _bk_bp\nprint(json.dumps(_bk_bp.panels()))"
+
+    /// One row of a brush panel, written to the property it was drawn for;
+    /// `value` is Python.
+    public static func setPanelValue(owner: String, name: String, value: String) -> String {
+        "import _blenderkit_brushpanel as _bk_bp\n_bk_bp.set_value(\(Bpy.quote(owner)), \(Bpy.quote(name)), \(value))"
+    }
+
+    /// One of the brush's settings; `value` is Python.
+    public static func setBrush(_ name: String, value: String) -> String {
+        "import _blenderkit_sculpt\n_blenderkit_sculpt.set_brush('\(name)', \(value))"
+    }
+
     /// Sculpt Mode, in and out: Blender's own, so its brushes, dynamic
     /// topology and mask work on the mesh itself. The way in is refused, in
     /// words and before Blender enters, for a Multires level too heavy to
@@ -414,4 +704,90 @@ public enum SculptBpy {
     /// under before Blender has named its step (`SculptStrokeEnd.step`).
     public static let strokeName = "Sculpt"
     public static let modeUndo = "Sculpt Mode"
+}
+
+/// What the Brush panel shows (`_blenderkit_sculpt.settings`).
+public struct SculptBrushSettings: Decodable, Equatable, Sendable {
+    public enum Value: Decodable, Equatable, Sendable {
+        case flag(Bool)
+        case choice(String)
+        /// A number with the range its field drags within.
+        case number(Double, min: Double, max: Double)
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.singleValueContainer()
+            if let b = try? c.decode(Bool.self) { self = .flag(b); return }
+            if let s = try? c.decode(String.self) { self = .choice(s); return }
+            let v = try c.decode([Double].self)
+            self = .number(v.first ?? 0, min: v.count > 1 ? v[1] : 0, max: v.count > 2 ? v[2] : 1)
+        }
+    }
+
+    public var brush: String?
+    public var values: [String: Value]
+    public var choices: [String: [[String]]]
+    public var filters: [[String]]?
+    public var colorFilters: [[String]]?
+    /// Cloth Filter's `type`, `force_axis` and `orientation` items.
+    public var clothFilters: [String: [[String]]]?
+    /// Whether this Blender carries the app's Sculpt Mode changes (`_blenderkit_sculpt.patched`).
+    public var patched: Bool?
+
+    public static func parse(_ text: String) -> SculptBrushSettings? {
+        SculptJSON.last(SculptBrushSettings.self, in: text)
+    }
+}
+
+/// The brush's panels, as Blender's own panel code draws them for the brush
+/// in hand (`_blenderkit_brushpanel.panels`): Brush Settings, Advanced, Color
+/// Picker, Texture, Stroke, Stabilize Stroke, Falloff.
+public struct SculptBrushPanels: Decodable, Equatable, Sendable {
+    public enum Value: Decodable, Equatable, Sendable {
+        case flag(Bool), number(Double), choice(String), colour([Double])
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.singleValueContainer()
+            if let b = try? c.decode(Bool.self) { self = .flag(b); return }
+            if let n = try? c.decode(Double.self) { self = .number(n); return }
+            if let s = try? c.decode(String.self) { self = .choice(s); return }
+            self = .colour(try c.decode([Double].self))
+        }
+    }
+
+    public struct Row: Decodable, Equatable, Sendable {
+        public var kind: String
+        public var owner: String?
+        public var name: String?
+        public var label: String
+        public var enabled: Bool?
+        public var heading: String?
+        /// A picture-only button in Blender (pressure, unified, invert): it
+        /// rides on the row before it.
+        public var inline: Bool?
+        public var value: Value?
+        public var min: Double?
+        public var max: Double?
+        public var subtype: String?
+        public var whole: Bool?
+        public var items: [[String]]?
+
+        public var id: String { (owner ?? "") + "/" + (name ?? label) }
+        public var isLive: Bool { enabled ?? true }
+    }
+
+    public struct Panel: Decodable, Equatable, Sendable, Identifiable {
+        public var key: String
+        public var title: String
+        public var parent: String?
+        public var header: Row?
+        public var rows: [Row]
+        public var id: String { key }
+    }
+
+    public var brush: String?
+    public var panels: [Panel]
+
+    public static func parse(_ text: String) -> SculptBrushPanels? {
+        SculptJSON.last(SculptBrushPanels.self, in: text)
+    }
 }

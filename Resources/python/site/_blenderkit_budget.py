@@ -9355,7 +9355,7 @@ def price_operator(path, keywords):
     elif path == 'object.quadriflow_remesh':
         price_quadriflow(**keywords)
     elif path == 'object.voxel_remesh':
-        _sibling('_blenderkit_sculpt').refuse_voxel_remesh(bpy.context.view_layer.objects.active)
+        _sibling('_blenderkit_sculpt').refuse_voxel_remesh(bpy.context.view_layer.objects.active, limit=True)
     elif path == 'object.metaball_add':
         price_metaball_add(**keywords)
     elif path in _MOVES:

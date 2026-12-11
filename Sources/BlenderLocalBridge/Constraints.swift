@@ -90,6 +90,8 @@ public enum ConstraintKind: String, CaseIterable, Sendable {
     case copyTransforms = "COPY_TRANSFORMS", trackTo = "TRACK_TO", dampedTrack = "DAMPED_TRACK"
     case limitLocation = "LIMIT_LOCATION", limitRotation = "LIMIT_ROTATION", limitScale = "LIMIT_SCALE"
     case childOf = "CHILD_OF", followPath = "FOLLOW_PATH"
+    /// A bone's alone (`pose.constraint_add`).
+    case ik = "IK"
 
     public var hasTarget: Bool {
         switch self {
@@ -133,6 +135,16 @@ public enum ConstraintMenu {
                                              ("GEOMETRY_ATTRIBUTE", "Geometry Attribute"),
                                              ("PIVOT", "Pivot"), ("SHRINKWRAP", "Shrinkwrap")]),
     ]
+
+    /// Add Bone Constraint (`pose.constraint_add`'s Type): the object's
+    /// columns, with Inverse Kinematics and Spline IK among Tracking.
+    public static let boneGroups: [Group] = groups.map { group in
+        guard group.title == "Tracking" else { return group }
+        return Group(title: group.title, types: [("CLAMP_TO", "Clamp To"), ("DAMPED_TRACK", "Damped Track"),
+                                                 ("IK", "Inverse Kinematics"), ("LOCKED_TRACK", "Locked Track"),
+                                                 ("SPLINE_IK", "Spline IK"), ("STRETCH_TO", "Stretch To"),
+                                                 ("TRACK_TO", "Track To")])
+    }
 
     /// Every type the menu offers, in its order: what `object.constraint_add`
     /// takes on an object (all 27 FINISHED on a cube, measured).
@@ -224,18 +236,41 @@ public enum ConstraintsBpy {
                 undo: undo)
     }
 
-    /// The Target field: an object's name, or nil for none.
-    public static func setTarget(_ target: String?, of constraint: String, on object: String) -> BlenderCommand {
+    /// The Target field (or an IK's `pole_target`): an object's name, or nil
+    /// for none.
+    public static func setTarget(_ target: String?, of constraint: String, on object: String,
+                                 property: String = "target") -> BlenderCommand {
         let value = target.map { "bpy.data.objects[\(Bpy.quote($0))]" } ?? "None"
-        return command("\(path(object, constraint)).target = \(value)",
-                       "set_target(\(Bpy.quote(object)), \(Bpy.quote(constraint)), \(Bpy.quote(target ?? "")))",
-                       undo: "Target")
+        return command("\(path(object, constraint)).\(property) = \(value)",
+                       "set_target(\(Bpy.quote(object)), \(Bpy.quote(constraint)), \(Bpy.quote(target ?? "")), "
+                       + "'\(property)')",
+                       undo: property == "target" ? "Target" : "Pole Target")
+    }
+
+    /// The same control on a pose bone's stack: the Bone Constraints tab.
+    /// The module acts on `bone` for this one call, and the logged call names
+    /// the bone's stack and Blender's bone operators.
+    public static func onBone(_ bone: String, of object: String, _ command: BlenderCommand) -> BlenderCommand {
+        let objectPath = "bpy.data.objects[\(Bpy.quote(object))].constraints["
+        let bonePath = "bpy.data.objects[\(Bpy.quote(object))].pose.bones[\(Bpy.quote(bone))].constraints["
+        let call = command.call
+            .replacingOccurrences(of: objectPath, with: bonePath)
+            .replacingOccurrences(of: "owner='OBJECT'", with: "owner='BONE'")
+            .replacingOccurrences(of: "bpy.ops.object.constraint_add", with: "bpy.ops.pose.constraint_add")
+        let lines = command.body.split(separator: "\n", omittingEmptySubsequences: false)
+        let body = ([module, "_blenderkit_constraints.BONE = \(Bpy.quote(bone))", "try:"]
+                    + lines.filter { $0 != module }.map { "    " + $0 }
+                    + ["finally:", "    _blenderkit_constraints.BONE = ''"]).joined(separator: "\n")
+        return BlenderCommand(call: call, body: body, undo: command.undo)
     }
 
     /// The Data API path of one constraint, for its settings this tab has no
     /// rows for.
-    public static func dataPath(_ constraint: String) -> String {
-        "bpy.context.object.constraints[\(Bpy.quote(constraint))]"
+    public static func dataPath(_ constraint: String, bone: String? = nil) -> String {
+        if let bone {
+            return "bpy.context.object.pose.bones[\(Bpy.quote(bone))].constraints[\(Bpy.quote(constraint))]"
+        }
+        return "bpy.context.object.constraints[\(Bpy.quote(constraint))]"
     }
 
     /// `True` / `False` and numbers as the panel's writes carry them.

@@ -19,6 +19,10 @@ final class SculptStrokeInput {
     private var policy = SculptStreamPolicy()
     private var started: CFTimeInterval = 0
     private weak var bridge: BpyBridge?
+    /// An Airbrush stroke: Blender's timer makes its dabs, so a finger held
+    /// still keeps saying where it is and for how long (`_airbrush`).
+    private var held: Timer?
+    private var latest: (point: CGPoint, pressure: Float)?
     /// What each chunk cost, for the log line when the stroke ends.
     private(set) var results: [SculptChunkResult] = []
     private(set) var wallMs: [Double] = []
@@ -35,6 +39,7 @@ final class SculptStrokeInput {
         // A view torn down under a stroke (its workspace closed) ends it, so
         // the session is not left holding every command for a stroke whose
         // lift will never come. What it made is kept, as one step.
+        held?.invalidate()
         if isStroking, Thread.isMainThread { _ = bridge?.sculptEnd() }
         cursor?.removeFromSuperlayer()
     }
@@ -42,8 +47,9 @@ final class SculptStrokeInput {
     /// Starts a stroke. False, with Blender's reason on the banner, when it
     /// refused.
     func begin(object: String, camera: ViewportCamera, viewSize: CGSize, mode: SculptStrokeMode,
-               kind: BpyBridge.BrushStroke = .sculpt, bridge: BpyBridge) -> Bool {
+               kind: BpyBridge.BrushStroke = .sculpt, airbrush: Bool = false, bridge: BpyBridge) -> Bool {
         results = []; wallMs = []; pending = []; lastEnd = nil
+        held?.invalidate(); held = nil; latest = nil
         policy = SculptStreamPolicy()
         started = CACurrentMediaTime()
         self.bridge = bridge
@@ -60,6 +66,12 @@ final class SculptStrokeInput {
         }
         isStroking = true
         isRefused = false
+        if airbrush {
+            held = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+                guard let self, self.isStroking, let latest = self.latest else { return }
+                self.add(latest.point, pressure: latest.pressure)
+            }
+        }
         return true
     }
 
@@ -67,6 +79,7 @@ final class SculptStrokeInput {
     func add(_ point: CGPoint, pressure: Float) {
         guard isStroking else { return }
         let now = CACurrentMediaTime()
+        latest = (point, pressure)
         pending.append(SculptPoint(x: Float(point.x), y: Float(point.y),
                                    pressure: pressure, time: now - started))
         if policy.shouldSend(at: now, pending: pending.count) { send(at: now) }
@@ -102,6 +115,8 @@ final class SculptStrokeInput {
             isRefused = false
             return nil
         }
+        if let latest, held != nil, !afterRefusal { add(latest.point, pressure: latest.pressure) }
+        held?.invalidate(); held = nil
         if !afterRefusal, !pending.isEmpty { send(at: CACurrentMediaTime()) }
         guard isStroking else { return lastEnd }
         isStroking = false
@@ -251,7 +266,10 @@ extension MetalViewportView.Coordinator {
         let kind: BpyBridge.BrushStroke = painting ? .paint(parent.scene.mode) : .sculpt
         let mode: SculptStrokeMode = !painting && parent.scene.sculpt.invert ? .invert : .normal
         guard sculptInput.begin(object: object.name, camera: parent.camera,
-                                viewSize: view.bounds.size, mode: mode, kind: kind, bridge: bridge) else { return }
+                                viewSize: view.bounds.size, mode: mode, kind: kind,
+                                 airbrush: (painting ? parent.scene.paintBlender?.strokeMethod
+                                                     : parent.scene.sculptBlender?.strokeMethod) == "AIRBRUSH",
+                                 bridge: bridge) else { return }
         parent.scene.beginViewportDrag(.brush, painting
             ? "\(parent.scene.mode.label)  \(parent.scene.paintBlender?.brush ?? "Brush")"
             : "Sculpt  \(parent.scene.sculptBlender?.brush ?? "Brush")")
@@ -283,6 +301,10 @@ extension MetalViewportView.Coordinator {
             return
         }
         sculptInput.reset()
+        if !paintsInBlender, let name = parent.scene.active?.name {
+            parent.scene.sculptReach = end.under.flatMap { $0 < 12 ? (name, $0) : nil }
+            print("[bk-sculpt] vertices under the brush at the start: \(end.under.map(String.init) ?? "not counted")")
+        }
         let wall = sculptInput.wallMs
         let chunks = sculptInput.results
         // One line per stroke, for measuring what a chunk costs on device:
@@ -324,6 +346,14 @@ extension MetalViewportView.Coordinator {
         guard args.contains("-sculpt-stroke") else { return }
         func value(_ flag: String) -> String? {
             args.firstIndex(of: flag).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+        }
+        // `-sculpt-stroke-delay <s>`: the first look is that late, for a launch
+        // whose scene is already in Sculpt Mode before its `-eval64` script runs.
+        if tries == 120, let late = Double(value("-sculpt-stroke-delay") ?? ""), late > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + late) {
+                self.sculptLaunchStrokeIfRequested(tries: 119)
+            }
+            return
         }
         guard tries > 0 else {
             print("[bk] sculpt-stroke: never reached Blender's Sculpt Mode with an object")
@@ -369,6 +399,153 @@ extension MetalViewportView.Coordinator {
                     command = (SculptBpy.setSize(v), nil)
                 } else if op.hasPrefix("strength-"), let v = Float(op.dropFirst(9)) {
                     command = (SculptBpy.setStrength(v), nil)
+                } else if op.hasPrefix("gesture-") {
+                    // `gesture-<TOOL>-<SHAPE>[-invert]`: a toolbar gesture tool
+                    // over the middle of the view, as its drag sends it.
+                    let parts = op.dropFirst(8).split(separator: "-").map(String.init)
+                    let size = self.view?.bounds.size ?? CGSize(width: 770, height: 734)
+                    let w = size.width, h = size.height
+                    let shape = parts.count > 1 ? parts[1] : "BOX"
+                    let points: [CGPoint] = shape == "POLYLINE"
+                        ? [CGPoint(x: w * 0.5, y: h * 0.3), CGPoint(x: w * 0.62, y: h * 0.55), CGPoint(x: w * 0.38, y: h * 0.55)]
+                        : shape == "LINE"
+                        ? [CGPoint(x: w * 0.3, y: h * 0.5), CGPoint(x: w * 0.7, y: h * 0.52)]
+                        : shape == "LASSO"
+                        ? [CGPoint(x: w * 0.42, y: h * 0.4), CGPoint(x: w * 0.58, y: h * 0.4),
+                           CGPoint(x: w * 0.58, y: h * 0.6), CGPoint(x: w * 0.42, y: h * 0.6)]
+                        : [CGPoint(x: w * 0.42, y: h * 0.4), CGPoint(x: w * 0.58, y: h * 0.6)]
+                    let c = parent.camera
+                    let camera = SculptCamera(target: c.target, distance: c.distance, azimuth: c.azimuth,
+                                              elevation: c.elevation, fovY: c.fovY, orthographic: c.isOrthographic,
+                                              near: c.near, far: c.far, roll: c.roll)
+                    command = (SculptBpy.gesture(tool: parts.first ?? "MASK", shape: shape, points: points,
+                                                 camera: camera, viewWidth: Float(w), viewHeight: Float(h),
+                                                 invert: parts.contains("invert"), trimMode: "DIFFERENCE"), op)
+                } else if op.hasPrefix("menu-") {
+                    // `menu-<key>`: a row of the Sculpt, Mask or Face Sets menu.
+                    command = (SculptBpy.menu(String(op.dropFirst(5))), op)
+                } else if op.hasPrefix("visibility-") {
+                    command = (SculptBpy.visibility(String(op.dropFirst(11))), op)
+                } else if op.hasPrefix("fdrag-") || op.hasPrefix("cdrag-") {
+                    // Mesh Filter or Color Filter by its drag, 300 points
+                    // right in 15 moves, shown twice on the way.
+                    let type = String(op.dropFirst(6))
+                    let xs = (0...15).map { CGFloat(300 + 20 * $0) }
+                    let mesh = op.hasPrefix("fdrag-")
+                    let fill = SIMD3<Float>(0.9, 0.2, 0.1)
+                    for (i, upto) in [6, 11].enumerated() {
+                        let part = Array(xs.prefix(upto))
+                        let shown = bridge.sculptTransformPreview(
+                            mesh ? SculptBpy.meshFilterPreview(type, strength: 1, xs: part)
+                                 : SculptBpy.colorFilterPreview(type, strength: 1, fill: fill, drag: part[upto - 1] - part[0]),
+                            first: i == 0)
+                        print("[bk] sculpt-filter preview \(type) \(upto): "
+                              + (shown.map { "pushed \($0.pushed), \($0.ms) ms" } ?? "refused"))
+                    }
+                    command = mesh ? (SculptBpy.meshFilterDrag(type, strength: 1, xs: xs), SculptBpy.meshFilterUndo)
+                                   : (SculptBpy.colorFilterDrag(type, strength: 1, fill: fill, drag: 300), SculptBpy.colorFilterUndo)
+                } else if op.hasPrefix("filter-") {
+                    command = (SculptBpy.meshFilter(String(op.dropFirst(7)), strength: 1), SculptBpy.meshFilterUndo)
+                } else if op.hasPrefix("colorfilter-") || op.hasPrefix("fsedit-") || op == "maskbycolor" || op.hasPrefix("xform-")
+                            || op.hasPrefix("kdrag-") || op.hasPrefix("gz-") {
+                    // The toolbar's Color Filter, Edit Face Set, Mask by Color
+                    // and Move/Rotate/Scale, as the header and the view send them.
+                    let size = self.view?.bounds.size ?? CGSize(width: 770, height: 734)
+                    let w = Float(size.width), h = Float(size.height)
+                    let middle = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+                    let c = parent.camera
+                    let camera = SculptCamera(target: c.target, distance: c.distance, azimuth: c.azimuth,
+                                              elevation: c.elevation, fovY: c.fovY, orthographic: c.isOrthographic,
+                                              near: c.near, far: c.far, roll: c.roll)
+                    if op.hasPrefix("gz-") {
+                        // `gz-<KIND>-<axis>`: the gizmo's axis handle dragged
+                        // 60 points along itself (a quarter turn's worth for
+                        // Rotate), as `sculptTransformDrag` resolves it.
+                        let parts = op.split(separator: "-").map(String.init)
+                        let kind = parts.count > 1 ? parts[1] : "MOVE"
+                        let axis = parts.count > 2 ? Int(parts[2]) ?? 0 : 0
+                        let mode: TransformGizmo.Mode = kind == "ROTATE" ? .rotate : kind == "SCALE" ? .scale : .translate
+                        parent.scene.sculptBlender = bridge.sculptState()
+                        guard let g = TransformGizmo.make(mode: mode, scene: parent.scene, options: parent.options,
+                                                          camera: parent.camera, size: size) else {
+                            print("[bk] sculpt-op \(op): no gizmo (pivot \(parent.scene.sculptBlender?.pivot ?? []))"); continue
+                        }
+                        let projection = TransformGizmo.Projection(camera: parent.camera, size: size)
+                        guard let centre = projection.project(g.origin),
+                              let tip = projection.project(g.origin + g.axes[axis] * g.radius) else { continue }
+                        var start = CGPoint(x: centre.x + (tip.x - centre.x) * 0.8, y: centre.y + (tip.y - centre.y) * 0.8)
+                        let length = max(hypot(tip.x - centre.x, tip.y - centre.y), 1)
+                        var end = CGPoint(x: start.x + (tip.x - centre.x) / length * 60, y: start.y + (tip.y - centre.y) / length * 60)
+                        if mode == .rotate {
+                            // A point on the ring, swept a quarter turn about the centre on screen.
+                            start = CGPoint(x: centre.x + 80, y: centre.y)
+                            end = CGPoint(x: centre.x, y: centre.y - 80)
+                        }
+                        let handle = TransformGizmo.Handle.axis(axis)
+                        let hit = g.hitTest(start, projection: projection)
+                        let session = TransformGizmo.beginSession(handle: handle, at: start, gizmo: g, scene: parent.scene,
+                                                                  camera: parent.camera, size: size, options: parent.options)
+                        guard let result = TransformGizmo.resolve(session, at: end) else {
+                            print("[bk] sculpt-op \(op): the drag resolved to nothing"); continue
+                        }
+                        let value: SculptBpy.SculptGizmoValue
+                        switch result {
+                        case .translate(let v): value = .move(v)
+                        case .rotate(let a, let angle, _): value = .rotate(axis: a, angle: angle)
+                        case .scale(let f): value = .scale(f, axes: g.axes)
+                        }
+                        print("[bk] sculpt-gizmo \(kind) axis \(axis): hit \(String(describing: hit)), pivot \(g.origin), value \(value)")
+                        command = (SculptBpy.transform(kind, from: start, to: end, camera: camera, viewWidth: w, viewHeight: h,
+                                                       value: value), kind.capitalized)
+                    } else if op.hasPrefix("kdrag-") {
+                        // Cloth Filter by its drag from the middle, 300
+                        // points right in 15 moves, shown once on the way.
+                        let filter = SculptBpy.ClothFilter(type: String(op.dropFirst(6)), strength: 1, axes: ["X", "Y", "Z"],
+                                                           orientation: "LOCAL", mass: 1, damping: 0,
+                                                           faceSets: false, collisions: false)
+                        let xs = (0...15).map { middle.x + CGFloat(20 * $0) }
+                        let shown = bridge.sculptTransformPreview(
+                            SculptBpy.clothFilterPreview(filter, start: middle, xs: Array(xs.prefix(8)), camera: camera,
+                                                         viewWidth: w, viewHeight: h), first: true)
+                        print("[bk] sculpt-filter preview cloth \(filter.type): "
+                              + (shown.map { "pushed \($0.pushed), \($0.ms) ms" } ?? "refused"))
+                        command = (SculptBpy.clothFilterDrag(filter, start: middle, xs: xs, camera: camera,
+                                                             viewWidth: w, viewHeight: h), SculptBpy.clothFilterUndo)
+                    } else if op.hasPrefix("colorfilter-") {
+                        command = (SculptBpy.colorFilter(String(op.dropFirst(12)), strength: 1, fill: SIMD3<Float>(0.9, 0.2, 0.1)),
+                                   SculptBpy.colorFilterUndo)
+                    } else if op.hasPrefix("fsedit-") {
+                        command = (SculptBpy.faceSetEdit(at: middle, camera: camera, viewWidth: w, viewHeight: h,
+                                                         mode: String(op.dropFirst(7)), modifyHidden: false),
+                                   SculptBpy.faceSetEditUndo)
+                    } else if op == "maskbycolor" {
+                        command = (SculptBpy.maskByColor(at: middle, camera: camera, viewWidth: w, viewHeight: h,
+                                                         threshold: 0.35, contiguous: false, invert: false, preserve: false),
+                                   SculptBpy.maskByColorUndo)
+                    } else {
+                        let kind = String(op.dropFirst(6))
+                        // The drag as the finger makes it: shown part way
+                        // three times, then made.
+                        let a = CGPoint(x: middle.x + 80, y: middle.y), b = CGPoint(x: middle.x + 140, y: middle.y - 60)
+                        for (i, t) in [0.3, 0.6, 1.0].enumerated() {
+                            let p = CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t)
+                            let shown = bridge.sculptTransformPreview(
+                                SculptBpy.transformPreview(kind, from: a, to: p, camera: camera,
+                                                           viewWidth: w, viewHeight: h),
+                                first: i == 0)
+                            print("[bk] sculpt-transform preview \(kind) \(t): "
+                                  + (shown.map { "pushed \($0.pushed), \($0.ms) ms, pivot \($0.pivot ?? [])" } ?? "refused"))
+                        }
+                        command = (SculptBpy.transform(kind, from: CGPoint(x: middle.x + 80, y: middle.y),
+                                                       to: CGPoint(x: middle.x + 140, y: middle.y - 60), camera: camera,
+                                                       viewWidth: w, viewHeight: h), kind.capitalized)
+                    }
+                } else if op.hasPrefix("py64-"), let data = Data(base64Encoded: String(op.dropFirst(5))),
+                          let source = String(data: data, encoding: .utf8) {
+                    // `py64-<base64>`: Python on the main thread, between the others.
+                    command = (source, nil)
+                } else if op.hasPrefix("brush-") {
+                    command = (SculptBpy.activate(String(op.dropFirst(6))), nil)
                 } else {
                     command = nil
                 }
@@ -423,8 +600,26 @@ extension MetalViewportView.Coordinator {
             * SIMD4(centre, 1)
         let screen = CGPoint(x: CGFloat((clip.x / clip.w + 1) / 2) * bounds.width,
                              y: CGFloat((1 - clip.y / clip.w) / 2) * bounds.height)
-        let from = CGPoint(x: screen.x - bounds.width * span / 2, y: screen.y)
-        let to = CGPoint(x: screen.x + bounds.width * span / 2, y: screen.y + bounds.height * 0.02)
+        var from = CGPoint(x: screen.x - bounds.width * span / 2, y: screen.y)
+        var to = CGPoint(x: screen.x + bounds.width * span / 2, y: screen.y + bounds.height * 0.02)
+        // `-sculpt-stroke-path x0;y0;x1;y1`: from and to in whole points off
+        // the view's centre, every point between rounded to a whole one too,
+        // so desktop Blender's mouse can be sent through the same places.
+        let path = (value("-sculpt-stroke-path") ?? "").split(separator: ";").compactMap { Double($0) }
+        let whole = path.count == 4
+        if whole {
+            let mid = CGPoint(x: (bounds.width / 2).rounded(.down), y: (bounds.height / 2).rounded(.down))
+            from = CGPoint(x: mid.x + path[0], y: mid.y + path[1])
+            to = CGPoint(x: mid.x + path[2], y: mid.y + path[3])
+        }
+        // `-sculpt-demo`: each repeat on a line of its own, back and forth.
+        if args.contains("-sculpt-demo") {
+            let row = CGFloat((repeats * 3) % 7 - 3) * bounds.height * 0.05
+            let tilt = CGFloat(repeats % 3 - 1) * bounds.height * 0.07
+            from.y += row - tilt
+            to.y += row + tilt
+            if repeats % 2 == 0 { swap(&from, &to) }
+        }
         let before = object.mesh.vertices.map(\.position)
         print("[bk] sculpt-stroke: \(object.name), \(before.count) verts drawn, brush "
               + "\(parent.scene.sculptBlender?.brush ?? "?") of \(bridge.sculptBrushes().count) Essentials, "
@@ -486,6 +681,33 @@ extension MetalViewportView.Coordinator {
                     return
                 }
                 if args.contains("-sculpt-undo") { undoAndRedo(before: before, object: object) }
+                // `-sculpt-after64 <base64>`: Python on the main thread once the stroke is in.
+                if let i = args.firstIndex(of: "-sculpt-after64"), i + 1 < args.count,
+                   let data = Data(base64Encoded: args[i + 1]), let source = String(data: data, encoding: .utf8) {
+                    _ = bridge.run(source)
+                    let active = self.parent.scene.active
+                    print("[bk] after: \(active?.name ?? "-") mask \(active?.sculptMask.count ?? -1) "
+                          + "max \(active?.sculptMask.max() ?? -1) colours \(active?.vertexColours.count ?? -1) "
+                          + "verts \(active?.mesh.vertices.count ?? -1) "
+                          + "normal z min \(active?.mesh.vertices.map { $0.normal.z }.min() ?? -9)")
+                }
+                // `-sculpt-capture <name>`: the frame the 3D View draws now, as its
+                // own pixels (Documents/sculpt_cmp/<name>.png), for comparing with a
+                // desktop screenshot: a capture of the window passes through the
+                // display's colour management.
+                if let name = value("-sculpt-capture") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                        if let frame = self.renderer?.captureFrame(scale: 1) {
+                            let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                                .appendingPathComponent("sculpt_cmp")
+                            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                            Self.writePNG(frame.rgba, width: frame.width, height: frame.height,
+                                          to: folder.appendingPathComponent(name + ".png"))
+                            print("[bk] sculpt-capture: \(frame.width) x \(frame.height)")
+                            fflush(stdout)
+                        }
+                    }
+                }
                 print("[bk] sculpt-stroke done")
                 fflush(stdout)
                 return
@@ -496,8 +718,9 @@ extension MetalViewportView.Coordinator {
             }
             let t = CGFloat(step) / CGFloat(count)
             let azimuth = parent.camera.azimuth
-            _ = sculptDrag(.changed, at: CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t),
-                           pressure: 1, owner: drag, in: view)
+            var at = CGPoint(x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t)
+            if whole { at = CGPoint(x: from.x + ((to.x - from.x) * t).rounded(), y: from.y + ((to.y - from.y) * t).rounded()) }
+            _ = sculptDrag(.changed, at: at, pressure: 1, owner: drag, in: view)
             if midstroke == "mode", step > count / 2, parent.camera.azimuth != azimuth {
                 print("[bk] sculpt-midstroke: the rest of the drag ORBITED the view")
             }
@@ -609,8 +832,18 @@ extension MetalViewportView.Coordinator {
             * SIMD4((world.min + world.max) / 2, 1)
         let screen = CGPoint(x: CGFloat((clip.x / clip.w + 1) / 2) * bounds.width,
                              y: CGFloat((1 - clip.y / clip.w) / 2) * bounds.height)
-        let from = CGPoint(x: screen.x - bounds.width * span / 2, y: screen.y)
-        let to = CGPoint(x: screen.x + bounds.width * span / 2, y: screen.y + bounds.height * 0.02)
+        var from = CGPoint(x: screen.x - bounds.width * span / 2, y: screen.y)
+        var to = CGPoint(x: screen.x + bounds.width * span / 2, y: screen.y + bounds.height * 0.02)
+        // `-sculpt-stroke-path x0;y0;x1;y1`: from and to in whole points off
+        // the view's centre, every point between rounded to a whole one too,
+        // so desktop Blender's mouse can be sent through the same places.
+        let path = (value("-sculpt-stroke-path") ?? "").split(separator: ";").compactMap { Double($0) }
+        let whole = path.count == 4
+        if whole {
+            let mid = CGPoint(x: (bounds.width / 2).rounded(.down), y: (bounds.height / 2).rounded(.down))
+            from = CGPoint(x: mid.x + path[0], y: mid.y + path[1])
+            to = CGPoint(x: mid.x + path[2], y: mid.y + path[3])
+        }
         let state = parent.scene.paintBlender
         print("[bk] vwpaint-stroke: \(object.name) in \(parent.scene.mode.label), brush \(state?.brush ?? "?") "
               + "of \(bridge.paintBrushes().count) Essentials, size \(state?.size ?? -1) px, strength "

@@ -126,7 +126,7 @@ extension MetalViewportView.Coordinator {
     /// the real Blender behind the bridge.
     var drawsGreasePencil: Bool {
         parent.scene.mode == .drawGreasePencil
-            && (parent.tool == .gpDraw || parent.tool == .gpErase)
+            && (parent.tool == .gpDraw || parent.tool == .gpErase || parent.tool.isGreasePencilShape)
             && parent.scene.active?.isGreasePencil == true
             && parent.bridge != nil
     }
@@ -143,6 +143,33 @@ extension MetalViewportView.Coordinator {
             guard drawsGreasePencil, g.state == .began else { return false }
             // A finger navigates once a Pencil has drawn in the view.
             if !pencil, GreasePencilStrokeInput.pencilSeen, isDirectTouch(g) { return false }
+        }
+        // Line, Box and Circle: the shape from where the drag began to where
+        // it is, drawn again whole on every move and written when it lifts.
+        if parent.tool.isGreasePencilShape {
+            let now = g.location(in: view)
+            let travelled = g.translation(in: view)
+            let down = CGPoint(x: now.x - travelled.x, y: now.y - travelled.y)
+            switch g.state {
+            case .began, .changed, .ended:
+                gpInput.owner = ObjectIdentifier(g)
+                gpInput.cancel()
+                renderer?.gpLiveStroke = GPLiveStroke()
+                let shape = parent.tool.greasePencilShape(from: down, to: now)
+                guard hypot(now.x - down.x, now.y - down.y) > 3,
+                      beginGreasePencil(at: shape[0], in: view, pressure: 1, erasing: false) else {
+                    if g.state == .ended { gpInput.owner = nil; parent.scene.endViewportDrag(.brush) }
+                    return true
+                }
+                for point in shape { addGreasePencil(point, pressure: 1, in: view) }
+                if g.state == .ended { endGreasePencil(in: view) }
+            default:
+                gpInput.owner = nil
+                gpInput.cancel()
+                renderer?.gpLiveStroke = GPLiveStroke()
+                parent.scene.endViewportDrag(.brush)
+            }
+            return true
         }
         switch g.state {
         case .began:
@@ -176,13 +203,6 @@ extension MetalViewportView.Coordinator {
         // UIKit does not say which kind a pan's touches were; the watcher saw
         // them come down.
         touchWatcher?.lastTouchType == .direct
-    }
-
-    /// The Pencil's tap: a dot in Draw Mode.
-    @objc func handlePencilTap(_ g: UITapGestureRecognizer) {
-        guard let view else { return }
-        GreasePencilStrokeInput.pencilSeen = true
-        _ = greasePencilTap(at: g.location(in: view))
     }
 
     /// A tap in Draw Mode: a dot with the Brush, an erase with Erase.
@@ -353,6 +373,20 @@ extension MetalViewportView.Coordinator {
             }
             let path = Self.debugPath(erasing ? "line" : shape, centre: centre, size: size)
             debugStroke(path, erasing: erasing, view: view) { next(0.8) }
+        } else if op.hasPrefix("shape-") {
+            // `shape-line|box|circle`: a primitive tool's drag across the
+            // middle of the view, through the calls its drag makes.
+            let which: ActiveTool = op.hasSuffix("box") ? .gpBox : (op.hasSuffix("circle") ? .gpCircle : .gpLine)
+            let a = CGPoint(x: size.width * 0.35, y: size.height * 0.35)
+            let b = CGPoint(x: size.width * 0.65, y: size.height * 0.6)
+            let shape = which.greasePencilShape(from: a, to: b)
+            if beginGreasePencil(at: shape[0], in: view, pressure: 1, erasing: false) {
+                for point in shape { addGreasePencil(point, pressure: 1, in: view) }
+                endGreasePencil(in: view)
+            }
+            print("[bk] draw-op \(op): \(shape.count) points sent; "
+                  + "\(parent.scene.active?.greasePencilInfo.map { "\($0)".count } ?? -1) chars of info")
+            next(0.8)
         } else if op.hasPrefix("frame-"), let frame = Int(op.dropFirst(6)) {
             let outcome = bridge.run("import _blenderkit_anim\n_blenderkit_anim.frame_set(\(frame))")
             print("[bk] draw-op \(op): " + (outcome.succeeded ? "frame \(parent.scene.frameCurrent)" : "REFUSED: \(outcome.error ?? "")"))

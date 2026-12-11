@@ -74,6 +74,13 @@ public struct MaterialPanelState: Decodable, Equatable, Sendable {
             case id, index, label, type, hideValue = "hide_value", inactive, link, value, subtype, min, max
         }
 
+        /// The range of a Factor, which Blender draws as a slider; nil for a
+        /// value it draws as a plain field.
+        public var sliderRange: ClosedRange<Double>? {
+            guard subtype == "FACTOR" || subtype == "PERCENTAGE", let lo = min, let hi = max, hi > lo else { return nil }
+            return lo...hi
+        }
+
         /// A value clamped to the range Blender's interface drags within.
         public func clamped(_ v: Double) -> Double {
             guard v.isFinite else { return value?.number ?? 0 }
@@ -481,6 +488,20 @@ public enum MaterialBpy {
         command("\(material(materialName)).node_tree.nodes[\(q(node))].\(prop.id) = '\(value)'",
                 undo: editing ? nil : prop.label, "set_node_prop",
                 [q(materialName), q(node), q(prop.id), q(value)])
+    }
+
+    /// The Image row's Open: the picture at `path` (already made into what
+    /// Blender reads, `ReferenceImages.prepare`) loaded, packed and set as
+    /// the node's image. Blender's undo step is its operator's name.
+    public static func openImage(path: String, node: String, material materialName: String,
+                                 editing: Bool) -> Command {
+        command("bpy.ops.image.open(filepath=\(q((path as NSString).lastPathComponent)))",
+                undo: editing ? nil : "Open Image", "open_image", [q(materialName), q(node), q(path)])
+    }
+
+    /// Open, when the picture could not be made ready: Blender says why.
+    public static func openImageRefused(_ said: String) -> Command {
+        Command(call: "bpy.ops.image.open()", undo: nil, executed: "raise RuntimeError(\(q(said)))")
     }
 
     // MARK: Settings and Viewport Display

@@ -1,0 +1,258 @@
+{
+"Airbrush": {
+"catalog": "Paint",
+"file": "Airbrush"
+},
+"Bend Boundary Cloth": {
+"catalog": "Simulation",
+"file": "Bend Boundary Cloth"
+},
+"Bend/Twist Cloth": {
+"catalog": "Simulation",
+"file": "Bend_Twist Cloth"
+},
+"Blend Hard": {
+"catalog": "Paint",
+"file": "Blend Hard"
+},
+"Blend Soft": {
+"catalog": "Paint",
+"file": "Blend Soft"
+},
+"Blend Square": {
+"catalog": "Paint",
+"file": "Blend Square"
+},
+"Blob": {
+"catalog": "General/Add & Subtract",
+"file": "Blob"
+},
+"Blur": {
+"catalog": "Paint",
+"file": "Blur"
+},
+"Boundary": {
+"catalog": "General/Transform",
+"file": "Boundary"
+},
+"Clay": {
+"catalog": "General/Add & Subtract",
+"file": "Clay"
+},
+"Clay Strips": {
+"catalog": "General/Add & Subtract",
+"file": "Clay Strips"
+},
+"Clay Thumb": {
+"catalog": "General/Add & Subtract",
+"file": "Clay Thumb"
+},
+"Crease Polish": {
+"catalog": "General/Add & Subtract",
+"file": "Crease Polish"
+},
+"Crease Sharp": {
+"catalog": "General/Add & Subtract",
+"file": "Crease Sharp"
+},
+"Density": {
+"catalog": "General/Utilities",
+"file": "Density"
+},
+"Drag Cloth": {
+"catalog": "Simulation",
+"file": "Drag Cloth"
+},
+"Draw": {
+"catalog": "General/Add & Subtract",
+"file": "Draw"
+},
+"Draw Sharp": {
+"catalog": "General/Add & Subtract",
+"file": "Draw Sharp"
+},
+"Elastic Grab": {
+"catalog": "General/Transform",
+"file": "Elastic Grab"
+},
+"Elastic Snake Hook": {
+"catalog": "General/Transform",
+"file": "Elastic Snake Hook"
+},
+"Erase Multires Displacement": {
+"catalog": "General/Utilities",
+"file": "Erase Multires Displacement"
+},
+"Expand/Contract Cloth": {
+"catalog": "Simulation",
+"file": "Expand_Contract Cloth"
+},
+"Face Set Paint": {
+"catalog": "General/Utilities",
+"file": "Face Set Paint"
+},
+"Fill/Deepen": {
+"catalog": "General/Contrast",
+"file": "Fill_Deepen"
+},
+"Flatten/Contrast": {
+"catalog": "General/Contrast",
+"file": "Flatten_Contrast"
+},
+"Grab": {
+"catalog": "General/Transform",
+"file": "Grab"
+},
+"Grab 2D": {
+"catalog": "General/Transform",
+"file": "Grab 2D"
+},
+"Grab Cloth": {
+"catalog": "Simulation",
+"file": "Grab Cloth"
+},
+"Grab Planar Cloth ": {
+"catalog": "Simulation",
+"file": "Grab Planar Cloth"
+},
+"Grab Random Cloth": {
+"catalog": "Simulation",
+"file": "Grab Random Cloth"
+},
+"Grab Silhouette": {
+"catalog": "General/Transform",
+"file": "Grab Silhouette"
+},
+"Inflate Cloth": {
+"catalog": "Simulation",
+"file": "Inflate Cloth"
+},
+"Inflate/Deflate": {
+"catalog": "General/Add & Subtract",
+"file": "Inflate_Deflate"
+},
+"Layer": {
+"catalog": "General/Add & Subtract",
+"file": "Layer"
+},
+"Mask": {
+"catalog": "General/Utilities",
+"file": "Mask"
+},
+"Nudge": {
+"catalog": "General/Transform",
+"file": "Nudge"
+},
+"Paint Blend": {
+"catalog": "Paint",
+"file": "Paint Blend"
+},
+"Paint Hard": {
+"catalog": "Paint",
+"file": "Paint Hard"
+},
+"Paint Hard Pressure": {
+"catalog": "Paint",
+"file": "Paint Hard Pressure"
+},
+"Paint Soft": {
+"catalog": "Paint",
+"file": "Paint Soft"
+},
+"Paint Soft Pressure": {
+"catalog": "Paint",
+"file": "Paint Soft Pressure"
+},
+"Paint Square": {
+"catalog": "Paint",
+"file": "Paint Square"
+},
+"Pinch Folds Cloth": {
+"catalog": "Simulation",
+"file": "Pinch Folds Cloth"
+},
+"Pinch Point Cloth": {
+"catalog": "Simulation",
+"file": "Pinch Point Cloth"
+},
+"Pinch/Magnify": {
+"catalog": "General/Transform",
+"file": "Pinch_Magnify"
+},
+"Plateau": {
+"catalog": "General/Contrast",
+"file": "Plateau"
+},
+"Pose": {
+"catalog": "General/Transform",
+"file": "Pose"
+},
+"Pull": {
+"catalog": "General/Transform",
+"file": "Pull"
+},
+"Push Cloth": {
+"catalog": "Simulation",
+"file": "Push Cloth"
+},
+"Relax Pinch": {
+"catalog": "General/Transform",
+"file": "Relax Pinch"
+},
+"Relax Slide": {
+"catalog": "General/Transform",
+"file": "Relax Slide"
+},
+"Scene Project": {
+"catalog": "General/Transform",
+"file": "Scene Project"
+},
+"Scrape Multiplane": {
+"catalog": "General/Contrast",
+"file": "Scrape Multiplane"
+},
+"Scrape/Fill": {
+"catalog": "General/Contrast",
+"file": "Scrape_Fill"
+},
+"Sharpen": {
+"catalog": "Paint",
+"file": "Sharpen"
+},
+"Smear": {
+"catalog": "Paint",
+"file": "Smear"
+},
+"Smear Multires Displacement": {
+"catalog": "General/Utilities",
+"file": "Smear Multires Displacement"
+},
+"Smooth": {
+"catalog": "General/Contrast",
+"file": "Smooth"
+},
+"Snake Hook": {
+"catalog": "General/Transform",
+"file": "Snake Hook"
+},
+"Stretch/Move Cloth": {
+"catalog": "Simulation",
+"file": "Stretch_Move Cloth"
+},
+"Thumb": {
+"catalog": "General/Transform",
+"file": "Thumb"
+},
+"Trim": {
+"catalog": "General/Contrast",
+"file": "Trim"
+},
+"Twist": {
+"catalog": "General/Transform",
+"file": "Twist"
+},
+"Twist Boundary Cloth": {
+"catalog": "Simulation",
+"file": "Twist Boundary Cloth"
+}
+}

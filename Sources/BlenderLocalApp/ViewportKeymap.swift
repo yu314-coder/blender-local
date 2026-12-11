@@ -67,6 +67,9 @@ struct ViewportKey {
         ViewportKey(chord: "ctrl+8", title: "Pan Up", menu: .view, when: navigable) { $0.pan(0, panStep) },
         ViewportKey(chord: "ctrl+2", title: "Pan Down", menu: .view, when: { !$0.editing }) { $0.pan(0, -panStep) },
         ViewportKey(chord: "f3", title: "Search", menu: .view, hidden: true, when: navigable) { $0.searchOperators() },
+        // `wm.call_menu` of SCREEN_MT_user_menu, Blender's Q.
+        ViewportKey(chord: "q", title: "Quick Favorites", menu: .view, hidden: true, when: navigable) { $0.quickFavorites() },
+        ViewportKey(chord: "ctrl+alt+q", title: "Toggle Quad View", menu: .view, when: navigable) { $0.toggleQuadView() },
         ViewportKey(chord: "f9", title: "Adjust Last Operation", menu: .view, hidden: true, when: navigable) {
             $0.adjustLastOperation()
         },
@@ -295,9 +298,9 @@ struct ViewportKey {
         // `object.delete(use_global=True)`, Object ▸ Delete Globally. With
         // one scene in the file it deletes what Delete does.
         ViewportKey(chord: "shift+x", title: "Delete Globally", menu: .object,
-                    when: { objectMode($0) && $0.hasActiveObject && !$0.isRunning }) { $0.deleteSelected() },
+                    when: { objectMode($0) && ($0.hasActiveObject || $0.hasSelectedObjects) && !$0.isRunning }) { $0.deleteSelected() },
         ViewportKey(chord: "shift+delete", title: "Delete Globally", menu: .object, hidden: true,
-                    when: { objectMode($0) && $0.hasActiveObject && !$0.isRunning }) { $0.deleteSelected() },
+                    when: { objectMode($0) && ($0.hasActiveObject || $0.hasSelectedObjects) && !$0.isRunning }) { $0.deleteSelected() },
         ViewportKey(chord: "shift+r", title: "Repeat Last", menu: .object, when: { $0.canRepeatLast() && !$0.isRunning }) {
             $0.repeatLast()
         },
@@ -335,7 +338,17 @@ struct ViewportKey {
         meshMenu("ctrl+g", "Vertex Groups", .vertexGroups),
         // `view3d.edit_mesh_extrude_move_normal`: here the Extrude row the
         // toolbar has, along the normals.
-        mesh("e", .extrude),
+        // With no face selected it is the selection's own extrude and Move:
+        // a vertex drawn out into an edge, an edge into a face (the Skin
+        // modifier's way of working; a tester asked, December 9).
+        ViewportKey(chord: "e", title: LastOperator.Mesh.extrude.menuLabel, menu: .mesh,
+                    when: { meshEdit($0) && !$0.isRunning }) {
+            if let counts = $0.selectedElements(), counts.faces == 0 {
+                $0.extrudeMove(.context)
+            } else {
+                $0.mesh(.extrude)
+            }
+        },
         meshMenu("alt+e", "Extrude", .extrude),
         mesh("f", .fillFace),
         meshMenu("m", "Merge", .merge),

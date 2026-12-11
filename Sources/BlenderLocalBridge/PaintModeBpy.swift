@@ -72,9 +72,13 @@ public struct PaintModeState: Decodable, Equatable, Sendable {
     public var groups: Int?
     public var colorAttribute: String?
     public var undoStack: Int?
+    /// Blender's Options, Symmetry and brush Advanced checkboxes for the
+    /// mode: section, key, Blender's name, on (`_blenderkit_vwpaint.options`).
+    public var options: [PaintOption]?
 
     enum CodingKeys: String, CodingKey {
         case real, mode, object, essentials, brush, region, tool, size, strength, weight, color, group, groups
+        case options
         case blend, blends
         case brushType = "brush_type", strokeMethod = "stroke_method", groupLocked = "group_locked"
         case colorAttribute = "color_attribute", undoStack = "undo_stack"
@@ -93,6 +97,23 @@ public struct PaintModeState: Decodable, Equatable, Sendable {
     /// The last line of `text` that decodes.
     public static func parse(_ text: String) -> PaintModeState? {
         SculptJSON.last(PaintModeState.self, in: text)
+    }
+}
+
+/// One checkbox of the paint header's Options menu, sent as a row of four.
+public struct PaintOption: Decodable, Equatable, Sendable, Identifiable {
+    public var section: String
+    public var key: String
+    public var name: String
+    public var on: Bool
+    public var id: String { key }
+
+    public init(from decoder: Decoder) throws {
+        var row = try decoder.unkeyedContainer()
+        section = try row.decode(String.self)
+        key = try row.decode(String.self)
+        name = try row.decode(String.self)
+        on = try row.decode(Bool.self)
     }
 }
 
@@ -155,6 +176,10 @@ public enum PaintModeBpy {
 
     public static func setBlend(_ identifier: String) -> String {
         module + "_blenderkit_vwpaint.set_blend(\(Bpy.quote(identifier)))"
+    }
+
+    public static func setOption(_ key: String, _ on: Bool) -> String {
+        module + "_blenderkit_vwpaint.set_option(\(Bpy.quote(key)), \(on ? "True" : "False"))"
     }
 
     /// `rgb` in sRGB, as the colour picker gives it: Blender's module holds

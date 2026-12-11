@@ -9,7 +9,7 @@ import SwiftUI
 /// no hover to reveal what an icon means.
 enum PropertiesTab: String, CaseIterable, Identifiable {
     case tool, render, output, viewLayer, scene, world
-    case object, modifiers, particles, physics, constraints, data, material
+    case object, modifiers, particles, physics, constraints, data, bone, boneConstraints, material
 
     var id: String { rawValue }
 
@@ -27,6 +27,8 @@ enum PropertiesTab: String, CaseIterable, Identifiable {
         case .physics:     return "Physics"
         case .constraints: return "Constraints"
         case .data:        return "Data"
+        case .bone:        return "Bone"
+        case .boneConstraints: return "Bone Constraints"
         case .material:    return "Material"
         }
     }
@@ -45,6 +47,8 @@ enum PropertiesTab: String, CaseIterable, Identifiable {
         case .physics:     return "atom"
         case .constraints: return "link"
         case .data:        return "triangle"
+        case .bone:        return "capsule.portrait"
+        case .boneConstraints: return "personalhotspot"
         case .material:    return "circle.righthalf.filled"
         }
     }
@@ -54,7 +58,7 @@ enum PropertiesTab: String, CaseIterable, Identifiable {
     var accent: Color {
         switch self {
         case .object, .modifiers, .constraints, .physics, .particles: return BTheme.active
-        case .data:      return Color(hex: 0x7BC629)
+        case .data, .bone, .boneConstraints: return Color(hex: 0x7BC629)
         case .material:  return Color(hex: 0xE5486A)
         default:         return BTheme.textDim
         }
@@ -65,7 +69,7 @@ enum PropertiesTab: String, CaseIterable, Identifiable {
         // Constraints since round 4, group 7: Blender's Object Constraints.
         // Render, Output and World since November 9 (RenderPropertiesTabs.swift).
         case .render, .output, .scene, .world,
-             .object, .modifiers, .constraints, .data, .material: return true
+             .object, .modifiers, .constraints, .data, .bone, .boneConstraints, .material: return true
         default: return false
         }
     }
@@ -78,10 +82,28 @@ enum PropertiesTab: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Whether Blender lists the tab for an active object of this type; with
+    /// no active object every tab stays, greyed out.
+    func applies(to type: String?) -> Bool {
+        guard let type else { return self != .bone && self != .boneConstraints }
+        switch self {
+        case .bone, .boneConstraints:
+            return type == "ARMATURE"
+        case .modifiers:
+            return ["MESH", "CURVE", "SURFACE", "FONT", "LATTICE", "GREASEPENCIL", "VOLUME",
+                    "POINTCLOUD", "CURVES"].contains(type)
+        case .material:
+            return ["MESH", "CURVE", "SURFACE", "FONT", "META", "GREASEPENCIL", "VOLUME",
+                    "POINTCLOUD", "CURVES"].contains(type)
+        default:
+            return true
+        }
+    }
+
     /// Tabs that only make sense with something selected.
     var needsActiveObject: Bool {
         switch self {
-        case .object, .modifiers, .data, .material, .constraints, .physics, .particles:
+        case .object, .modifiers, .data, .bone, .boneConstraints, .material, .constraints, .physics, .particles:
             return true
         default:
             return false
@@ -100,8 +122,14 @@ enum PropertiesTab: String, CaseIterable, Identifiable {
 struct PropertiesTabColumn: View {
     @Binding var selection: PropertiesTab
     var hasActiveObject: Bool
+    /// Blender's type of the active object ("MESH", "ARMATURE"…), which
+    /// decides its tabs: Bone for an armature alone, Modifiers and Material
+    /// only for the types that take them (`buttons_context.cc`).
+    var activeType: String?
 
-    private var tabs: [PropertiesTab] { PropertiesTab.allCases.filter(\.isImplemented) }
+    private var tabs: [PropertiesTab] {
+        PropertiesTab.allCases.filter { $0.isImplemented && $0.applies(to: activeType) }
+    }
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -135,10 +163,14 @@ struct PropertiesTabColumn: View {
                 Text(tab.label)
                     .font(BTheme.Font.ui(11, weight: open ? .semibold : .regular))
                     .foregroundStyle(open ? Color.white : BTheme.text.opacity(enabled ? 0.9 : 0.35))
-                    .lineLimit(1)
+                    // Two words take two lines: "Bone Constraints" on one
+                    // was a 7-point line, cut short once it was bold.
+                    .lineLimit(tab.label.contains(" ") ? 2 : 1)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(-2)
                     .minimumScaleFactor(0.7)
             }
-            .frame(width: 68, height: 56)
+            .frame(width: 68, height: tab.label.contains(" ") ? 66 : 56)
             .background(open ? BTheme.select : Color.clear,
                         in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             .contentShape(Rectangle())

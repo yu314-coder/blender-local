@@ -15,6 +15,87 @@ struct BUnavailable: View {
 }
 
 /// Blender's File menu (`TOPBAR_MT_file`).
+/// One row of File ▸ Export, for its dialog.
+struct ExportChoice: Identifiable {
+    let op: String, ext: String, label: String
+    var id: String { ext }
+    /// "glTF 2.0" from "glTF 2.0 (.glb/.gltf)".
+    var title: String { label.components(separatedBy: " (").first ?? label }
+    /// The option's name in that exporter's own panel (Blender 5.2).
+    var selectedOnlyLabel: String {
+        switch op {
+        case "wm.usd_export": return "Selection Only"
+        case "wm.obj_export", "wm.ply_export", "wm.stl_export": return "Selected Only"
+        default: return "Selected Objects"
+        }
+    }
+}
+
+/// The export dialog: what Blender's file browser asks before an export.
+/// The folder is asked next, by the Files picker.
+struct ExportDialog: View {
+    let choice: ExportChoice
+    @State var name: String
+    @State private var ending = ""
+    @State private var selectedOnly = false
+    @FocusState private var naming: Bool
+    @Environment(\.dismiss) private var dismiss
+    let export: (_ name: String, _ ending: String, _ selectedOnly: Bool) -> Void
+
+    private var shownEnding: String { ending.isEmpty ? (choice.ext == "usd" ? "usdc" : choice.ext) : ending }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("File Name") {
+                    HStack(spacing: 2) {
+                        TextField("untitled", text: $name)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .focused($naming)
+                        Text("." + shownEnding).foregroundStyle(.secondary)
+                    }
+                }
+                if choice.ext == "usd" {
+                    // Blender's exporter writes the kind of USD file the name
+                    // ends in. .usdz is the one zipped file Quick Look opens.
+                    Section("File Type") {
+                        Picker("File Type", selection: Binding(get: { shownEnding }, set: { ending = $0 })) {
+                            ForEach(BpySession.usdEndings, id: \.self) { Text("." + $0).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                }
+                Section("Include") {
+                    Toggle(choice.selectedOnlyLabel, isOn: $selectedOnly)
+                }
+                Section {
+                    Button("Export " + choice.title) { export(name, shownEnding, selectedOnly) }
+                        .frame(maxWidth: .infinity)
+                } footer: {
+                    Text("Next, choose where to save the file.")
+                }
+            }
+            .navigationTitle("Export " + choice.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        // Solid: the 3D View showing through the dialog made it hard to read.
+        .presentationBackground(Color(white: 0.11))
+        #if DEBUG
+        // `-export-dialog-focus`: the name field takes the keyboard 2 s after
+        // the dialog shows, as a tap on it does.
+        .onAppear {
+            guard ProcessInfo.processInfo.arguments.contains("-export-dialog-focus") else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { naming = true }
+        }
+        #endif
+    }
+}
+
 struct FileMenu: View {
     var scene: BKScene
     var session: BpySession
@@ -25,8 +106,16 @@ struct FileMenu: View {
     /// chosen file is held to. Nil for Open.
     @State private var importing: (label: String, op: String, exts: [String], undo: String)?
     @State private var namingSave = false
+    @State private var exportDialog: ExportChoice?
+    @State private var exportName = "untitled"
+    @State private var exportSelectedOnly = false
     @State private var saveName = "Scene"
     @State private var lastSavedURL: URL?
+    /// Why a chosen file was not read, shown over the screen: the console,
+    /// where `session.note` writes, is out of sight in Layout and on an
+    /// iPhone, so a refused file looked like nothing had happened (a 1.2
+    /// user's report, November 27).
+    @State private var fileProblem: String?
     /// Preferences (`PreferencesSheet`), which the top bar presents: its gear
     /// opens the same sheet.
     @Binding var showPreferences: Bool
@@ -73,7 +162,12 @@ struct FileMenu: View {
             Divider()
             Button("Save") { save() }
             Button("Save As…") { namingSave = true }
-            if let lastSavedURL { ShareLink("Share Saved File…", item: lastSavedURL) }
+            // The system sheets from UIKit: a ShareLink in a menu has nothing
+            // to hang its popover from on an iPad (SystemFileSheets.swift).
+            if let lastSavedURL {
+                Button("Share Saved File…") { SystemFileSheets.share(lastSavedURL) }
+                Button("Save a Copy to Files…") { SystemFileSheets.export(lastSavedURL) }
+            }
 
             Divider()
             BUnavailable("Link…")
@@ -91,9 +185,20 @@ struct FileMenu: View {
             .disabled(!session.usesRealBlender || session.isRunning)
             Menu("Export") {
                 ForEach(BpySession.exporters, id: \.ext) { exporter in
-                    Button(exporter.label) { exportModel(exporter.op, ext: exporter.ext) }
+                    // Each row opens the export dialog, as Blender's opens
+                    // its file browser: the name, the kind of USD file, what
+                    // to write, then the button that exports.
+                    Button(exporter.label) {
+                        exportName = lastSavedURL.map { $0.deletingPathExtension().lastPathComponent } ?? "untitled"
+                        exportDialog = ExportChoice(op: exporter.op, ext: exporter.ext, label: exporter.label)
+                    }
                 }
             }.disabled(!session.usesRealBlender || session.isRunning)
+            // The scene as a .usdz in Quick Look: in the room on Apple
+            // Vision Pro, in AR on an iPad or iPhone. The app's own row;
+            // Blender has none.
+            Button(SystemFileSheets.spatialPreviewTitle) { viewInSpace() }
+                .disabled(!session.usesRealBlender || session.isRunning)
 
             Divider()
             Menu("External Data") {
@@ -133,19 +238,65 @@ struct FileMenu: View {
         .menuStyle(BlenderMenuStyle())
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.data]) { result in
             switch result {
-            case .success(let url):
-                let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
-                if let format = importing { importModel(url, as: format) }
-                else { session.openDocument(url, scene: scene) }
-            case .failure(let error): session.note("Open failed: \(error.localizedDescription)")
+            case .success(let url): receive(url, as: importing)
+            case .failure(let error): problem("Open failed: \(error.localizedDescription)")
             }
         }
+        // A file sent to the app from Files or another app's share sheet.
+        .onOpenURL { url in if url.isFileURL { receive(url, as: nil) } }
+        .alert("File", isPresented: Binding(get: { fileProblem != nil }, set: { if !$0 { fileProblem = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(fileProblem ?? "") }
         .alert("Save As", isPresented: $namingSave) {
             TextField("Name", text: $saveName)
             Button("Save") { save(named: saveName) }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Save a new copy in the app's Documents folder.") }
+        .sheet(item: $exportDialog) { choice in
+            ExportDialog(choice: choice, name: exportName) { name, ending, selectedOnly in
+                exportName = name
+                exportSelectedOnly = selectedOnly
+                exportDialog = nil
+                // After the dialog has gone: the Files picker cannot come
+                // up over a sheet on its way out.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { exportModel(choice.op, ext: ending) }
+            }
+        }
+        #if DEBUG
+        // `-export-dialog glb`: the export dialog for that format, for a
+        // screenshot.
+        .onAppear {
+            let args = CommandLine.arguments
+            guard let i = args.firstIndex(of: "-export-dialog"), i + 1 < args.count,
+                  let e = BpySession.exporters.first(where: { $0.ext == args[i + 1] }) else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                exportDialog = ExportChoice(op: e.op, ext: e.ext, label: e.label)
+            }
+        }
+        #endif
+    }
+
+    private func problem(_ text: String) {
+        session.note(text)
+        fileProblem = text
+    }
+
+    /// A file chosen in the picker or sent to the app. From an Import row it
+    /// is held to that row's format. From Open… (or from outside) a .blend is
+    /// opened, and a model file is imported by the importer for its format:
+    /// Open… answered a .glb or .obj with a line in the console only.
+    private func receive(_ url: URL, as format: (label: String, op: String, exts: [String], undo: String)?) {
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        guard !session.isRunning else { problem("A script is running. Try again when it has finished."); return }
+        let ext = url.pathExtension.lowercased()
+        if let format { importModel(url, as: format); return }
+        if ext == "blend" || !session.usesRealBlender { session.openDocument(url, scene: scene); return }
+        if let known = BpySession.importFormats.first(where: { $0.exts.contains(ext) }) {
+            importModel(url, as: known); return
+        }
+        let read = BpySession.importFormats.flatMap(\.exts).map { "." + $0 }.joined(separator: ", ")
+        problem("\(url.lastPathComponent) is not a file Blender Local reads. It opens .blend files and imports \(read).")
     }
 
     /// Import runs where the menus run, not on the script thread.
@@ -161,10 +312,10 @@ struct FileMenu: View {
     private func importModel(_ url: URL, as format: (label: String, op: String, exts: [String], undo: String)) {
         let ext = url.pathExtension.lowercased()
         guard format.exts.contains(ext) else {
-            session.note("\(format.label) reads " + format.exts.map { "." + $0 }.joined(separator: " and ")
-                         + " files, and \(url.lastPathComponent) is not one."); return
+            problem("\(format.label) reads " + format.exts.map { "." + $0 }.joined(separator: " and ")
+                    + " files, and \(url.lastPathComponent) is not one."); return
         }
-        guard let bridge else { session.note("Import needs Blender."); return }
+        guard let bridge else { problem("Import needs Blender."); return }
         let before = scene.objects.count
         // The step is named after the importer, as Blender's undo history
         // names an import (`Import Wavefront OBJ`, ...).
@@ -174,16 +325,35 @@ struct FileMenu: View {
         if outcome.succeeded, scene.objects.count > before {
             session.note("Imported \(url.lastPathComponent).")
         } else {
-            session.note("Import failed: " + (outcome.error ?? "nothing arrived."))
+            problem("Import failed: " + (outcome.error ?? "nothing arrived."))
         }
     }
 
+    /// Writes the scene to a temporary .usdz with Blender's USD exporter and
+    /// opens it in Quick Look.
+    private func viewInSpace() {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("view-in-space", isDirectory: true)
+        try? FileManager.default.removeItem(at: folder)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stem = lastSavedURL.map { $0.deletingPathExtension().lastPathComponent } ?? "Scene"
+        guard let url = session.exportModel("wm.usd_export", ext: "usdz", name: stem, in: folder) else {
+            session.note("\(SystemFileSheets.spatialPreviewTitle) could not write the scene as USDZ. See the console for the Blender error.")
+            return
+        }
+        SystemFileSheets.preview(url)
+    }
+
     private func exportModel(_ op: String, ext: String) {
-        guard let url = session.exportModel(op, ext: ext) else {
+        // No folders in a name, and Blender's "untitled" for an empty one.
+        let typed = exportName.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
+        let stem = typed.isEmpty ? "untitled" : typed
+        guard let url = session.exportModel(op, ext: ext, name: stem, selectedOnly: exportSelectedOnly) else {
             session.note("Export failed. See the console for the Blender error."); return
         }
         lastSavedURL = url
-        session.note("Exported \(url.lastPathComponent). Use File > Share Saved File to export it from the app.")
+        // Where to put it, asked at once, as Blender's export asks for a path.
+        SystemFileSheets.export(url)
+        session.note("Exported \(url.lastPathComponent). Choose where to save it; it is also kept in the app's folder in Files.")
     }
 
     /// File > New: Blender's startup scene, in the app's own screen.

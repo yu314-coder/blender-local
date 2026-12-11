@@ -10,6 +10,15 @@ import simd
 struct NavigationGizmo: View {
     var camera: ViewportCamera
     var onPick: (ViewportCamera.Viewpoint) -> Void
+    /// A drag on the gizmo turns the view, as dragging Blender's does
+    /// (`VIEW3D_GT_navigate_rotate`): the points moved since the last call.
+    /// It is the one-finger way to orbit where a drag in the view is a brush
+    /// stroke (Sculpt Mode, the paint modes), and the only way with one
+    /// pinch on Apple Vision Pro.
+    var onOrbit: ((CGFloat, CGFloat) -> Void)? = nil
+    var onOrbitEnded: (() -> Void)? = nil
+
+    @State private var dragged: CGSize?
 
     // A finger's balls: 24 points across (Blender draws them for a pointer,
     // at a third of that), on a ring that keeps them apart.
@@ -54,7 +63,13 @@ struct NavigationGizmo: View {
             ForEach(order, id: \.self) { i in
                 let axis = Self.axes[i]
                 Button {
-                    onPick(axis.viewpoint)
+                    // The end of a drag that began on a ball is not a tap.
+                    // The axis already facing the viewer flips to its other
+                    // end, as Blender's does (a GitHub report, December 9:
+                    // a second tap on the ball in the middle did nothing).
+                    if dragged == nil {
+                        onPick(camera.axisView == axis.viewpoint ? axis.viewpoint.opposite : axis.viewpoint)
+                    }
                 } label: {
                     Circle()
                         .fill(axis.positive ? axis.colour : BTheme.header)
@@ -77,7 +92,25 @@ struct NavigationGizmo: View {
         }
         .frame(width: Self.radius * 2 + Self.ball * 2,
                height: Self.radius * 2 + Self.ball * 2)
-        .contentShape(Rectangle())
+        // Blender's disc behind the balls while the gizmo is held.
+        .background {
+            Circle().fill(.white.opacity(dragged == nil ? 0 : 0.14))
+        }
+        .contentShape(Circle())
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 6)
+                .onChanged { value in
+                    guard let onOrbit else { return }
+                    let last = dragged ?? .zero
+                    dragged = value.translation
+                    onOrbit(value.translation.width - last.width, value.translation.height - last.height)
+                }
+                .onEnded { _ in
+                    onOrbitEnded?()
+                    // After the ball's own action, which the same lift fires.
+                    DispatchQueue.main.async { dragged = nil }
+                }
+        )
     }
 
     /// World direction into the camera's view space, so the ball turns as the
@@ -103,7 +136,7 @@ struct ViewportInfoText: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(verbatim: Translation.iface((throughCamera ? "Camera " : "User ")
+            Text(verbatim: Translation.iface((throughCamera ? "Camera " : (camera.axisView?.label ?? "User") + " ")
                                              + (camera.isOrthographic ? "Orthographic" : "Perspective"))
                  + (scene.localView != nil ? " (" + Translation.iface("Local") + ")" : ""))
                 .font(BTheme.Font.ui(11))

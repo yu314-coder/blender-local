@@ -342,6 +342,10 @@ public extension BpySession {
         ("glb", "export_scene.gltf", "glTF 2.0 (.glb/.gltf)"),
     ]
 
+    /// The file endings Blender's USD exporter writes, each its own kind of
+    /// file: .usdc binary (what .usd is), .usda text, .usdz one zipped file.
+    public static let usdEndings = ["usdc", "usda", "usdz", "usd"]
+
     /// File ▸ Import's rows: Blender's Import menu's label for each importer
     /// the app runs, in that menu's order (5.2.1, `TOPBAR_MT_file_import`),
     /// the extensions it reads, and its operator's name — the undo step
@@ -354,7 +358,7 @@ public extension BpySession {
     /// (Legacy)" beside its new C++ one.
     static let importFormats: [(label: String, op: String, exts: [String], undo: String)] = [
         ("Alembic (.abc)", "wm.alembic_import", ["abc"], "Import Alembic"),
-        ("Universal Scene Description (.usd*)", "wm.usd_import", ["usd", "usda", "usdc"], "Import USD"),
+        ("Universal Scene Description (.usd*)", "wm.usd_import", ["usd", "usda", "usdc", "usdz"], "Import USD"),
         ("Wavefront (.obj)", "wm.obj_import", ["obj"], "Import Wavefront OBJ"),
         ("Stanford PLY (.ply)", "wm.ply_import", ["ply"], "Import PLY"),
         ("STL (.stl)", "wm.stl_import", ["stl"], "Import STL"),
@@ -388,9 +392,18 @@ public extension BpySession {
     /// The line an exporter is run by. `print` is how the outcome comes back:
     /// a Blender operator returns a set, and `{'FINISHED'}` is the only one
     /// that means a file was written.
-    static func exportPython(_ op: String, to path: String) -> String {
-        "import bpy; print(bpy.ops.\(op)(filepath=\(Bpy.quote(path))))"
+    static func exportPython(_ op: String, to path: String, selectedOnly: Bool = false) -> String {
+        let limit = selectedOnly ? (selectedOnlyOption[op].map { ", \($0)=True" } ?? "") : ""
+        return "import bpy; print(bpy.ops.\(op)(filepath=\(Bpy.quote(path))\(limit)))"
     }
+
+    /// Each exporter's own property for writing the selected objects alone.
+    static let selectedOnlyOption = [
+        "wm.alembic_export": "selected", "wm.usd_export": "selected_objects_only",
+        "wm.obj_export": "export_selected_objects", "wm.ply_export": "export_selected_objects",
+        "wm.stl_export": "export_selected_objects", "export_scene.fbx": "use_selection",
+        "export_scene.gltf": "use_selection",
+    ]
 
     /// Runs one exporter into Documents, and returns where it went.
     ///
@@ -401,12 +414,14 @@ public extension BpySession {
     /// temporary folder, so the user's Documents never see its file.
     func exportModel(_ op: String, ext: String,
                      name: String = "Export-" + UUID().uuidString,
+                     selectedOnly: Bool = false,
                      in folder: URL = SceneDocument.documentsURL) -> URL? {
         let url = folder.appendingPathComponent(name + "." + ext)
         // An exporter is Blender's seconds on a big scene, on the main thread
         // (it polls for the window): kept turning, and the top bar says so.
         let label = Self.exporters.first { $0.op == op }.map { "Exporting " + $0.label } ?? "Exporting"
-        let result = captureKeepingResponsive(Self.exportPython(op, to: url.path), label: label)
+        let result = captureKeepingResponsive(Self.exportPython(op, to: url.path, selectedOnly: selectedOnly),
+                                              label: label)
         guard result?.contains("FINISHED") == true,
               let size = try? FileManager.default
                   .attributesOfItem(atPath: url.path)[.size] as? Int, size > 0

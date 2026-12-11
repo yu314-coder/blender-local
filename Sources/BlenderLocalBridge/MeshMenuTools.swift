@@ -50,6 +50,35 @@ public enum MeshMenuTools {
     /// menu's row is drawn by the operator's own name).
     public static let extrudeToCursor = "Extrude to Cursor or Add"
 
+    /// Blender's extrudes that hand over to Move: E in Edit Mode
+    /// (`view3d.edit_mesh_extrude_move_normal`, which extrudes what the
+    /// selection is: lone vertices into edges, edges into faces, faces as a
+    /// region), and the Extrude menu's Extrude Edges and Extrude Vertices
+    /// (`mesh.extrude_edges_move`, `mesh.extrude_vertices_move`). Each is a
+    /// macro of an extrude and `transform.translate`: the app runs the extrude
+    /// and starts its own Move (G) on what it made. As in Blender, cancelling
+    /// the Move leaves the extruded geometry where it was made.
+    public enum ExtrudeMove: String, CaseIterable, Sendable {
+        case context, edges, vertices
+
+        /// The row's label, and the undo step's name.
+        public var label: String {
+            switch self {
+            case .context:  return "Extrude Region and Move"
+            case .edges:    return "Extrude Edges"
+            case .vertices: return "Extrude Vertices"
+            }
+        }
+
+        public var python: String {
+            switch self {
+            case .context:  return "bpy.ops.mesh.extrude_context()"
+            case .edges:    return "bpy.ops.mesh.extrude_edges_indiv()"
+            case .vertices: return "bpy.ops.mesh.extrude_verts_indiv()"
+            }
+        }
+    }
+
     /// Blender's operator has an invoke and no exec, so Blender shows no redo
     /// panel for it (the panel only appears for an operator it can run again,
     /// `WM_operator_repeat_check`), and neither does the app: it is run once,

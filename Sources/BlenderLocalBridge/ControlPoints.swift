@@ -41,6 +41,8 @@ public struct ControlCage: Equatable, Sendable {
     public static let selectedFlag: UInt8 = 1
     public static let hiddenFlag: UInt8 = 2
     public static let polygonFlag: UInt8 = 64
+    /// An end of a bone (`_blenderkit_bones.cage`).
+    public static let boneFlag: UInt8 = 128
 
     /// In the object's own space.
     public var positions: [SIMD3<Float>]
@@ -90,7 +92,39 @@ public struct ControlCage: Equatable, Sendable {
 
     /// Whether the cage is a lattice's: no handle and no control polygon.
     public var isLattice: Bool {
-        !flags.contains { $0 & Self.polygonFlag != 0 || ($0 >> 2) & 3 != 0 }
+        !isBones && !flags.contains { $0 & Self.polygonFlag != 0 || ($0 >> 2) & 3 != 0 }
+    }
+
+    /// Whether the cage is an armature's: two points a bone, a line between.
+    public var isBones: Bool { flags.first.map { $0 & Self.boneFlag != 0 } ?? false }
+
+    /// The bone whose line is nearest `point` within `radius`, as both its
+    /// ends: Blender's click on a bone's body selects the bone.
+    public func pickBone(at point: CGPoint, model: simd_float4x4, viewProjection: simd_float4x4,
+                         size: CGSize, radius: CGFloat) -> Set<Int> {
+        guard isBones else { return [] }
+        let screen = screenPoints(model: model, viewProjection: viewProjection, size: size)
+        var near: [(a: Int, b: Int, distance: CGFloat)] = []
+        for e in stride(from: 0, to: lines.count - 1, by: 2) {
+            let a = Int(lines[e]), b = Int(lines[e + 1])
+            guard let p = screen[a], let q = screen[b] else { continue }
+            let dx = q.x - p.x, dy = q.y - p.y
+            let length = dx * dx + dy * dy
+            let t = length > 0 ? max(0, min(1, ((point.x - p.x) * dx + (point.y - p.y) * dy) / length)) : 0
+            let d = hypot(p.x + t * dx - point.x, p.y + t * dy - point.y)
+            if d <= radius { near.append((a, b, d)) }
+        }
+        guard let least = near.map(\.distance).min() else { return [] }
+        // Bones lying on one another (a bone just added over the first) are
+        // equally near: a tap takes the one after the selected one, as
+        // Blender's repeated click cycles through what is under the cursor.
+        let tied = near.filter { $0.distance <= least + 1 }
+        let chosen = selected
+        if let at = tied.lastIndex(where: { chosen.contains($0.a) && chosen.contains($0.b) }) {
+            let next = tied[(at + 1) % tied.count]
+            return [next.a, next.b]
+        }
+        return [tied[0].a, tied[0].b]
     }
 
     /// What a tap on point `i` selects. Blender's click on a Bézier knot
@@ -293,6 +327,8 @@ public enum ObjectDataSettings: Equatable, Sendable {
     case lattice(LatticeSettings)
     /// A text object's (round 4, group 8): `_blenderkit_text.record`.
     case text(TextSettings)
+    /// An armature's: `_blenderkit_bones.record`.
+    case armature(ArmatureSettings)
 
     /// Nil for a type with no such settings or a record that does not parse.
     public static func parse(type: String, record: String) -> ObjectDataSettings? {
@@ -330,6 +366,28 @@ public enum ObjectDataSettings: Equatable, Sendable {
                                             resolutionEditable: values["points_editable"] != "0"))
         case "FONT":
             return TextSettings.parse(values).map(ObjectDataSettings.text)
+        case "ARMATURE":
+            guard let display = values["display_type"], let position = values["pose_position"] else { return nil }
+            var armature = ArmatureSettings(displayType: display, posePosition: position,
+                                            showNames: values["show_names"] == "1",
+                                            showAxes: values["show_axes"] == "1",
+                                            bones: int("bones") ?? 0, posing: values["posing"] == "1",
+                                            activeBone: values["active"] ?? "")
+            armature.inFront = values["show_in_front"] == "1"
+            for (key, value) in values where key.hasPrefix("opt.") {
+                armature.options[String(key.dropFirst(4))] = value == "1"
+            }
+            armature.activeCollection = values["active_collection"] ?? ""
+            armature.collections = (values["collections"] ?? "").split(separator: "\t").compactMap { entry in
+                let parts = entry.split(separator: "\u{1f}", omittingEmptySubsequences: false).map(String.init)
+                guard parts.count == 4 else { return nil }
+                return BoneCollection(name: parts[0], visible: parts[1] == "1", solo: parts[2] == "1",
+                                      holdsActiveBone: parts[3] == "1")
+            }
+            armature.shownNames = (values["shown_names"] ?? "").split(separator: "\t").map(String.init)
+            armature.pointsPerBone = max(int("bone_points") ?? 6, 1)
+            armature.bone = BoneSettings.parse(values)
+            return .armature(armature)
         default:
             return nil
         }
@@ -369,6 +427,128 @@ public struct CurveSettings: Equatable, Sendable {
         dimensions == "2D"
             ? [("NONE", "None"), ("BACK", "Back"), ("FRONT", "Front"), ("BOTH", "Both")]
             : [("FULL", "Full"), ("BACK", "Back"), ("FRONT", "Front"), ("HALF", "Half")]
+    }
+}
+
+public extension BKObject {
+    /// An armature's bones by name: the active one's full list when it has
+    /// one (`BoneSettings.names`), else the bones drawn.
+    var boneNames: [String] {
+        guard case .armature(let armature)? = dataSettings else { return [] }
+        if let names = armature.bone?.names, !names.isEmpty { return names }
+        return armature.shownNames
+    }
+
+    /// The bone whose constraints the Bone Constraints tab shows: the active
+    /// bone of an armature in Pose Mode.
+    var constrainedBone: String? {
+        guard case .armature(let armature)? = dataSettings, armature.posing, !armature.activeBone.isEmpty
+        else { return nil }
+        return armature.activeBone
+    }
+}
+
+public struct ArmatureSettings: Equatable, Sendable {
+    /// OCTAHEDRAL, STICK, BBONE, ENVELOPE or WIRE.
+    public var displayType: String
+    /// POSE or REST.
+    public var posePosition: String
+    public var showNames: Bool
+    public var showAxes: Bool
+    public var bones: Int
+    public var posing: Bool
+    public var activeBone: String
+    /// The object's In Front, which Blender shows in this panel too.
+    public var inFront = false
+    /// The header's Options: `use_mirror_x` (Edit Mode's X-Axis Mirror),
+    /// `pose.use_mirror_x`, `pose.use_auto_ik`.
+    public var options: [String: Bool] = [:]
+    /// Blender's bone collections, in its order, and the active one's name.
+    public var collections: [BoneCollection] = []
+    public var activeCollection = ""
+    /// The bones drawn, in the wire's order, and the wire's points for each:
+    /// where Names puts its labels.
+    public var shownNames: [String] = []
+    public var pointsPerBone = 6
+    /// The active bone, for the Bone tab; nil with none.
+    public var bone: BoneSettings?
+
+    public init(displayType: String, posePosition: String, showNames: Bool, showAxes: Bool,
+                bones: Int, posing: Bool, activeBone: String) {
+        self.displayType = displayType; self.posePosition = posePosition
+        self.showNames = showNames; self.showAxes = showAxes
+        self.bones = bones; self.posing = posing; self.activeBone = activeBone
+    }
+}
+
+/// One of an armature's bone collections, as the Data tab lists them.
+public struct BoneCollection: Equatable, Sendable, Identifiable {
+    public var name: String
+    public var visible: Bool
+    public var solo: Bool
+    /// The active bone is assigned to it (Blender's dot beside the name).
+    public var holdsActiveBone: Bool
+    public var id: String { name }
+}
+
+/// The active bone as the Bone tab shows it (`_blenderkit_bones.record`).
+public struct BoneSettings: Equatable, Sendable {
+    /// Edit Mode: Head, Tail and Roll are shown; otherwise the pose channels.
+    public var editing = false
+    public var names: [String] = []
+    public var parent = ""
+    public var connected = false
+    public var deform = true
+    public var length: Float = 0
+    public var head = SIMD3<Float>(repeating: 0)
+    public var tail = SIMD3<Float>(repeating: 0)
+    public var roll: Float = 0
+    public var location = SIMD3<Float>(repeating: 0)
+    /// QUATERNION, AXIS_ANGLE or an Euler order.
+    public var rotationMode = "QUATERNION"
+    /// Three values for an Euler order, four otherwise (W first).
+    public var rotation: [Float] = []
+    public var scale = SIMD3<Float>(repeating: 1)
+    /// The other rows of the tab, by Blender's property name
+    /// (`use_inherit_rotation`, `envelope_distance`, `lock_location` as
+    /// "1,0,0"): present only when this Blender has the property.
+    public var extras: [String: String] = [:]
+
+    public func flag(_ key: String) -> Bool? { extras[key].map { $0 == "1" } }
+    public func number(_ key: String) -> Float? { extras[key].flatMap { Float($0) } }
+    public func locks(_ key: String) -> [Bool]? {
+        guard let value = extras[key] else { return nil }
+        let parts = value.split(separator: ",").map { $0 == "1" }
+        return parts.count == 3 ? parts : nil
+    }
+
+    public init() {}
+
+    static func parse(_ values: [String: String]) -> BoneSettings? {
+        guard let editing = values["bone_editing"] else { return nil }
+        func list(_ key: String) -> [Float] {
+            (values[key] ?? "").split(separator: ",").compactMap { Float($0) }
+        }
+        func vector(_ key: String, _ fallback: Float) -> SIMD3<Float> {
+            let v = list(key)
+            return v.count == 3 ? SIMD3(v[0], v[1], v[2]) : SIMD3(repeating: fallback)
+        }
+        var bone = BoneSettings()
+        bone.editing = editing == "1"
+        bone.names = (values["bone_names"] ?? "").split(separator: "\t").map(String.init)
+        bone.parent = values["bone_parent"] ?? ""
+        bone.connected = values["bone_connect"] == "1"
+        bone.deform = values["bone_deform"] != "0"
+        bone.length = values["bone_length"].flatMap(Float.init) ?? 0
+        bone.head = vector("bone_head", 0)
+        bone.tail = vector("bone_tail", 0)
+        bone.roll = values["bone_roll"].flatMap(Float.init) ?? 0
+        bone.location = vector("bone_location", 0)
+        bone.rotationMode = values["bone_rotation_mode"] ?? "QUATERNION"
+        bone.rotation = list("bone_rotation")
+        bone.scale = vector("bone_scale", 1)
+        for (key, value) in values where key.hasPrefix("bx.") { bone.extras[String(key.dropFirst(3))] = value }
+        return bone
     }
 }
 
@@ -560,6 +740,214 @@ public enum PointsBpy {
         label: "Switch Direction", python: "bpy.ops.curve.switch_direction()",
         undo: "Switch Direction", refusal: "Switch Direction needs a selected point")
 
+    // MARK: the Armature and Pose menus
+
+    /// Extrude in place, as E does before the mouse moves: the new bone's
+    /// tail sits on the old and is selected, and the Move tool takes it.
+    public static let extrudeBone = Command(
+        label: "Extrude",
+        python: "bpy.ops.armature.extrude_move(ARMATURE_OT_extrude={\"forked\": False}, "
+            + "TRANSFORM_OT_translate={\"value\": (0, 0, 0)})",
+        undo: "Extrude", refusal: "Extrude needs a selected bone end", changesPoints: true)
+
+    public static let addBone = Command(
+        label: "Single Bone", python: "bpy.ops.armature.bone_primitive_add()",
+        undo: "Add Bone", refusal: "Add Bone works in an armature's Edit Mode",
+        needsSelection: false, changesPoints: true)
+
+    public static let duplicateBones = Command(
+        label: "Duplicate", python: "bpy.ops.armature.duplicate_move()",
+        undo: "Duplicate", refusal: "Duplicate needs a selected bone", changesPoints: true)
+
+    public static func subdivideBones(cuts: Int) -> Command {
+        Command(label: cuts == 1 ? "1 Cut" : "\(cuts) Cuts",
+                python: "bpy.ops.armature.subdivide(number_cuts=\(cuts))", undo: "Subdivide",
+                refusal: "Subdivide needs a selected bone", changesPoints: true)
+    }
+
+    public static let deleteBones = Command(
+        label: "Bones", python: "bpy.ops.armature.delete(confirm=False)", undo: "Delete Selected Bone(s)",
+        refusal: "No bone is selected to delete", changesPoints: true)
+
+    public static let dissolveBones = Command(
+        label: "Dissolve Bones", python: "bpy.ops.armature.dissolve()", undo: "Dissolve Selected Bone(s)",
+        refusal: "Dissolve needs a selected bone", changesPoints: true)
+
+    public static let switchBoneDirection = Command(
+        label: "Switch Direction", python: "bpy.ops.armature.switch_direction()",
+        undo: "Switch Direction", refusal: "Switch Direction needs a selected bone", changesPoints: true)
+
+    public static let symmetrizeBones = Command(
+        label: "Symmetrize", python: "bpy.ops.armature.symmetrize()",
+        undo: "Symmetrize", refusal: "Symmetrize needs selected bones named with a side (.L or .R)",
+        changesPoints: true)
+
+    /// Armature ▸ Parent ▸ Make: Connected or Keep Offset, to the active bone.
+    public static func boneParent(connected: Bool) -> Command {
+        Command(label: connected ? "Connected" : "Keep Offset",
+                python: "bpy.ops.armature.parent_set(type='\(connected ? "CONNECTED" : "OFFSET")')",
+                undo: "Make Parent", refusal: "Make Parent needs two bones selected, the parent last",
+                changesPoints: true)
+    }
+
+    public static func boneParentClear(disconnect: Bool) -> Command {
+        Command(label: disconnect ? "Disconnect Bone" : "Clear Parent",
+                python: "bpy.ops.armature.parent_clear(type='\(disconnect ? "DISCONNECT" : "CLEAR")')",
+                undo: "Clear Parent", refusal: "Clear Parent needs a selected bone with a parent",
+                changesPoints: true)
+    }
+
+    /// `armature.calculate_roll`'s types, in the Recalculate Roll menu's
+    /// order and groups. View Axis needs the 3D View's own region and is left out.
+    public static let boneRollTypes: [[(identifier: String, label: String)]] = [
+        [("POS_X", "Local +X Tangent"), ("POS_Z", "Local +Z Tangent"),
+         ("GLOBAL_POS_X", "Global +X Axis"), ("GLOBAL_POS_Y", "Global +Y Axis"), ("GLOBAL_POS_Z", "Global +Z Axis")],
+        [("NEG_X", "Local -X Tangent"), ("NEG_Z", "Local -Z Tangent"),
+         ("GLOBAL_NEG_X", "Global -X Axis"), ("GLOBAL_NEG_Y", "Global -Y Axis"), ("GLOBAL_NEG_Z", "Global -Z Axis")],
+        [("ACTIVE", "Active Bone"), ("CURSOR", "Cursor")],
+    ]
+
+    public static func recalculateRoll(_ type: String, label: String) -> Command {
+        Command(label: label, python: "bpy.ops.armature.calculate_roll(type='\(type)')",
+                undo: "Recalculate Roll", refusal: "Recalculate Roll needs a selected bone")
+    }
+
+    public static let clearRoll = Command(
+        label: "Clear Roll", python: "bpy.ops.armature.roll_clear()",
+        undo: "Clear Roll", refusal: "Clear Roll needs a selected bone")
+
+    public static let fillBones = Command(
+        label: "Fill Between Joints", python: "bpy.ops.armature.fill()", undo: "Fill Between Joints",
+        refusal: "Fill Between Joints needs one or two bone ends selected", changesPoints: true)
+
+    public static let splitBones = Command(
+        label: "Split", python: "bpy.ops.armature.split()", undo: "Split",
+        refusal: "Split needs a selected bone")
+
+    public static let separateBones = Command(
+        label: "Separate Bones", python: "bpy.ops.armature.separate()", undo: "Separate Bones",
+        refusal: "Separate Bones needs a selected bone", changesPoints: true)
+
+    /// Armature ▸ Names: `armature.autoside_names` by axis, and Flip Names.
+    public static let autoNameAxes: [(identifier: String, label: String)] = [
+        ("XAXIS", "Auto-Name Left/Right"), ("YAXIS", "Auto-Name Front/Back"), ("ZAXIS", "Auto-Name Top/Bottom"),
+    ]
+
+    public static func autoName(_ axis: String, label: String) -> Command {
+        Command(label: label, python: "bpy.ops.armature.autoside_names(type='\(axis)')",
+                undo: "Auto-Name by Axis", refusal: "Auto-Name needs a selected bone")
+    }
+
+    public static let flipBoneNames = Command(
+        label: "Flip Names", python: "bpy.ops.armature.flip_names()",
+        undo: "Flip Names", refusal: "Flip Names needs a selected bone")
+
+    /// The Select menu's rows on bones (`VIEW3D_MT_select_edit_armature`,
+    /// `VIEW3D_MT_select_pose`), each Blender's operator with its undo name.
+    public static func boneSelectRows(posing: Bool) -> [[(label: String, python: String, undo: String)]] {
+        let ops = "bpy.ops.\(posing ? "pose" : "armature")"
+        var rows: [[(label: String, python: String, undo: String)]] = []
+        if !posing {
+            rows.append([("More", "\(ops).select_more()", "Select More"),
+                         ("Less", "\(ops).select_less()", "Select Less")])
+        }
+        rows.append([("Mirror", "\(ops).select_mirror(extend=False)", posing ? "Select Mirror" : "Mirror Select")])
+        rows.append([("Linked", "\(ops).select_linked()", posing ? "Select Connected" : "Select Linked All")])
+        rows.append([("Parent", "\(ops).select_hierarchy(direction='PARENT', extend=False)", "Select Hierarchy"),
+                     ("Child", "\(ops).select_hierarchy(direction='CHILD', extend=False)", "Select Hierarchy"),
+                     ("Extend Parent", "\(ops).select_hierarchy(direction='PARENT', extend=True)", "Select Hierarchy"),
+                     ("Extend Child", "\(ops).select_hierarchy(direction='CHILD', extend=True)", "Select Hierarchy")])
+        if posing {
+            rows.append([("Constraint Target", "\(ops).select_constraint_target()", "Select Constraint Target")])
+        }
+        return rows
+    }
+
+    /// Select ▸ Similar in an armature's Edit Mode (`armature.select_similar`)
+    /// and Select ▸ Grouped in Pose Mode (`pose.select_grouped`).
+    public static func boneSelectSimilar(posing: Bool) -> [(label: String, python: String, undo: String)] {
+        if posing {
+            return [("COLLECTION", "Collection"), ("COLOR", "Color"), ("KEYINGSET", "Keying Set"),
+                    ("CHILDREN", "Children"), ("CHILDREN_IMMEDIATE", "Immediate Children"),
+                    ("PARENT", "Parents"), ("SIBLINGS", "Siblings")].map {
+                ($0.1, "bpy.ops.pose.select_grouped(type='\($0.0)')", "Select Grouped")
+            }
+        }
+        return [("CHILDREN", "Children"), ("CHILDREN_IMMEDIATE", "Immediate Children"), ("SIBLINGS", "Siblings"),
+                ("LENGTH", "Length"), ("DIRECTION", "Direction (Y Axis)"), ("PREFIX", "Prefix"), ("SUFFIX", "Suffix"),
+                ("BONE_COLLECTION", "Bone Collection"), ("COLOR", "Color"), ("SHAPE", "Shape")].map {
+            ($0.1, "bpy.ops.armature.select_similar(type='\($0.0)')", "Select Similar")
+        }
+    }
+
+    /// The Pose menu's rows that are one operator each (`VIEW3D_MT_pose`),
+    /// by submenu, with Blender's labels and undo names.
+    public typealias PoseRow = (label: String, python: String, undo: String)
+    public static let poseApply: [PoseRow] = [
+        ("Apply Pose as Rest Pose", "bpy.ops.pose.armature_apply(selected=False)", "Apply Pose as Rest Pose"),
+        ("Apply Selected as Rest Pose", "bpy.ops.pose.armature_apply(selected=True)", "Apply Pose as Rest Pose"),
+        ("Apply Visual Transform to Pose", "bpy.ops.pose.visual_transform_apply()", "Apply Visual Transform to Pose"),
+    ]
+    public static let poseCopyPaste: [PoseRow] = [
+        ("Copy Pose", "bpy.ops.pose.copy()", "Copy Pose"),
+        ("Paste Pose", "bpy.ops.pose.paste(flipped=False)", "Paste Pose"),
+        ("Paste Pose Flipped", "bpy.ops.pose.paste(flipped=True)", "Paste Pose"),
+    ]
+    public static let posePropagate: [PoseRow] = [
+        ("To Next Keyframe", "bpy.ops.pose.propagate(mode='NEXT_KEY')", "Propagate Pose"),
+        ("To Last Keyframe (Make Cyclic)", "bpy.ops.pose.propagate(mode='LAST_KEY')", "Propagate Pose"),
+        ("On Selected Keyframes", "bpy.ops.pose.propagate(mode='SELECTED_KEYS')", "Propagate Pose"),
+        ("On Selected Markers", "bpy.ops.pose.propagate(mode='SELECTED_MARKERS')", "Propagate Pose"),
+    ]
+    public static let poseIK: [PoseRow] = [
+        ("Add IK to Bone", "bpy.ops.pose.ik_add(with_targets=True)", "Add IK to Bone"),
+        ("Clear IK", "bpy.ops.pose.ik_clear()", "Remove IK"),
+    ]
+    public static let poseConstraints: [PoseRow] = [
+        ("Copy Constraints to Selected Bones", "bpy.ops.pose.constraints_copy()", "Copy Constraints to Selected Bones"),
+        ("Clear Pose Constraints", "bpy.ops.pose.constraints_clear()", "Clear Pose Constraints"),
+    ]
+    public static let poseNames: [PoseRow] = [
+        ("Auto-Name Left/Right", "bpy.ops.pose.autoside_names(axis='XAXIS')", "Auto-Name by Axis"),
+        ("Auto-Name Front/Back", "bpy.ops.pose.autoside_names(axis='YAXIS')", "Auto-Name by Axis"),
+        ("Auto-Name Top/Bottom", "bpy.ops.pose.autoside_names(axis='ZAXIS')", "Auto-Name by Axis"),
+        ("Flip Names", "bpy.ops.pose.flip_names()", "Flip Names"),
+    ]
+    public static let poseFlipQuats: PoseRow =
+        ("Flip Quats", "bpy.ops.pose.quaternions_flip()", "Flip Quats")
+    public static let poseResetUnkeyed: PoseRow =
+        ("Reset Unkeyed", "bpy.ops.pose.user_transforms_clear()", "Clear User Transforms")
+
+    /// Pose ▸ Clear Transform's rows.
+    public static let poseClears: [(label: String, python: String, undo: String)] = [
+        ("All", "bpy.ops.pose.transforms_clear()", "Clear Pose Transforms"),
+        ("Location", "bpy.ops.pose.loc_clear()", "Clear Pose Location"),
+        ("Rotation", "bpy.ops.pose.rot_clear()", "Clear Pose Rotation"),
+        ("Scale", "bpy.ops.pose.scale_clear()", "Clear Pose Scale"),
+    ]
+
+    /// Pose ▸ Animation ▸ Insert Keyframe's kinds.
+    public static let poseKeyKinds = ["Location", "Rotation", "Scale", "LocRotScale"]
+    public static func poseInsertKeyframe(_ kind: String) -> String {
+        "__import__('_blenderkit_bones').insert_keyframe('\(kind)')"
+    }
+
+    public static let applyPose = "bpy.ops.pose.armature_apply(selected=False)"
+
+    /// Select All, None and Invert on bones.
+    public static func selectAllBones(_ action: String, posing: Bool) -> String {
+        "bpy.ops.\(posing ? "pose" : "armature").select_all(action='\(action)')"
+    }
+
+    public static func showHideBones(_ what: Bpy.ShowHide, posing: Bool) -> String {
+        let ops = "bpy.ops.\(posing ? "pose" : "armature")"
+        switch what {
+        case .hideSelected:   return "\(ops).hide(unselected=False)"
+        case .hideUnselected: return "\(ops).hide(unselected=True)"
+        case .reveal:         return "\(ops).reveal()"
+        }
+    }
+
     /// Select All, None and Invert in curve or lattice Edit Mode.
     public static func selectAll(_ action: String, lattice: Bool) -> String {
         "bpy.ops.\(lattice ? "lattice" : "curve").select_all(action='\(action)')"
@@ -598,6 +986,27 @@ public enum PointsBpy {
     /// its modifiers had been priced (two Arrays at 64 on a Bézier curve,
     /// 53,248 vertices, then 18,104,320 by the app's own count). A lattice's
     /// settings make no mesh, and pass.
+    /// One field of the Bone tab, on the armature's active bone.
+    public static func setBone(_ property: String, to value: String, object name: String) -> String {
+        "import _blenderkit_bones\n_blenderkit_bones.set_bone(\(Bpy.quote(name)), \(Bpy.quote(property)), \(value))"
+    }
+
+    /// The object's own In Front.
+    public static func setInFront(_ on: Bool, object name: String) -> String {
+        "bpy.data.objects[\(Bpy.quote(name))].show_in_front = \(on ? "True" : "False")"
+    }
+
+    /// The Data tab's Bone Collections panel (`_blenderkit_bones.collection`).
+    public static func boneCollection(_ action: String, group: String = "", value: String = "None",
+                                      object name: String) -> String {
+        "__import__('_blenderkit_bones').collection(\(Bpy.quote(name)), '\(action)', \(Bpy.quote(group)), \(value))"
+    }
+
+    /// A header option of the armature or its pose (`_blenderkit_bones.set_option`).
+    public static func setArmatureOption(_ property: String, to on: Bool, object name: String) -> String {
+        "__import__('_blenderkit_bones').set_option(\(Bpy.quote(name)), '\(property)', \(on ? "True" : "False"))"
+    }
+
     public static func set(_ property: String, to value: String, object name: String) -> String {
         let data = "bpy.data.objects[\(Bpy.quote(name))].data"
         return "__import__('_blenderkit_budget').price(\(data), \(Bpy.quote(property)), \(value))\n"
@@ -610,6 +1019,18 @@ public extension LastOperator {
     /// type, which takes Radius and the placement (read out of
     /// `get_rna_type()` in 5.2.1). Its resolution is the lattice's own
     /// setting, in the Data tab, not an argument: `object.add` has none.
+    /// Add ▸ Armature (`object.armature_add`): one bone, a metre tall.
+    static func addArmature(at location: SIMD3<Float>) -> LastOperator {
+        let place = SIMD3<Double>(Double(location.x), Double(location.y), Double(location.z))
+        var op = LastOperator(
+            name: "Add Armature", call: "bpy.ops.object.armature_add",
+            parameters: [Parameter(key: "radius", label: "Radius", kind: .float,
+                                   value: 1, softMin: 0.001, softMax: 100, step: 0.01)],
+            location: place, restoration: .removeCreated)
+        op.dataCollection = "armatures"
+        return op
+    }
+
     static func addLattice(at location: SIMD3<Float>) -> LastOperator {
         let place = SIMD3<Double>(Double(location.x), Double(location.y), Double(location.z))
         var op = LastOperator(

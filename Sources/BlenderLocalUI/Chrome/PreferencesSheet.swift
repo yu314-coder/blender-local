@@ -20,6 +20,11 @@ struct PreferencesSheet: View {
     @State private var showSelfTest = false
     @State private var showFeatureTest = false
     @State private var language = Translation.chosen
+    @AppStorage(ViewportCamera.reverseOrbitKey) private var reverseOrbit = false
+    @AppStorage(ViewportInfoRow.shownKey) private var showStatusBar = true
+    @AppStorage(TouchUndo.key) private var twoFingerUndo = true
+    @AppStorage(PencilAction.doubleTapKey) private var pencilDoubleTap = PencilAction.doubleTapDefault.rawValue
+    @AppStorage(PencilAction.squeezeKey) private var pencilSqueeze = PencilAction.squeezeDefault.rawValue
 
     var body: some View {
         NavigationStack {
@@ -36,6 +41,45 @@ struct PreferencesSheet: View {
                     Text("Translation")
                 } footer: {
                     Text("Automatic uses the iPad's language, or the one set for Blender Local in Settings. Blender's own names come from Blender's translations.")
+                }
+                // Blender's Preferences ▸ Navigation ▸ Orbit & Pan has no
+                // such option; the name is the app's own.
+                Section {
+                    Toggle("Reverse Orbit", isOn: $reverseOrbit)
+                } header: {
+                    Text("Navigation")
+                } footer: {
+                    Text("Off, a drag turns the scene with your finger, as in Blender. On, it turns the view the other way.")
+                }
+                // Blender's Window ▸ Show Status Bar: the row under the 3D View
+                // that says what a tap, a drag and a pinch do.
+                Section {
+                    Toggle("Show Status Bar", isOn: $showStatusBar)
+                } header: {
+                    Text("Interface")
+                } footer: {
+                    Text("The row at the foot of the 3D View that names each gesture. Off, it shows only while moving, rotating or scaling.")
+                }
+                // The app's own, as drawing apps on the iPad have it.
+                Section {
+                    Toggle("Two-Finger Tap to Undo", isOn: $twoFingerUndo)
+                } header: {
+                    Text("Touch")
+                } footer: {
+                    Text("A two-finger tap in the 3D View undoes the last step, and a three-finger tap redoes it.")
+                }
+                // The app's own: Blender has no Apple Pencil.
+                Section {
+                    Picker("Double Tap", selection: $pencilDoubleTap) {
+                        ForEach(PencilAction.allCases) { Text(Translation.iface($0.label)).tag($0.rawValue) }
+                    }
+                    Picker("Squeeze", selection: $pencilSqueeze) {
+                        ForEach(PencilAction.allCases) { Text(Translation.iface($0.label)).tag($0.rawValue) }
+                    }
+                } header: {
+                    Text("Apple Pencil")
+                } footer: {
+                    Text("What a double tap on the Pencil's side and a squeeze do in the 3D View. A gesture set to Off in the iPad's Settings stays off here.")
                 }
                 Section("About") {
                     HStack {

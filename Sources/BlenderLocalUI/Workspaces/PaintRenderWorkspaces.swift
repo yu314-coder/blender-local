@@ -620,6 +620,16 @@ struct RenderingWorkspace: View {
                     write(RenderSettingsBpy.engine(RenderRequest.Engine.eevee.rawValue), undo: "Render Engine")
                 }
             }
+        } else if let savedName, let reason = settings?.notTheScene {
+            // An opened file can carry Sequencer strips or a view layer that
+            // is off: Blender then finishes at once with no 3D scene in it.
+            note("\(reason) \(savedName)", colour: BTheme.error) {
+                BButton("Render the Scene", icon: "cube") {
+                    write("import bpy\nbpy.context.scene.render.use_sequencer = False\nbpy.context.view_layer.use = True",
+                          undo: "Render the Scene")
+                    render(animation: false)
+                }
+            }
         } else if let savedName {
             note("\(device.map { $0 + ". " } ?? "")\(savedName)", colour: BTheme.textDim) { EmptyView() }
         } else if session.usesRealBlender, let settings {
@@ -826,7 +836,7 @@ struct RenderingWorkspace: View {
         let total = settings?.samples.map { "Sample \($0)/\($0)" } ?? ""
         finishedStats = RenderStatsLine.text(frame: scene.frameCurrent, seconds: lastSeconds ?? 0,
                                              remaining: nil, memory: renderMemory,
-                                             progress: engine == .workbench ? "" : total)
+                                             progress: engine == .workbench || settings?.notTheScene != nil ? "" : total)
         slotResults[slot] = (result, finishedStats ?? "")
         showsAnimation = false
         savedName = "Saved as \(url.lastPathComponent) in Files ▸ Blender Local ▸ Renders."

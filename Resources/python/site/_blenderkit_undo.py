@@ -465,14 +465,37 @@ def _take_noted():
     return count, own
 
 
+# The modes the probe runs in: those where `ed.undo_push` makes the memfile
+# step that carries the probe's Text (see `_probe_can_run`).
+PROBE_MODES = ('OBJECT', 'SCULPT', 'VERTEX_PAINT', 'WEIGHT_PAINT')
+
+
+def _probe_can_run(obj):
+    """Whether the probe can run with `obj` in the mode it is in.
+
+    Not in Edit Mode, where a push is an edit-mode step that does not carry
+    the probe's Text. In Sculpt Mode and the two paint modes the push is a
+    memfile step as in Object Mode (`_push_own` first finishes a step a
+    sculpt operator left pending), and waiting there has a price: an autosave
+    written while sculpting opens in Sculpt Mode, and until the history
+    settled every stroke wrote a whole .blend for its Undo — 67 to 69 ms a
+    stroke on a 378,008-vertex mesh, measured in the app (2026-12-05), for as
+    long as the object stayed in Sculpt Mode. Not under Dynamic Topology,
+    whose mesh a memfile step does not hold."""
+    mode = getattr(obj, 'mode', 'OBJECT')
+    if mode not in PROBE_MODES:
+        return False
+    return not (mode == 'SCULPT' and getattr(obj, 'use_dynamic_topology_sculpting', False))
+
+
 def probe():
     """Find out whether Blender's undo works here, and settle the mode.
 
     A throw-away Text datablock is pushed, undone, redone and undone again —
     the stack is left where it started, and the Text gone. Deferred while any
-    object is in a mode other than object mode: a push there is an edit-mode
-    step, which does not carry a Text, and the probe would fail for the wrong
-    reason. Returns the mode, or None when deferred.
+    object is in a mode the probe cannot run in (`_probe_can_run`): a push in
+    Edit Mode is an edit-mode step, which does not carry a Text, and the probe
+    would fail for the wrong reason. Returns the mode, or None when deferred.
     """
     global _mode, _why, _segment
     if _mode is not None:
@@ -480,7 +503,7 @@ def probe():
     if _forced:
         _mode, _why = 'checkpoint', 'checkpoints were asked for'
         return _mode
-    if any(getattr(obj, 'mode', 'OBJECT') != 'OBJECT' for obj in bpy.data.objects):
+    if any(not _probe_can_run(obj) for obj in bpy.data.objects):
         return None
     started = time.perf_counter()
     name = None

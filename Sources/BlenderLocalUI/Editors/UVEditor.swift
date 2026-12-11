@@ -14,14 +14,21 @@ struct UVEditor: View {
     var scene: BKScene
     var session: BpySession
     var bridge: BpyBridge?
+    /// Closes the editor where it is docked; nil where it cannot be closed.
+    var close: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            if let obj = scene.active, Self.map(of: obj).hasUVs {
-                layout(for: obj)
+            if session.usesRealBlender, scene.mode == .edit, scene.active?.hasEditMode == true {
+                // Edit Mode: the UVs are selected and moved here (UVEditCanvas).
+                UVEditCanvas(scene: scene, session: session, bridge: bridge, close: close)
             } else {
-                empty
+                header
+                if let obj = scene.active, Self.map(of: obj).hasUVs {
+                    layout(for: obj)
+                } else {
+                    empty
+                }
             }
         }
         .background(Color(hex: 0x1D1D1D))
@@ -48,6 +55,11 @@ struct UVEditor: View {
             Text(scope).font(BTheme.Font.ui(10)).foregroundStyle(BTheme.textDim)
 
             Spacer()
+            if let close {
+                Button(action: close) { Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)) }
+                    .buttonStyle(.plain).foregroundStyle(BTheme.textDim).frame(width: 32, height: 28)
+                    .accessibilityLabel("Close")
+            }
             if let obj = scene.active, Self.map(of: obj).hasUVs {
                 let map = Self.map(of: obj)
                 if !map.uvMapName.isEmpty {

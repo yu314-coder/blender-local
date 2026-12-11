@@ -262,15 +262,16 @@ def _base_input(node):
 
 def swatch(material):
     """A material's colour for the slot list and the browse menu, sRGB: the
-    surface's unlinked Base Color (or Color), else its Viewport Display
-    Color. Blender draws a rendered preview there; this is its colour."""
+    surface's Base Color (or Color), else its Viewport Display Color. Blender draws a rendered preview there; this is its colour."""
     if material is None:
         return None
     colour = None
     if not getattr(material, 'grease_pencil', None):
         socket = _base_input(surface_node(material))
-        if socket is not None and not socket.is_linked and socket.type == 'RGBA':
-            colour = tuple(socket.default_value)[:3]
+        if socket is not None and socket.type == 'RGBA':
+            # Linked, the mean of what feeds it (`flat_colour`), as Material
+            # Preview draws it.
+            colour = flat_colour(socket) if socket.is_linked else tuple(socket.default_value)[:3]
     if colour is None:
         colour = tuple(material.diffuse_color)[:3]
     return [round(_srgb(c), 4) for c in colour]
@@ -468,7 +469,19 @@ def _object(name, editing_ok=True):
     return obj
 
 
+# A World's node tree is edited through the same calls as a material's: its
+# name comes with this mark in front (the Shader Editor's World type).
+WORLD = '\u27e8World\u27e9'
+
+
 def _material(name):
+    if name.startswith(WORLD):
+        world = bpy.data.worlds.get(name[len(WORLD):])
+        if world is None:
+            raise Refusal("There is no world called " + repr(name[len(WORLD):]) + ".")
+        if world.library is not None:
+            raise Refusal(world.name + " is linked from a library and cannot be edited here.")
+        return world
     material = bpy.data.materials.get(name)
     if material is None:
         raise Refusal("There is no material called " + repr(name) + ".")
@@ -783,10 +796,17 @@ def set_input(material_name, node_name, index, value):
     """One input's value. A colour is linear, as Blender stores it."""
     material = _material(material_name)
     node = _node(material, node_name)
-    if not 0 <= index < len(node.inputs):
+    # A negative index is an output's own value (-1 the first): the RGB and
+    # Value nodes, whose row the Shader Editor draws (`_blenderkit_nodes`).
+    if index < 0:
+        if not 0 <= -1 - index < len(node.outputs):
+            raise Refusal(node.name + " has no output " + str(-1 - index) + ".")
+        socket = node.outputs[-1 - index]
+    elif not 0 <= index < len(node.inputs):
         raise Refusal(node.name + " has no input " + str(index) + ".")
-    socket = node.inputs[index]
-    if socket.is_linked:
+    else:
+        socket = node.inputs[index]
+    if index >= 0 and socket.is_linked:
         raise Refusal(socket.name + " is connected to " + (_link_name(material.node_tree, socket) or 'a node')
                       + ": its own value is not used.")
     if not hasattr(socket, 'default_value'):
@@ -805,10 +825,39 @@ def set_input(material_name, node_name, index, value):
 def set_node_prop(material_name, node_name, identifier, value):
     material = _material(material_name)
     node = _node(material, node_name)
-    if node.bl_rna.properties.get(identifier) is None:
+    rna = node.bl_rna.properties.get(identifier)
+    if rna is None:
         raise Refusal(node.name + " has no setting " + repr(identifier) + ".")
+    # An Image Texture's image, chosen by name ('' for none).
+    if rna.type == 'POINTER' and isinstance(value, str):
+        if identifier != 'image':
+            raise Refusal(node.name + "'s " + rna.name + " is not set here.")
+        value = bpy.data.images.get(value) if value else None
     setattr(node, identifier, value)
     _tag(material.node_tree, node)
+
+
+def open_image(material_name, node_name, filepath):
+    """The Image row's Open (Blender's `image.open` from the node's
+    template_ID): the picture at `filepath` loaded, packed into the file and
+    made the node's image. Returns the image's name."""
+    import os
+    import _blenderkit_images
+    material = _material(material_name)
+    node = _node(material, node_name)
+    if node.bl_rna.properties.get('image') is None:
+        raise Refusal(node.name + " takes no image.")
+    if not os.path.isfile(filepath):
+        raise Refusal("Open Image: " + os.path.basename(filepath) + " is not there to read.")
+    try:
+        _blenderkit_images.refuse_picture(filepath, "Open Image")
+    except RuntimeError as error:
+        raise Refusal(str(error))
+    image = bpy.data.images.load(filepath, check_existing=False)
+    _blenderkit_images._pack(image)
+    node.image = image
+    _tag(material.node_tree, node)
+    return image.name
 
 
 # ---------------------------------------------------------------------------
@@ -854,6 +903,93 @@ def _socket_number(node, *names, fallback=0.0):
     return fallback
 
 
+_PATTERNS = {'ShaderNodeTexNoise', 'ShaderNodeTexVoronoi', 'ShaderNodeTexWave', 'ShaderNodeTexMagic',
+             'ShaderNodeTexGradient', 'ShaderNodeTexWhiteNoise', 'ShaderNodeTexGabor'}
+_THROUGH = {'ShaderNodeHueSaturation': 'Color', 'ShaderNodeBrightContrast': 'Color', 'ShaderNodeGamma': 'Color',
+            'ShaderNodeRGBCurve': 'Color', 'ShaderNodeSeparateColor': 'Color', 'ShaderNodeRGBToBW': 'Color'}
+
+
+def _mean_image(image):
+    """An image's mean colour, linear; None for one too large to read whole
+    for a single colour."""
+    try:
+        width, height = image.size
+        if width <= 0 or height <= 0 or width * height > 1 << 18:
+            return None
+        import numpy
+        pixels = numpy.empty(width * height * 4, dtype=numpy.float32)
+        image.pixels.foreach_get(pixels)
+        mean = pixels.reshape(-1, 4)[:, :3].mean(axis=0)
+        return [_finite(float(c)) for c in mean]
+    except Exception:
+        return None
+
+
+def flat_colour(socket, depth=0):
+    """The one colour that stands for what feeds an input: Material Preview
+    here shades a surface with a single base colour, so a linked input is
+    drawn by the mean of what it is linked to — a Color Ramp's band, a Mix's
+    two colours, a small image's pixels, mid grey for a pattern."""
+    fallback = [0.8, 0.8, 0.8]
+    value = getattr(socket, 'default_value', None)
+    if value is not None:
+        try:
+            fallback = [_finite(c) for c in tuple(value)[:3]]
+        except TypeError:
+            fallback = [_finite(value)] * 3
+    if not socket.is_linked or not socket.links or depth > 8:
+        return fallback
+    link = socket.links[0]
+    node, out = link.from_node, link.from_socket
+    kind = node.bl_idname
+    if node.mute:
+        return fallback
+    if kind == 'NodeReroute':
+        return flat_colour(node.inputs[0], depth + 1)
+    if kind in ('ShaderNodeRGB', 'ShaderNodeValue'):
+        held = out.default_value
+        try:
+            return [_finite(c) for c in tuple(held)[:3]]
+        except TypeError:
+            return [_finite(held)] * 3
+    if kind == 'ShaderNodeValToRGB':
+        ramp = node.color_ramp
+        if node.inputs[0].is_linked:
+            source = node.inputs[0].links[0].from_node
+            if source.bl_idname in _PATTERNS or source.bl_idname.startswith('ShaderNodeTex'):
+                samples = [ramp.evaluate((k + 0.5) / 16.0) for k in range(16)]
+                return [_finite(sum(c[i] for c in samples) / 16.0) for i in range(3)]
+            at = flat_colour(node.inputs[0], depth + 1)
+            t = 0.2126 * at[0] + 0.7152 * at[1] + 0.0722 * at[2]
+        else:
+            t = _finite(node.inputs[0].default_value)
+        return [_finite(c) for c in tuple(ramp.evaluate(min(max(t, 0.0), 1.0)))[:3]]
+    if kind in ('ShaderNodeMix', 'ShaderNodeMixRGB'):
+        if kind == 'ShaderNodeMix':
+            if node.data_type != 'RGBA':
+                return fallback
+            factor, a, b = node.inputs['Factor'], node.inputs[6], node.inputs[7]
+        else:
+            factor, a, b = node.inputs[0], node.inputs[1], node.inputs[2]
+        t = 0.5 if factor.is_linked else min(max(_finite(factor.default_value), 0.0), 1.0)
+        ca, cb = flat_colour(a, depth + 1), flat_colour(b, depth + 1)
+        return [ca[i] + (cb[i] - ca[i]) * t for i in range(3)]
+    if kind == 'ShaderNodeTexImage':
+        mean = _mean_image(node.image) if node.image is not None else None
+        return mean if mean is not None else [0.5, 0.5, 0.5]
+    if kind in ('ShaderNodeTexChecker', 'ShaderNodeTexBrick'):
+        ca, cb = flat_colour(node.inputs['Color1'], depth + 1), flat_colour(node.inputs['Color2'], depth + 1)
+        return [(ca[i] + cb[i]) * 0.5 for i in range(3)]
+    if kind in _PATTERNS:
+        return [0.5, 0.5, 0.5]
+    if kind in _THROUGH and _THROUGH[kind] in node.inputs:
+        return flat_colour(node.inputs[_THROUGH[kind]], depth + 1)
+    if kind == 'ShaderNodeInvert':
+        c = flat_colour(node.inputs['Color'], depth + 1)
+        return [1.0 - x for x in c]
+    return fallback
+
+
 def look(material):
     """One slot's record: its Viewport Display (what Solid draws, Blender's
     default colour type being Material) and what Material Preview shades
@@ -874,8 +1010,8 @@ def look(material):
     colour = [0.8, 0.8, 0.8]
     linked = 0
     if base is not None and base.type == 'RGBA':
-        colour = [_finite(c) for c in tuple(base.default_value)[:3]]
         linked = 1 if base.is_linked else 0
+        colour = flat_colour(base) if linked else [_finite(c) for c in tuple(base.default_value)[:3]]
     metallic, roughness, ior, alpha = 0.0, 0.5, 1.5, 1.0
     emission, strength = [0.0, 0.0, 0.0], 0.0
     if kind == 'ShaderNodeBsdfPrincipled':
@@ -908,6 +1044,16 @@ def look(material):
               ('metallic', _numbers([metallic])), ('roughness', _numbers([roughness])),
               ('ior', _numbers([ior])), ('alpha', _numbers([alpha])),
               ('emission', _numbers(emission)), ('strength', _numbers([strength]))]
+    if linked and kind not in ('ShaderNodeEmission', 'ShaderNodeBackground'):
+        # The pattern feeding the base colour, where it can be worked out
+        # (`_blenderkit_matvol`): Material Preview samples it.
+        try:
+            import _blenderkit_matvol
+            pattern = _blenderkit_matvol.key(base)
+        except Exception:
+            pattern = None
+        if pattern:
+            pairs.append(('volume', pattern))
     return ';'.join(k + '=' + v for k, v in pairs)
 
 
@@ -924,7 +1070,17 @@ def record(obj, cache=None):
         if key not in cache:
             cache[key] = look(material)
         parts.append(cache[key])
-    return '|'.join(parts)
+    return '|'.join(_own_pattern(part, slot.material, obj) for part, slot in zip(parts, obj.material_slots))
+
+
+def _own_pattern(part, material, obj):
+    """A look whose pattern is in the object's space names it per object."""
+    if not part.endswith('volume=@'):
+        return part
+    import _blenderkit_matvol
+    own = _blenderkit_matvol.object_key(material, obj)
+    head = part[:-len('volume=@')]
+    return head + 'volume=' + own if own and own != '@' else head.rstrip(';')
 
 
 def triangle_slots(mesh, editing, hidden_flags=None):

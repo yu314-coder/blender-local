@@ -771,7 +771,7 @@ final class FeatureTestRunner {
                 let dx = Float((p - last) * 360), dy = Float((p - last) * 120)
                 last = p
                 coordinator.moveCamera(.orbit, readout: MetalViewportView.Coordinator.orbitReadout) {
-                    $0.orbit(dx: dx * 0.008, dy: dy * 0.008)
+                    $0.orbitDrag(dx: dx * 0.008, dy: dy * 0.008)
                 }
             }, end: {
                 coordinator.endCameraMove(.orbit)

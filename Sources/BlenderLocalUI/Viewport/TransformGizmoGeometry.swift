@@ -23,6 +23,33 @@ extension TransformGizmo {
     }
 
     /// Every triangle of the gizmo, ready to hand to the grid pipeline.
+    /// Where along an axis the Transform tool's scale box sits, as a part of
+    /// the shaft: inside the arrow's head, as Blender's combined gizmo has it.
+    static let scaleBoxAt: Float = 0.58
+
+    /// The Transform tool's scale boxes, one on each axis.
+    func scaleBoxes(eye: SIMD3<Float>, highlighted: Handle? = nil) -> [GridVertex] {
+        var out: [GridVertex] = []
+        let toEye = normalize(eye - origin)
+        for i in 0..<3 {
+            let wide = highlighted == .axis(i)
+            quad(centre: origin + axes[i] * (radius * Self.scaleBoxAt), normal: toEye,
+                 half: (wide ? 7 : 5.5) * pointScale, colour: colour(for: .axis(i), highlighted: highlighted), into: &out)
+        }
+        return out
+    }
+
+    /// The axis whose scale box is under `point`.
+    func scaleBoxHit(_ point: CGPoint, projection p: TransformGizmo.Projection) -> Int? {
+        var best: (Int, CGFloat)?
+        for i in 0..<3 {
+            guard let s = p.project(origin + axes[i] * (radius * Self.scaleBoxAt)) else { continue }
+            let d = hypot(point.x - s.x, point.y - s.y)
+            if d < 14, best == nil || d < best!.1 { best = (i, d) }
+        }
+        return best?.0
+    }
+
     func triangles(eye: SIMD3<Float>, highlighted: Handle? = nil) -> [GridVertex] {
         var out: [GridVertex] = []
         let toEye = normalize(eye - origin)

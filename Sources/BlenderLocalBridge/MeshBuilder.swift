@@ -62,7 +62,16 @@ public struct MeshData: Sendable {
         case triangle = 1
         /// Blender's `CORNER`: one normal per entry of `indices`.
         case corner = 2
+        /// A flat mesh under a sculpt stroke: each triangle's face normal,
+        /// worked out by the GPU from the face's corners in `shadingFaces`
+        /// as Blender works it out (`normal_tri_v3`, `normal_quad_v3`), so a
+        /// chunk sends no normals. Blender's `FACE`, for faces of three or
+        /// four corners.
+        case faceGeometry = 3
     }
+    /// For `.faceGeometry`: four vertices per triangle, the corners of the
+    /// face it is of in the face's order (a triangle's third one twice).
+    public var shadingFaces: [UInt32] = []
     public var shadingDomain: ShadingDomain = .vertex
     /// Blender's normals for `shadingDomain`, x, y and z packed as the GPU
     /// reads them: three floats per triangle (`.triangle`) or per entry of
@@ -78,6 +87,8 @@ public struct MeshData: Sendable {
         case .vertex:   return false
         case .triangle: return !indices.isEmpty && indices.count % 3 == 0 && shadingNormals.count == indices.count
         case .corner:   return !indices.isEmpty && shadingNormals.count == 3 * indices.count
+        case .faceGeometry:
+            return !indices.isEmpty && indices.count % 3 == 0 && 3 * shadingFaces.count == 4 * indices.count
         }
     }
 
@@ -85,6 +96,13 @@ public struct MeshData: Sendable {
     /// Blender's Solid view shades it: what the renderer reads.
     public func shadingNormal(corner: Int) -> SIMD3<Float> {
         guard shadingFits else { return vertices[Int(indices[corner])].normal }
+        if shadingDomain == .faceGeometry {
+            let q = 4 * (corner / 3)
+            let p = (0..<4).map { vertices[Int(shadingFaces[q + $0])].position }
+            let n = simd_cross(p[0] - p[2], p[1] - p[3])
+            let length = simd_length(n)
+            return length > 0 && length.isFinite ? n / length : vertices[Int(indices[corner])].normal
+        }
         let k = shadingDomain == .triangle ? 3 * (corner / 3) : 3 * corner
         return SIMD3(shadingNormals[k], shadingNormals[k + 1], shadingNormals[k + 2])
     }
@@ -97,7 +115,9 @@ public struct MeshData: Sendable {
     /// custom normal keeps its angle to its face. Nothing is done unless
     /// `old` has these triangles; a degenerate triangle keeps its normals.
     public mutating func carryShading(from old: MeshData) {
-        guard shadingFits, old.indices == indices, old.vertices.count == vertices.count else { return }
+        // `.faceGeometry` follows the positions by itself.
+        guard shadingFits, shadingDomain != .faceGeometry,
+              old.indices == indices, old.vertices.count == vertices.count else { return }
         let perTriangle = shadingDomain == .triangle
         for t in 0..<(indices.count / 3) {
             let a = Int(indices[3 * t]), b = Int(indices[3 * t + 1]), c = Int(indices[3 * t + 2])
@@ -108,9 +128,14 @@ public struct MeshData: Sendable {
             let lb = simd_length(before), la = simd_length(after)
             guard lb > 1e-12, la > 1e-12, lb.isFinite, la.isFinite else { continue }
             let turn = simd_quatf(from: before / lb, to: after / la)
-            for k in (perTriangle ? [3 * t] : [9 * t, 9 * t + 3, 9 * t + 6]) {
+            // No array of the places made for each triangle: on a mesh of
+            // half a million of them that was most of a frame change.
+            let first = perTriangle ? 3 * t : 9 * t
+            var k = first
+            while k < first + (perTriangle ? 3 : 9) {
                 let n = turn.act(SIMD3(shadingNormals[k], shadingNormals[k + 1], shadingNormals[k + 2]))
                 shadingNormals[k] = n.x; shadingNormals[k + 1] = n.y; shadingNormals[k + 2] = n.z
+                k += 3
             }
         }
     }
@@ -137,6 +162,16 @@ public struct MeshData: Sendable {
         if uvs.count == vertices.count {
             for i in self.vertices.indices { self.vertices[i].uv = uvs[i] }
         }
+    }
+
+    /// The same triangles as a mesh already built, with other vertices: its
+    /// edges are the ones those triangles gave, not hashed again. Measured
+    /// (optimized build, 500,000 triangles): hashing the edges is most of
+    /// what building such a mesh costs.
+    public init(vertices: [MeshVertex], indices: [UInt32], edgesOf same: MeshData) {
+        self.vertices = vertices
+        self.indices = indices
+        self.edges = same.edges
     }
 
     /// A mesh with no faces — a wire circle, an unfilled curve, an edge-only

@@ -42,6 +42,9 @@ struct ScriptingKeyActions {
 struct ViewportKeyActions {
     var isRunning: Bool
     var hasActiveObject: Bool
+    /// Objects are selected, with or without an active one: what Blender's
+    /// Delete and Duplicate Objects need.
+    var hasSelectedObjects = false
     var editing: Bool
     /// Editing a mesh, not a curve's or a lattice's points: what Ctrl+L's
     /// Select Linked ▸ Linked (`mesh.select_linked`) acts on.
@@ -170,6 +173,8 @@ struct ViewportKeyActions {
     var enterMode: (InteractionMode) -> Void = { _ in }
     /// Mesh ▸ Vertex ▸ Extrude to Cursor or Add (Ctrl+right click).
     var extrudeToCursor: () -> Void = {}
+    /// E, and Extrude ▸ Extrude Edges / Extrude Vertices: the extrude, then Move.
+    var extrudeMove: (MeshMenuTools.ExtrudeMove) -> Void = { _ in }
     /// Transform ▸ Shear, in Object or Edit Mode.
     var shear: () -> Void = {}
     var snap: (SnapBpy) -> Void = { _ in }
@@ -196,6 +201,10 @@ struct ViewportKeyActions {
     var repeatLast: () -> Void = {}
     /// F3, Blender's Search: the Operator Search.
     var searchOperators: () -> Void = {}
+    /// Q, Blender's Quick Favorites.
+    var quickFavorites: () -> Void = {}
+    /// Ctrl+Alt+Q, View ▸ Area ▸ Toggle Quad View.
+    var toggleQuadView: () -> Void = {}
     /// Blender's Render menu keys — F12 Render Image, Ctrl+F12 Render
     /// Animation, F11 View Render, Ctrl+F11 View Animation: the Render panel,
     /// opened for the row (rendering at once for the first two); nil where the
@@ -580,7 +589,7 @@ struct BlenderCommands: Commands {
             // otherwise.
             Button(v.editing ? "Duplicate" : "Duplicate Objects") { v.duplicate() }
                 .keyboardShortcut("d", modifiers: .shift)
-                .disabled(!v.hasActiveObject || v.isRunning)
+                .disabled(!(v.hasActiveObject || v.hasSelectedObjects) || v.isRunning)
             // Blender's Duplicate Linked (Alt+D) and Join (Ctrl+J) follow
             // Duplicate Objects; Parent and Convert, further down its menu,
             // come with them here.
@@ -598,7 +607,7 @@ struct BlenderCommands: Commands {
             // Mesh ▸ Delete.
             Button("Delete") { v.deleteSelected() }
                 .keyboardShortcut(.delete, modifiers: [])
-                .disabled(!(v.hasActiveObject || v.rulerRemove != nil) || v.isRunning)
+                .disabled(!(v.hasActiveObject || v.hasSelectedObjects || v.rulerRemove != nil) || v.isRunning)
             Divider()
             // Where Blender's Object menu has them, below the add/duplicate/
             // delete group. Neither takes a key: Blender's Ctrl+A opens a

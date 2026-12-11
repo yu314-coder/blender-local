@@ -84,6 +84,12 @@ struct TransformGizmo {
     /// is where Blender draws the gizmo for it too — and `apply` turns each
     /// object about its own origin instead.
     static func pivot(of scene: BKScene, for transform: Mode? = nil) -> SIMD3<Float>? {
+        if scene.mode == .sculpt {
+            // Sculpt Mode's own pivot (Sculpt ▸ Set Pivot; Move takes it
+            // along), which Blender draws the gizmo on.
+            guard let p = scene.sculptBlender?.pivot, p.count == 3 else { return nil }
+            return SIMD3(Float(p[0]), Float(p[1]), Float(p[2]))
+        }
         let mode = scene.tools.pivot
         // Edit mode pivots on the selected vertices, not the object origin —
         // otherwise the gizmo sits somewhere you are not editing.

@@ -195,6 +195,9 @@ def _kind(obj):
     # through (`raycast_obj_fn`), as the Cursor tool's surface does.
     elif getattr(obj, 'display_type', '') == 'WIRE':
         flags += '|wire'
+    # In Front (`show_in_front`): an armature's bones over the mesh round them.
+    if getattr(obj, 'show_in_front', False):
+        flags += '|infront'
     # In Edit Mode under a last Subdivision Surface, Blender's snapping to the
     # final geometry meets the mesh before it, which is not what is drawn
     # (`_blenderkit_cursor.subdivides_last`).
@@ -306,7 +309,7 @@ def _push_points(obj):
         except (AttributeError, TypeError, ValueError, RuntimeError) as error:
             print(f"[Blender Local] {obj.name}: its text settings could not be read: {error}")
         return
-    if obj.type not in ('CURVE', 'LATTICE') or not _is_real_blender():
+    if obj.type not in ('CURVE', 'LATTICE', 'ARMATURE') or not _is_real_blender():
         return
     try:
         import _blenderkit_points
@@ -329,8 +332,13 @@ def _push_lattice(obj, active_name, depsgraph):
     wire curve's do; the normals are zero, which the outline shader leaves
     unextruded."""
     try:
-        import _blenderkit_points
-        wire = _blenderkit_points.lattice_wire(obj, depsgraph)
+        if obj.type == 'ARMATURE':
+            # Its bones, each Blender's octahedron (`_blenderkit_bones`).
+            import _blenderkit_bones
+            wire = _blenderkit_bones.wire(obj, depsgraph)
+        else:
+            import _blenderkit_points
+            wire = _blenderkit_points.lattice_wire(obj, depsgraph)
     except (AttributeError, TypeError, ValueError, RuntimeError, ImportError) as error:
         print(f"[Blender Local] {obj.name}: the lattice could not be read: {error}")
         wire = None
@@ -503,8 +511,11 @@ def _push_uv_layout(obj, evaluated, evaluated_map, evaluated_uvs, editing):
             # failed the whole mirror pass ("foreach_get(..) sequence length
             # mismatch", desktop 5.2.1, found by the budget check's 9.5f in
             # round 4's fix round 2). Its `to_mesh()` reads 96 and 96.
-            scratch = obj.to_mesh()
-            base = scratch
+            if len(_held_cage) == 2 and _held_cage[0] == obj:
+                base = _held_cage[1]
+            else:
+                scratch = obj.to_mesh()
+                base = scratch
         layer = base.uv_layers.active
         name = layer.name if layer is not None else ''
         uvs = array('f', [0.0]) * (2 * len(base.loops) if layer is not None else 0)
@@ -539,6 +550,44 @@ def _push_uv_layout(obj, evaluated, evaluated_map, evaluated_uvs, editing):
 
 
 _SHADING_DOMAINS = {'POINT': 0, 'FACE': 1, 'CORNER': 2}
+
+
+def _sculpt_shading(mesh):
+    """(domain, one normal per loop or None) as Blender's Sculpt Mode draws
+    the mesh: a face marked sharp by its own normal, every other by its
+    vertices' normals. Sharp edges and custom normals do not count there.
+
+    Read from `polygon_normals` and `vertex_normals`, which a stroke keeps
+    current. `corner_normals` it does not: measured in the app after a Grab on
+    a flat-shaded cube remeshed at 0.1, they were up to 115° from the faces
+    the stroke had moved, and the polygon and vertex normals 0.03°. Drawn by
+    them, everything a brush pulled out kept the grey of the face it came
+    from, flat as a shard, where desktop Blender shades each pulled face
+    (the user's pictures and the side-by-side screenshots, 2026-12-03)."""
+    import numpy as np
+
+    faces = len(mesh.polygons)
+    sharp = mesh.attributes.get('sharp_face')
+    flags = np.zeros(faces, dtype=bool)
+    if sharp is not None and sharp.domain == 'FACE':
+        sharp.data.foreach_get('value', flags)
+    if not flags.any():
+        return 0, None
+    totals = np.empty(faces, dtype=np.int32)
+    mesh.polygons.foreach_get('loop_total', totals)
+    by_face = np.empty(3 * faces, dtype=np.float32)
+    mesh.polygon_normals.foreach_get('vector', by_face)
+    # Loops are stored face after face: each face's normal, once per corner.
+    normals = np.repeat(by_face.reshape(-1, 3), totals, axis=0)
+    if flags.all():
+        return 1, normals
+    by_vertex = np.empty(3 * len(mesh.vertices), dtype=np.float32)
+    mesh.vertex_normals.foreach_get('vector', by_vertex)
+    corners = np.empty(len(mesh.loops), dtype=np.int32)
+    mesh.attributes['.corner_vert'].data.foreach_get('value', corners)
+    smooth = ~np.repeat(flags, totals)
+    normals[smooth] = by_vertex.reshape(-1, 3)[corners[smooth]]
+    return 2, normals
 
 
 def _push_shading(obj, mesh, editing):
@@ -579,6 +628,13 @@ def _push_shading(obj, mesh, editing):
             # The simulator's stand-in: its normals are the vertex normals.
             return
     try:
+        sculpted = None
+        if mesh is not None and getattr(obj, 'mode', '') == 'SCULPT':
+            # As Sculpt Mode draws it, from normals a stroke keeps current.
+            try:
+                domain, sculpted = _sculpt_shading(mesh)
+            except (ImportError, KeyError, AttributeError, TypeError, RuntimeError, ValueError):
+                sculpted = None
         if domain == 0:
             push(obj.name, 0, b'', b'')
             return
@@ -586,6 +642,9 @@ def _push_shading(obj, mesh, editing):
         if editing:
             # The same triangles `sync_push` sent: hidden faces are left out.
             loops = _unhidden_triangles(mesh, loops)
+        if sculpted is not None:
+            push(obj.name, domain, loops.tobytes(), sculpted.tobytes())
+            return
         normals = array('f', [0.0]) * (3 * len(mesh.loops))
         mesh.corner_normals.foreach_get('vector', normals)
         push(obj.name, domain, loops.tobytes(), normals.tobytes())
@@ -665,6 +724,19 @@ def _push_bounds(obj, evaluated, active_name, vertex_count):
 
 
 def sync(report=False):
+    """One mirroring pass (`_sync`), with the main thread held for it so its
+    calls into the interface are served back to back (`MainHold`)."""
+    hold = getattr(_blenderkit, 'main_hold', None)
+    if hold is not None:
+        hold(1)
+    try:
+        return _sync(report)
+    finally:
+        if hold is not None:
+            hold(0)
+
+
+def _sync(report=False):
     """Replace the mirrored scene with the current contents of bpy.data.
 
     `report` prints how many objects were mirrored. A script can build a
@@ -672,6 +744,11 @@ def sync(report=False):
     that is what a broken backend check looked like for nine builds — and a
     count is the difference between seeing that at once and not at all.
     """
+    # Nothing kept from another pass: the cache is keyed by a mesh's address,
+    # and a temporary mesh freed since may have left its address to this one
+    # (a Dyntopo stroke's mirror did: a plane drawn in scrambled triangles).
+    _corners.clear()
+    _edit_flags.clear()
     global _local
     # Before anything here reads the context: a temp_override the run entered
     # and never left (`__enter__()` with no `with`) is left. Measured in
@@ -716,7 +793,7 @@ def sync(report=False):
             depsgraph = bpy.context.evaluated_depsgraph_get()
 
         for obj in bpy.context.scene.objects:
-            if obj.type == 'LATTICE' and _drawn(obj) and _is_real_blender():
+            if obj.type in ('LATTICE', 'ARMATURE') and _drawn(obj) and _is_real_blender():
                 _push_lattice(obj, active_name, depsgraph)
                 continue
             if not _drawn(obj) or obj.type not in {"MESH", "CURVE", "SURFACE", "FONT", "META"}:
@@ -727,8 +804,46 @@ def sync(report=False):
             editing = obj.type == 'MESH' and getattr(obj, 'mode', '') == 'EDIT'
             if editing:
                 obj.update_from_editmode()
+            # The faces hidden are left out in Sculpt Mode too, as Blender's
+            # Sculpt Mode leaves them out and as a stroke's own mirror does
+            # (`_blenderkit_anim.push_mesh`). This pass sent them all: measured
+            # in the app (2026-12-04) on a 2,648-vertex mesh with 777 faces
+            # hidden, 5,292 triangles where the stroke before it had sent
+            # 3,738 — what Box Hide had hidden came back with the next pass,
+            # and the mask and the face sets' colours, sent for the triangles
+            # shown, were no longer drawn at all.
+            hiding = editing or (obj.type == 'MESH' and getattr(obj, 'mode', '') == 'SCULPT')
             evaluated = obj.evaluated_get(depsgraph)
             mesh = evaluated.to_mesh()
+            mesh_owner = evaluated
+            if editing and mesh is not None and _is_real_blender():
+                # A modifier that rebuilds the mesh (Subdivision Surface,
+                # Mirror, Array, Bevel, Solidify...) shown in Edit Mode: the
+                # evaluated mesh has other vertices than the one being edited,
+                # so no selection could be shown on it, there was no gizmo and
+                # a tap picked nothing; the object could not be edited by hand
+                # (found 2026-12-10 on a script-made box with a Subdivision
+                # Surface). Edit Mode then draws the mesh being edited, as
+                # Blender's cage is what its Edit Mode selects and moves; the
+                # modifiers' result is back on leaving Edit Mode.
+                me = obj.data
+                if (len(mesh.vertices), len(mesh.edges), len(mesh.polygons)) \
+                        != (len(me.vertices), len(me.edges), len(me.polygons)):
+                    cage = None
+                    try:
+                        evaluated.to_mesh_clear()
+                        cage = obj.to_mesh()
+                    except (RuntimeError, ReferenceError) as error:
+                        print(f"[Blender Local] the mesh of {obj.name} being edited could not be read: {error}")
+                    if cage is not None:
+                        mesh, mesh_owner = cage, obj
+                        # An object holds one temporary mesh: the UV map's
+                        # read below would take and free this one.
+                        _held_cage[:] = [obj, cage]
+                    else:
+                        mesh = evaluated.to_mesh()
+            if editing and mesh is not None:
+                _stash_edit_flags(obj, mesh)
             if mesh is None:
                 # A curve with no splines left (measured: `to_mesh()` answers
                 # None for one). It is still an object in the scene.
@@ -761,7 +876,7 @@ def sync(report=False):
                 normals = _vertex_normals(mesh, nverts)
                 _finite_or_zero(normals, obj.name, "normal components")
                 tris = _triangle_vertices(mesh, ntris)
-                if editing:
+                if hiding:
                     tris = _unhidden_triangles(mesh, tris)
                     ntris = len(tris) // 3
                 drawn_level = sculpt_display is not None and obj.name == active_name
@@ -823,13 +938,13 @@ def sync(report=False):
                 elif not drawn_level:
                     # The level's UVs are not the base mesh's, and Sculpt Mode
                     # shows none.
-                    _push_uvs(obj, mesh, editing)
-                    _push_shading(obj, mesh, editing)
+                    _push_uvs(obj, mesh, hiding)
+                    _push_shading(obj, mesh, hiding)
                 else:
                     _push_shading(obj, None, editing)
                 # Each slot's look, and each triangle's slot: what Solid and
                 # Material Preview colour the surface with.
-                _push_materials(obj, None if (edges is not None or drawn_level) else mesh, editing,
+                _push_materials(obj, None if (edges is not None or drawn_level) else mesh, hiding,
                                 material_looks)
                 # The mesh pushed above is already evaluated, so the stack
                 # that produced it has to travel separately for the panel to
@@ -846,8 +961,9 @@ def sync(report=False):
                 _corners.clear()
                 # to_mesh() allocates; without this the depsgraph leaks a mesh
                 # per object per sync.
+                del _held_cage[:]
                 try:
-                    evaluated.to_mesh_clear()
+                    mesh_owner.to_mesh_clear()
                 except Exception:
                     pass
 
@@ -955,13 +1071,47 @@ def _push_local_view():
 _shown = {}
 
 
+# The attribute behind each element collection's `hide`.
+_HIDE_ATTRIBUTES = {'MeshPolygons': '.hide_poly', 'MeshEdges': '.hide_edge', 'MeshVertices': '.hide_vert'}
+
+
 def _hidden_flags(elements):
     """Each element's `hide`, or None when nothing is hidden or the mesh has no
     such flag (the simulator's stand-in)."""
     try:
-        # Blender 5.2 keeps `.hide_poly` & co. out of `mesh.attributes`, so
-        # this is the element-wise read; into a bool buffer it is ~1.3x the
-        # byte array's speed (31 against 44 ms, 1M faces, desktop 5.2.1).
+        import numpy as np
+
+        # Blender keeps the flags in one attribute per domain (`.hide_poly`,
+        # `.hide_edge`, `.hide_vert`), which `hide` reads an element at a
+        # time; with nothing ever hidden the mesh has no such attribute.
+        # Measured in the app on a 378,008-vertex mesh (2026-12-04): 17 to 26
+        # ms to read every face's `hide`, in every chunk of a sculpt stroke
+        # and every mirroring pass, against 0.2 ms for the attribute and
+        # nothing when it is absent — the same 0, 1,000 and 0 faces hidden
+        # either way, on the mesh and on its evaluated copy.
+        name = _HIDE_ATTRIBUTES.get(elements.rna_type.identifier)
+        mesh = elements.id_data
+        # Not a mesh in Edit Mode: its attributes do not answer there (in
+        # desktop 5.2.1 `.hide_poly` was absent with 394 faces hidden), so it
+        # is read the slow way below. Its evaluated copy answers.
+        if name is not None and hasattr(mesh, 'attributes') and not mesh.is_editmode:
+            layer = mesh.attributes.get(name)
+            if layer is None:
+                return None
+            if layer.data_type == 'BOOLEAN' and len(layer.data) == len(elements):
+                found = np.empty(len(elements), dtype=bool)
+                layer.data.foreach_get('value', found)
+                if not found.any():
+                    return None
+                flags = array('b')
+                flags.frombytes(found.view(np.int8).tobytes())
+                return flags
+    except Exception:
+        pass
+    try:
+        # The element-wise read, for a mesh that answers no other way; into a
+        # bool buffer it is ~1.3x the byte array's speed (31 against 44 ms,
+        # 1M faces, desktop 5.2.1).
         import numpy as np
 
         found = np.empty(len(elements), dtype=bool)
@@ -1233,6 +1383,70 @@ def _report_sculpt_mask(active):
         print(f"[Blender Local] the sculpt mask of {active.name} could not be shown: {error}")
 
 
+# The selection and the hidden flags of the mesh being edited, as its
+# evaluated copy holds them: {object name: (counts, {(flag, domain): bools})}.
+# One pass's, cleared at the start of the next.
+_edit_flags = {}
+
+
+# The object in Edit Mode whose own mesh the pass is drawing, and that mesh
+# (`sync`, where a modifier rebuilds the evaluated one); empty otherwise.
+_held_cage = []
+
+
+def _stash_edit_flags(obj, evaluated_mesh):
+    """Keep the evaluated copy's `.select_*` and `.hide_*` attributes for
+    `_report_edit_selection`.
+
+    A mesh in Edit Mode answers `select` and `hide` an element at a time and
+    has none of the attributes; its evaluated copy has them. Measured in the
+    app on a 163,842-vertex mesh (2026-12-10): 0.6 to 0.8 ms for all six from
+    the copy, against 9, 16 and 28 ms for the three `select` reads alone, the
+    same flags either way with none, some and all selected and with faces
+    hidden. An attribute that is absent is all False. Only when the copy has
+    the mesh's own elements (no modifier has rebuilt it)."""
+    try:
+        import numpy as np
+        me = obj.data
+        counts = (len(me.vertices), len(me.edges), len(me.polygons))
+        if counts != (len(evaluated_mesh.vertices), len(evaluated_mesh.edges), len(evaluated_mesh.polygons)):
+            return
+        flags = {}
+        for domain, count in zip(('vert', 'edge', 'poly'), counts):
+            for flag in ('select', 'hide'):
+                layer = evaluated_mesh.attributes.get('.%s_%s' % (flag, domain))
+                if layer is None:
+                    flags[(flag, domain)] = None
+                    continue
+                if layer.data_type != 'BOOLEAN' or len(layer.data) != count:
+                    return
+                found = np.empty(count, dtype=bool)
+                layer.data.foreach_get('value', found)
+                flags[(flag, domain)] = found if found.any() else None
+        _edit_flags[obj.name] = (counts, flags)
+    except Exception:
+        pass
+
+
+def _edit_flag(active, elements, flag, domain, none_when_clear=False):
+    """One flag of every element of the mesh being edited, as bytes in an
+    array: from what `_stash_edit_flags` kept, or read from the mesh."""
+    kept = _edit_flags.get(active.name)
+    if kept is not None and len(elements) == kept[0][('vert', 'edge', 'poly').index(domain)]:
+        import numpy as np
+        found = kept[1][(flag, domain)]
+        if found is None:
+            return None if none_when_clear else array('b', bytes(len(elements)))
+        flags = array('b')
+        flags.frombytes(found.view(np.int8).tobytes())
+        return flags
+    if flag == 'hide':
+        return _hidden_flags(elements)
+    flags = array('b', [0]) * len(elements)
+    elements.foreach_get('select', flags)
+    return flags
+
+
 def _report_edit_selection(active):
     """Hand the interface Blender's selection on the mesh being edited.
 
@@ -1245,7 +1459,9 @@ def _report_edit_selection(active):
         return
     if getattr(active, 'mode', '') != 'EDIT' or not _is_real_blender():
         return
-    active.update_from_editmode()
+    if active.name not in _edit_flags:
+        # (The pass has already brought the mesh up to date when it kept them.)
+        active.update_from_editmode()
     me = active.data
     tool = bpy.context.scene.tool_settings.mesh_select_mode
     bits = (1 if tool[0] else 0) | (2 if tool[1] else 0) | (4 if tool[2] else 0)
@@ -1257,26 +1473,28 @@ def _report_edit_selection(active):
         # The triangles the pass drew: hidden faces are left out of it
         # (`_unhidden_triangles`), so they are left out here too, or triangle
         # t would name a different face on each side.
-        hidden_faces = _hidden_flags(me.polygons)
+        hidden_faces = _edit_flag(active, me.polygons, 'hide', 'poly', none_when_clear=True)
         if hidden_faces is not None:
-            tri_poly = array('I', [p for p in tri_poly if not hidden_faces[p]])
+            # (numpy: a list of every triangle took 40 ms at 327,680.)
+            import numpy as np
+            every = np.frombuffer(tri_poly, dtype=np.uint32)
+            shown = every[~np.frombuffer(hidden_faces, dtype=np.bool_)[every]]
+            tri_poly = array('I')
+            tri_poly.frombytes(shown.tobytes())
         if _shown.get(active.name) != (nv, len(tri_poly)):
             # The viewport draws a mesh a modifier has rebuilt, so its elements
             # are not Blender's and there is no index to report a selection by.
             report(active.name, bits, b'', b'', b'', b'', b'', b'')
             return
-        vsel = array('b', [0]) * nv
-        me.vertices.foreach_get('select', vsel)
-        psel = array('b', [0]) * nf
-        me.polygons.foreach_get('select', psel)
+        vsel = _edit_flag(active, me.vertices, 'select', 'vert')
+        psel = _edit_flag(active, me.polygons, 'select', 'poly')
         ends = array('I', [0]) * (2 * ne)
         me.edges.foreach_get('vertices', ends)
-        esel = array('b', [0]) * ne
-        me.edges.foreach_get('select', esel)
+        esel = _edit_flag(active, me.edges, 'select', 'edge')
         # Hidden vertices keep their place in the vertex list and are given no
         # dot and no tap. Hidden edges need nothing: every face on one is
         # hidden too, so the viewport has no line for it.
-        vhide = _hidden_flags(me.vertices)
+        vhide = _edit_flag(active, me.vertices, 'hide', 'vert', none_when_clear=True)
         args = (active.name, bits, vsel.tobytes(), tri_poly.tobytes(), psel.tobytes(),
                 ends.tobytes(), esel.tobytes(), vhide.tobytes() if vhide is not None else b'')
         coords = _edit_coordinates(active, me, nv)
@@ -1403,7 +1621,7 @@ def sync_selection():
     if active is not None and getattr(active, 'mode', '') != 'EDIT':
         _push_groups(active, with_counts=True, during_pass=False)
     # A tap on a curve's or a lattice's point: its points, read back.
-    if active is not None and active.type in ('CURVE', 'LATTICE') and _is_real_blender():
+    if active is not None and active.type in ('CURVE', 'LATTICE', 'ARMATURE') and _is_real_blender():
         try:
             import _blenderkit_points
             _blenderkit_points.push(active, during_pass=False)

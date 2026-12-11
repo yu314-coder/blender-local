@@ -95,6 +95,7 @@ struct TimelineView: View {
                     }
                     TimelineHeaderMenu(id: "DOPESHEET_MT_key", controller: controller, scene: scene)
                     playbackMenu
+                    selectionDelete
                     Spacer(minLength: 16)
                     TimelineAutoKeying(scene: scene, driver: driver)
                     keyingButtons
@@ -143,6 +144,34 @@ struct TimelineView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: BTheme.Metric.corner))
+    }
+
+    /// What is selected can be deleted from the header: the keys, or with
+    /// none selected the selected markers.
+    @ViewBuilder private var selectionDelete: some View {
+        if scene.timelineKeys.contains(where: \.selected) {
+            trash("Delete Keyframes") { controller.perform(.delete) }
+        } else if controller.state.showMarkers, scene.animation.markers.contains(where: \.selected) {
+            trash("Delete Marker") { controller.askDeleteMarkers() }
+        }
+    }
+
+    private func trash(_ label: LocalizedStringKey, _ action: @escaping () -> Void) -> some View {
+        Button(role: .destructive, action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: "trash").font(.system(size: 12, weight: .semibold))
+                if UIDevice.current.userInterfaceIdiom != .phone {
+                    Text(label).font(BTheme.Font.ui(12)).lineLimit(1)
+                }
+            }
+            .foregroundStyle(Color(red: 1, green: 0.45, blue: 0.4))
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(RoundedRectangle(cornerRadius: 4).fill(Color.white.opacity(0.08)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     private var closeButton: some View {
@@ -892,5 +921,62 @@ private struct TimelinePlayhead: View {
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Footer
+
+/// The playback controls as Blender 5's Dope Sheet carries them in its
+/// footer (`playback_controls`, space_time.py): the Playback and Keying
+/// popovers on the left, the record button and the transport in the middle,
+/// then the current frame, the preview-range toggle and the range.
+struct TimelineFooter: View {
+    var scene: BKScene
+    var driver: TimelineDriver
+    /// Asks before deleting keyframes, as Blender's Alt I does.
+    var confirmDelete: () -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    Menu("Playback") {
+                        Picker("Loop", selection: Binding(get: { scene.animation.loopMode },
+                                                          set: { driver.setLoopMode($0) })) {
+                            ForEach(PlaybackLoopMode.allCases, id: \.self) { mode in
+                                Text(mode.label).tag(mode)
+                            }
+                        }
+                        Divider()
+                        Text("Sync: Frame Dropping").disabled(true)
+                        Text("Frame Rate: \(TimelineView.rate(scene.animation.fps)) fps").disabled(true)
+                    }
+                    .menuStyle(BlenderMenuStyle())
+                    // TIME_PT_keyframing_settings: the two key buttons.
+                    Menu {
+                        Button("Insert Keyframes") { driver.insertKeyframe() }
+                        Button("Delete Keyframes", role: .destructive, action: confirmDelete)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "diamond.fill").font(.system(size: 8))
+                                .foregroundStyle(TimelineColours.keySelected)
+                            Text("Keying")
+                        }
+                    }
+                    .menuStyle(BlenderMenuStyle())
+                    Spacer(minLength: 16)
+                    TimelineAutoKeying(scene: scene, driver: driver)
+                    TimelineTransport(scene: scene, driver: driver)
+                    Spacer(minLength: 16)
+                    TimelineCurrentFrame(scene: scene, driver: driver)
+                    TimelineRange(scene: scene, driver: driver)
+                }
+                .padding(.horizontal, 6)
+                .frame(minWidth: geo.size.width, minHeight: geo.size.height)
+            }
+        }
+        .frame(height: BTheme.Metric.headerHeight)
+        .background(BTheme.header)
+        .overlay(alignment: .top) { Rectangle().fill(Color.black.opacity(0.5)).frame(height: 1) }
     }
 }

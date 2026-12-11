@@ -544,14 +544,14 @@ struct MaterialPanels: View {
                 commit: { srgb in
                     send(MaterialBpy.setViewportColor(srgb: srgb, material: material.name, editing: editing))
                 })
-            MaterialNumberField(label: "Metallic", value: material.viewport.metallic, step: 0.01,
+            MaterialNumberField(label: "Metallic", value: material.viewport.metallic, step: 0.01, slider: 0...1,
                                 clamp: { min(max($0, 0), 1) },
                                 preview: { v in scene.previewMaterial(material.name) { $0.displayMetallic = Float(v) } },
                                 commit: { v in
                                     send(MaterialBpy.setViewport(metallic: true, v, material: material.name,
                                                                  editing: editing))
                                 })
-            MaterialNumberField(label: "Roughness", value: material.viewport.roughness, step: 0.01,
+            MaterialNumberField(label: "Roughness", value: material.viewport.roughness, step: 0.01, slider: 0...1,
                                 clamp: { min(max($0, 0), 1) },
                                 preview: { v in scene.previewMaterial(material.name) { $0.displayRoughness = Float(v) } },
                                 commit: { v in
@@ -654,7 +654,7 @@ struct MaterialPanels: View {
 /// draws them: each input's label on the left, its value on the right — or,
 /// linked, the name of the node it comes from — and each panel collapsible,
 /// closed until opened as Blender's are.
-private struct NodeItemsView: View {
+struct NodeItemsView: View {
     let items: [MaterialPanelState.Item]
     let node: MaterialPanelState.Node
     let material: String
@@ -671,6 +671,16 @@ private struct NodeItemsView: View {
                 choiceRow(prop.label, options: prop.options, selected: prop.value) { id in
                     send(MaterialBpy.setNodeProp(prop, to: id, node: node.name, material: material, editing: editing))
                 }
+                // Blender's image template: Open beside the image's name.
+                if prop.id == "image" {
+                    ImageOpenRow { path, refusal in
+                        if let path {
+                            send(MaterialBpy.openImage(path: path, node: node.name, material: material, editing: editing))
+                        } else {
+                            send(MaterialBpy.openImageRefused(refusal ?? "Open Image: the picture could not be read."))
+                        }
+                    }
+                }
             case .panel(let label, let open, let inner):
                 NodePanel(label: label, open: open) {
                     NodeItemsView(items: inner, node: node, material: material, editing: editing,
@@ -678,6 +688,35 @@ private struct NodeItemsView: View {
                 }
             }
         }
+    }
+}
+
+/// An Image Texture's Open: a picture from Photos or Files, made into what
+/// Blender reads (`ReferenceImages.prepare`) and copied where it can load it.
+/// `opened` gets the file's path, or nil and why not.
+private struct ImageOpenRow: View {
+    let opened: (String?, String?) -> Void
+    @State private var asking = false
+
+    var body: some View {
+        Button { asking = true } label: {
+            Label("Open", systemImage: "folder")
+                .font(BTheme.Font.ui(13)).foregroundStyle(BTheme.text)
+                .frame(maxWidth: .infinity).frame(height: BTheme.Metric.touchField)
+                .background(BTheme.widget)
+                .clipShape(RoundedRectangle(cornerRadius: BTheme.Metric.corner))
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityLabel("Open Image")
+        .modifier(PictureSource(isPresented: $asking, title: "Open Image") { data, name in
+            do {
+                let picture = try ReferenceImages.prepare(data, name: name)
+                opened(try ReferenceImages.store(picture.data, name: picture.name).path, nil)
+            } catch {
+                opened(nil, "Open Image: the picture could not be made ready for Blender: \(error.localizedDescription).")
+            }
+        })
     }
 }
 
@@ -773,6 +812,7 @@ private struct InputRow: View {
                 MaterialNumberField(label: input.label, value: input.value?.number ?? 0,
                                     step: input.type == "INT" ? 0.1 : step,
                                     unit: input.type == "INT" ? .count : (input.subtype == "DISTANCE" ? .meters : .none),
+                                    slider: input.sliderRange,
                                     clamp: { input.clamped($0) },
                                     preview: { v in preview(number: v) },
                                     commit: { v in
@@ -918,6 +958,8 @@ private struct MaterialNumberField: View {
     let value: Double
     var step: Double = 0.01
     var unit: BNumberField.Unit = .none
+    /// A Factor's range: drawn as Blender's slider.
+    var slider: ClosedRange<Double>? = nil
     let clamp: (Double) -> Double
     let preview: (Double) -> Void
     let commit: (Double) -> Void
@@ -931,6 +973,7 @@ private struct MaterialNumberField: View {
                                                preview(c)
                                            }),
                      step: Float(step), unit: unit,
+                     slider: slider.map { Float($0.lowerBound)...Float($0.upperBound) },
                      commit: { v in
                          let sent = clamp(Double(v))
                          draft = nil
@@ -965,15 +1008,9 @@ private struct MaterialColorField: View {
                 Text(label).font(BTheme.Font.ui(13)).foregroundStyle(BTheme.textDim)
                 Spacer(minLength: 4)
             }
-            ZStack {
-                RoundedRectangle(cornerRadius: BTheme.Metric.corner)
-                    .fill(Color(.sRGB, red: Double(shownSRGB.x), green: Double(shownSRGB.y),
-                                blue: Double(shownSRGB.z), opacity: 1))
-                ColorPicker("", selection: Binding(get: {
-                    let c = shownSRGB
-                    return Color(.sRGB, red: Double(c.x), green: Double(c.y), blue: Double(c.z),
-                                 opacity: Double(c.w))
-                }, set: { picked in
+            ColorPickerButton(color: Color(.sRGB, red: Double(shownSRGB.x), green: Double(shownSRGB.y),
+                                           blue: Double(shownSRGB.z), opacity: Double(shownSRGB.w)),
+                              supportsOpacity: opacity, onPick: { picked in
                     var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
                     UIColor(picked).getRed(&r, green: &g, blue: &b, alpha: &a)
                     let c = SIMD4(Float(min(max(r, 0), 1)), Float(min(max(g, 0), 1)),
@@ -986,9 +1023,11 @@ private struct MaterialColorField: View {
                         guard !Task.isCancelled else { return }
                         finish()
                     }
-                }), supportsOpacity: opacity)
-                .labelsHidden()
-                .opacity(0.02)
+                }) {
+                RoundedRectangle(cornerRadius: BTheme.Metric.corner)
+                    .fill(Color(.sRGB, red: Double(shownSRGB.x), green: Double(shownSRGB.y),
+                                blue: Double(shownSRGB.z), opacity: 1))
+                    .frame(maxWidth: .infinity, minHeight: BTheme.Metric.touchField)
             }
             .frame(maxWidth: showsLabel ? 120 : .infinity, minHeight: BTheme.Metric.touchField)
             .accessibilityLabel(label)
@@ -1008,7 +1047,7 @@ private struct MaterialColorField: View {
 
 /// A material's name, typed into a draft and sent when the edit ends —
 /// Return or the field losing focus — as Blender applies a text field.
-private struct MaterialNameField: View {
+struct MaterialNameField: View {
     let name: String
     let commit: (String) -> Void
     @State private var draft: String?

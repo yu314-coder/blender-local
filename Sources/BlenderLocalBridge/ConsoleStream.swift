@@ -51,10 +51,14 @@ enum ConsoleStream {
     ///
     /// `before: Date()` rather than a future date: this drains what is already
     /// pending and returns, instead of waiting for something new to arrive.
+    /// Takes the running script's printed lines to the console.
+    nonisolated(unsafe) static var drain: (() -> Void)?
+
     static func pump() {
         guard Thread.isMainThread else { return }
         lastPump = Date()
         tick?()
+        drain?()
         RunLoop.current.run(mode: .default, before: Date())
     }
 
@@ -149,5 +153,33 @@ final class LineCarrier: @unchecked Sendable {
         let rest = carry
         carry = ""
         return rest
+    }
+}
+
+/// A running script's printed lines, gathered where they are printed and
+/// taken to the console a batch at a time, by the main thread as it pumps.
+final class StreamBatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: [String] = []
+    private var closed = false
+
+    func add(_ lines: [String]) {
+        lock.lock(); defer { lock.unlock() }
+        if !closed { pending.append(contentsOf: lines) }
+    }
+
+    /// The waiting lines; nil when there are none or the run has ended.
+    func drain() -> [String]? {
+        lock.lock(); defer { lock.unlock() }
+        guard !closed, !pending.isEmpty else { return nil }
+        defer { pending = [] }
+        return pending
+    }
+
+    /// The run has ended: what waits is dropped, and nothing more crosses.
+    func close() {
+        lock.lock(); defer { lock.unlock() }
+        closed = true
+        pending = []
     }
 }

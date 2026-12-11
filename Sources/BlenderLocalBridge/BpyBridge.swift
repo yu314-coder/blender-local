@@ -554,7 +554,8 @@ public final class BpyBridge {
         // A re-run can be Blender's seconds — a 288 × 224 UV Sphere — so the
         // window keeps turning while it works.
         let outcome = execute(op.rerunPython, as: op.python, undo: nil, quiet: true,
-                              replacesAdjustable: false, keepingResponsive: op.name)
+                              replacesAdjustable: false, keepingResponsive: rerunsOnMain(op) ? nil : op.name,
+                              onMainWorking: rerunsOnMain(op) ? op.name : nil)
         guard outcome.succeeded else {
             reportFailure(op.name, outcome.error ?? "It could not be run again.")
             return nil
@@ -581,8 +582,19 @@ public final class BpyBridge {
     ///
     /// Every re-run is recorded, drag or not: a push is a fraction of a
     /// millisecond, and the next frame's undo needs the step to go back from.
+    /// Whether the redo panel runs `op` again on the main thread: an Edit
+    /// Mode operator, or anything while the scene is not in Object Mode (a
+    /// Move or a Scale of the selected faces).
+    private func rerunsOnMain(_ op: LastOperator) -> Bool {
+        op.needsEditMode || op.needsPoseMode || (scene.map { $0.mode != .object } ?? false)
+    }
+
     private func readjustThroughUndo(_ op: LastOperator) -> LastOperator? {
         var op = op
+        // An Edit Mode operator runs again on the main thread: after the
+        // rewind's undo its poll fails off it ("bpy.ops.mesh.bevel.poll()
+        // failed, context is incorrect"), and every field of Bevel's, Inset
+        // Faces' and the other mesh operators' panels was refused.
         guard session.rewindBackendStep() else {
             reportFailure(op.name, "Blender's undo could not go back to before it, so it cannot be run again.")
             return nil
@@ -590,7 +602,8 @@ public final class BpyBridge {
         let body = Self.script(push: rememberedPush, discardBackup: false,
                                body: Self.performBody(for: op, backup: false))
         let outcome = execute(body, as: op.python, undo: nil, quiet: true, replacesAdjustable: false,
-                              keepingResponsive: op.name)
+                              keepingResponsive: rerunsOnMain(op) ? nil : op.name,
+                              onMainWorking: rerunsOnMain(op) ? op.name : nil)
         guard outcome.succeeded else {
             // Back to the step the rewind undid — the last adjustment that
             // worked — rather than leaving the operator undone.
@@ -922,6 +935,26 @@ public final class BpyBridge {
         return end
     }
 
+    /// Shows Sculpt Mode's Move, Rotate or Scale as far as the drag has gone
+    /// (`SculptBpy.transformPreview`). Nothing of the history: the drag's end
+    /// takes the shown one back and makes the transform as one step. Nil when
+    /// Blender refused it — the drag is over its start, the pivot out of view.
+    public func sculptTransformPreview(_ python: String, first: Bool) -> SculptTransformPreview? {
+        guard scene != nil, session.usesRealBlender, !session.isRunning, !sculptStrokeActive else { return nil }
+        if first {
+            forgetAdjustable()
+            session.prepareBackendChange()
+        }
+        guard let text = session.capture(python) else { return nil }
+        return SculptJSON.last(SculptTransformPreview.self, in: text)
+    }
+
+    /// Gives a shown transform up (`SculptBpy.transformPreviewEnd`).
+    public func sculptTransformPreviewEnd() {
+        guard scene != nil, session.usesRealBlender, !session.isRunning else { return }
+        _ = session.capture(SculptBpy.transformPreviewEnd)
+    }
+
     /// Blender's Weight Paint or Vertex Paint settings, read without a
     /// mirroring pass.
     public func paintState() -> PaintModeState? {
@@ -936,6 +969,12 @@ public final class BpyBridge {
     }
 
     /// Blender's sculpt settings, read without a mirroring pass.
+    /// The scene's annotations (`_blenderkit_annotate.strokes`).
+    public func annotations() -> [AnnotationStroke]? {
+        guard session.usesRealBlender, let text = capture(AnnotateBpy.query) else { return nil }
+        return AnnotationStroke.parse(text)
+    }
+
     public func sculptState() -> SculptState? {
         guard session.usesRealBlender, let text = capture(SculptBpy.stateQuery) else { return nil }
         return SculptState.parse(text)
@@ -1100,6 +1139,14 @@ public enum Bpy {
     /// Edit Mode is a curve's and a lattice's too: Blender edits them by their
     /// control points, which the 3D View draws and moves
     /// (ControlPoints.swift). The sculpt and paint modes stay a mesh's.
+    /// Pose Mode, an armature's: its bones selected and moved as its pose.
+    public static let poseMode = """
+    _bk_o = bpy.context.view_layer.objects.active
+    if _bk_o is None or _bk_o.type != 'ARMATURE':
+        raise RuntimeError("Pose Mode works on an armature. Select one first.")
+    bpy.ops.object.mode_set(mode='POSE')
+    """
+
     public static func setMode(_ mode: InteractionMode) -> String {
         guard mode != .object else { return "bpy.ops.object.mode_set(mode='OBJECT')" }
         return (mode == .edit ? needsEditable(for: mode.label) : needsAMesh(for: mode.label))
@@ -1113,7 +1160,7 @@ public enum Bpy {
     /// asking for the edit mode Blender was already in. Leaving is always
     /// allowed, so only the way in is held to a mesh.
     public static let toggleEditMode = """
-    if getattr(bpy.context.view_layer.objects.active, 'mode', 'OBJECT') == 'EDIT':
+    if getattr(bpy.context.view_layer.objects.active, 'mode', 'OBJECT') in ('EDIT', 'POSE'):
         bpy.ops.object.mode_set(mode='OBJECT')
     else:
     \(needsEditable(for: "Edit Mode").split(separator: "\n").map { "    " + $0 }.joined(separator: "\n"))
@@ -1134,11 +1181,11 @@ public enum Bpy {
             raise RuntimeError(_bk_o.name + "'s text is typed into its Body Text field (Tab, or Properties ▸ "
                                "Data), which writes Blender's body; Blender's own Edit Mode on a text keeps "
                                "what is typed where it cannot be read back.")
-        if _bk_o.type not in ('MESH', 'CURVE', 'LATTICE'):
-            raise RuntimeError(\(quote(what)) + " works on meshes, curves and lattices here, and " + _bk_o.name + " is "
+        if _bk_o.type not in ('MESH', 'CURVE', 'LATTICE', 'ARMATURE'):
+            raise RuntimeError(\(quote(what)) + " works on meshes, curves, lattices and armatures here, and " + _bk_o.name + " is "
                                + {'LIGHT': 'a light', 'CAMERA': 'a camera', 'EMPTY': 'an empty',
                                   'SURFACE': 'a surface', 'FONT': 'a text object',
-                                  'ARMATURE': 'an armature', 'META': 'a metaball', 'VOLUME': 'a volume',
+                                  'META': 'a metaball', 'VOLUME': 'a volume',
                                   'SPEAKER': 'a speaker', 'POINTCLOUD': 'a point cloud',
                                   'LIGHT_PROBE': 'a light probe', 'GPENCIL': 'a grease pencil object',
                                   'GREASEPENCIL': 'a grease pencil object',
@@ -2390,6 +2437,13 @@ public enum Bpy {
             lines += ["if _bk_bm.faces[\(face)].select:",
                       "    _bk_bm.faces.active = _bk_bm.faces[\(face)]"]
         }
+        // The UV Editor's own selection, one flag per face corner since 5.0,
+        // is behind the mesh's from here: measured in 5.2.1, writing
+        // `select` through bmesh leaves `uv_select_sync_valid` True with the
+        // old corners in it, where `mesh.select_all` clears it. Cleared, the
+        // UV Editor reads the mesh's selection (`_blenderkit_uvedit._tests`).
+        lines += ["if getattr(_bk_bm, 'uv_select_sync_valid', False):",
+                  "    _bk_bm.uv_select_sync_valid = False"]
         lines.append("bmesh.update_edit_mesh(_bk_o.data)")
         return lines.joined(separator: "\n")
     }

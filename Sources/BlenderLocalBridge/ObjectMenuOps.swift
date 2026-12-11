@@ -93,6 +93,71 @@ public extension LastOperator {
         return op
     }
 
+    /// Ctrl+P's rows with an armature active: `object.parent_set`'s armature
+    /// types, in Blender's order and words. Each gives the children an
+    /// Armature modifier; the weights are empty groups, Blender's automatic
+    /// (bone heat) weights, or envelope weights.
+    enum ArmatureParent: String, CaseIterable, Sendable {
+        case deform = "ARMATURE", emptyGroups = "ARMATURE_NAME"
+        case automatic = "ARMATURE_AUTO", envelope = "ARMATURE_ENVELOPE"
+        case bone = "BONE", boneRelative = "BONE_RELATIVE"
+
+        public var label: String {
+            switch self {
+            case .deform:      return "Armature Deform"
+            case .emptyGroups: return "Armature Deform With Empty Groups"
+            case .automatic:   return "Armature Deform With Automatic Weights"
+            case .envelope:    return "Armature Deform With Envelope Weights"
+            case .bone:        return "Bone"
+            case .boneRelative: return "Bone Relative"
+            }
+        }
+    }
+
+    /// Pose ▸ In-Betweens (`VIEW3D_MT_pose_slide`): Blender slides these
+    /// under the pointer; here each runs at its default Factor, which the
+    /// Adjust Last Operation panel then scrubs.
+    enum PoseSlide: String, CaseIterable, Sendable {
+        case push, relax, breakdown, blendToNeighbor = "blend_to_neighbor"
+
+        public var label: String {
+            switch self {
+            case .push:            return "Push Pose from Breakdown"
+            case .relax:           return "Relax Pose to Breakdown"
+            case .breakdown:       return "Pose Breakdowner"
+            case .blendToNeighbor: return "Blend to Neighbor"
+            }
+        }
+    }
+
+    static func poseSlide(_ slide: PoseSlide) -> LastOperator {
+        var op = LastOperator(
+            name: slide.label, call: "bpy.ops.pose.\(slide.rawValue)",
+            parameters: [Parameter(key: "factor", label: "Factor", kind: .float,
+                                   value: 0.5, softMin: 0, softMax: 1, step: 0.004, unit: .none)],
+            restoration: .throughBlenderUndo)
+        op.needsPoseMode = true
+        op.refusal = "\(slide.label) needs a selected bone with keyframes on both sides of this frame"
+        return op
+    }
+
+    static func parentArmature(_ type: ArmatureParent) -> LastOperator {
+        var op = LastOperator(name: "Make Parent", call: "bpy.ops.object.parent_set",
+                              parameters: [], restoration: .throughBlenderUndo)
+        op.fixedArguments = ["type='\(type.rawValue)'"]
+        op.lead = """
+        _bk_a = bpy.context.view_layer.objects.active
+        if _bk_a is None or _bk_a.type != 'ARMATURE':
+            raise RuntimeError('\(type.label) makes the active armature the parent of the selected '
+                               'objects. Select them, then the armature last.')
+        if not any(_bk_o != _bk_a for _bk_o in bpy.context.selected_editable_objects):
+            raise RuntimeError('\(type.label) makes ' + _bk_a.name + ' the parent of the other '
+                               'selected objects, and no other object is selected. Select the '
+                               'meshes, then the armature last.')
+        """
+        return op
+    }
+
     /// `object.parent_clear`'s three types, in Blender's order and words.
     enum ClearParentType: String, CaseIterable, Sendable {
         case clear = "CLEAR", keepTransform = "CLEAR_KEEP_TRANSFORM", inverse = "CLEAR_INVERSE"

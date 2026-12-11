@@ -50,11 +50,45 @@ final class PencilPanGestureRecognizer: UIPanGestureRecognizer {
     }
 }
 
-/// A tap recogniser restricted to one touch type, so Pencil taps and finger
-/// taps can be told apart.
-final class TypedTapGestureRecognizer: UITapGestureRecognizer {
-    init(target: Any?, action: Selector?, touchType: UITouch.TouchType) {
-        super.init(target: target, action: action)
-        allowedTouchTypes = [NSNumber(value: touchType.rawValue)]
+/// What the Apple Pencil's own gestures do in the 3D View: a double tap on
+/// its side (Apple Pencil 2 and Pro) and a squeeze (Apple Pencil Pro). Set in
+/// Preferences; iPadOS's own setting of "Off" for a gesture still turns it
+/// off here.
+enum PencilAction: String, CaseIterable, Identifiable {
+    case nextTool, contextMenu, undo, redo, toggleEditMode, nothing
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .nextTool:       return "Next Tool"
+        case .contextMenu:    return "Context Menu"
+        case .undo:           return "Undo"
+        case .redo:           return "Redo"
+        case .toggleEditMode: return "Edit Mode"
+        case .nothing:        return "Nothing"
+        }
     }
+
+    static let doubleTapKey = "bl_pencil_double_tap"
+    static let squeezeKey = "bl_pencil_squeeze"
+    /// The double tap goes round the tools, as it always has here; the
+    /// squeeze opens Blender's context menu at the tip, which a Pencil had no
+    /// way to open (a long press is a stroke about to begin, not a menu).
+    static let doubleTapDefault = PencilAction.nextTool
+    static let squeezeDefault = PencilAction.contextMenu
+
+    static var doubleTap: PencilAction {
+        UserDefaults.standard.string(forKey: doubleTapKey).flatMap(PencilAction.init) ?? doubleTapDefault
+    }
+    static var squeeze: PencilAction {
+        UserDefaults.standard.string(forKey: squeezeKey).flatMap(PencilAction.init) ?? squeezeDefault
+    }
+}
+
+/// The 3D View's two-finger tap to undo and three-finger tap to redo, on
+/// unless Preferences turns it off.
+enum TouchUndo {
+    static let key = "bl_two_finger_undo"
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
 }

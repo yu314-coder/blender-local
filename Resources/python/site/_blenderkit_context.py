@@ -1013,14 +1013,50 @@ class _calling:
         self.inner = gate.calling(path, priced, args, keywords) if gate is not None else None
 
     def __enter__(self):
+        # The outermost call only: a priced Add calls through a second one.
+        _ops_run[3] += 1
+        if _ops_run[3] == 1:
+            _ops_run[0] += 1
+            _ops_run[2] = _perf_counter()
         if self.inner is not None:
             self.inner.__enter__()
         return self
 
     def __exit__(self, kind, error, traceback):
+        _ops_run[3] = max(_ops_run[3] - 1, 0)
+        if _ops_run[3] == 0:
+            _ops_run[1] += _perf_counter() - _ops_run[2]
         if self.inner is not None:
             return self.inner.__exit__(kind, error, traceback)
         return False
+
+
+from time import perf_counter as _perf_counter
+
+# One script run's operator calls: how many, the seconds in them, and when
+# the outermost one in flight began, and how deep the calls are.
+_ops_run = [0, 0.0, 0.0, 0]
+
+
+def ops_reset():
+    _ops_run[0], _ops_run[1], _ops_run[3] = 0, 0.0, 0
+
+
+def ops_tip():
+    """After a script from the Scripting tab: one line when it spent seconds
+    in a long run of operator calls.
+
+    Blender builds and evaluates the whole scene after every `bpy.ops` call
+    (`bpy_op_fn_call`, as on the desktop), so each call costs more as the
+    scene grows: measured in the app, 1,000 `primitive_cube_add` in a loop
+    took 18.7 s, the last 250 as long as the first 750, where 200 objects
+    made with `bpy.data.objects.new` and linked took 4 ms."""
+    calls, seconds = _ops_run[0], _ops_run[1]
+    ops_reset()
+    if calls >= 100 and seconds >= 2.0:
+        print("Tip: %d bpy.ops calls took %.1f s. Blender updates the whole scene after each "
+              "one, so a loop of them slows down as the scene grows. bpy.data.objects.new(name, mesh) "
+              "with collection.objects.link(obj) makes the same objects far faster." % (calls, seconds))
 
 
 class _PricedAdd(_Guarded):
@@ -1073,6 +1109,12 @@ class _UndoInArea(_Guarded):
             refuse_undo_in_area(self._operator, self._name)
         require_undo_stack(self._name, keywords)
         with _calling(self._name, False, args, keywords):
+            if self._name == 'render.render' and keywords.get('animation'):
+                # Every frame after the first reuses what did not change
+                # (`_blenderkit_render.kept_between_frames`).
+                import _blenderkit_render
+                with _blenderkit_render.kept_between_frames():
+                    return self._operator(*args, **keywords)
             return self._operator(*args, **keywords)
 
 
