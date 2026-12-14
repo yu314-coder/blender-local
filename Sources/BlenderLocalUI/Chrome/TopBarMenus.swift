@@ -116,6 +116,8 @@ struct FileMenu: View {
     /// iPhone, so a refused file looked like nothing had happened (a 1.2
     /// user's report, November 27).
     @State private var fileProblem: String?
+    /// A file sent to the app before Blender could read it.
+    @State private var arrivedEarly: URL?
     /// Preferences (`PreferencesSheet`), which the top bar presents: its gear
     /// opens the same sheet.
     @Binding var showPreferences: Bool
@@ -243,7 +245,18 @@ struct FileMenu: View {
             }
         }
         // A file sent to the app from Files or another app's share sheet.
-        .onOpenURL { url in if url.isFileURL { receive(url, as: nil) } }
+        // Opened from Files while the app is not running, the file arrives
+        // before Blender has loaded: it is kept and read once Blender is up
+        // and the scene the app was closed with is back.
+        .onOpenURL { url in
+            guard url.isFileURL else { return }
+            if bridge == nil || session.isRunning { arrivedEarly = url } else { receive(url, as: nil) }
+        }
+        .onChange(of: bridge == nil || session.isRunning) { _, busy in
+            guard !busy, let url = arrivedEarly else { return }
+            arrivedEarly = nil
+            DispatchQueue.main.async { receive(url, as: nil) }
+        }
         .alert("File", isPresented: Binding(get: { fileProblem != nil }, set: { if !$0 { fileProblem = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(fileProblem ?? "") }
@@ -348,7 +361,10 @@ struct FileMenu: View {
         let typed = exportName.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespaces)
         let stem = typed.isEmpty ? "untitled" : typed
         guard let url = session.exportModel(op, ext: ext, name: stem, selectedOnly: exportSelectedOnly) else {
-            session.note("Export failed. See the console for the Blender error."); return
+            // VRM's usual refusal is a scene with no VRM data to write.
+            session.note(op == BpySession.vrmExport
+                ? "VRM export failed. It writes a model that was imported from a .vrm file: import one, edit it, then export. See the console for the error."
+                : "Export failed. See the console for the Blender error."); return
         }
         lastSavedURL = url
         // Where to put it, asked at once, as Blender's export asks for a path.

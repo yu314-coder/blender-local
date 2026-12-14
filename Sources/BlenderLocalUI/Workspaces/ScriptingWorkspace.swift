@@ -54,8 +54,21 @@ struct ScriptingWorkspace: View {
     @AppStorage("bl_script_phone_split") private var phoneSplit: Double = 0.5
     @State private var phoneShowsTerminal = false
     @Environment(\.horizontalSizeClass) private var hSize
+    /// Where the keyboard, or the key bar alone, stands on the screen. The
+    /// window does not move for it (RootView), so this tab makes the room:
+    /// the Terminal is at the bottom, and was typed into behind the keyboard.
+    @State private var keyboard = KeyboardFrame()
 
     var body: some View {
+        GeometryReader { box in
+            let covered = keyboard.covers(box.frame(in: .global))
+            tab(keyboardUp: covered > 120)
+                .padding(.bottom, covered)
+                .animation(.easeOut(duration: 0.2), value: covered)
+        }
+    }
+
+    @ViewBuilder private func tab(keyboardUp: Bool) -> some View {
         #if DEBUG
         let _ = FocusLog.count("scripting body")
         #endif
@@ -98,11 +111,14 @@ struct ScriptingWorkspace: View {
                     // Preview over console, as ManimStudio stacks preview over
                     // its render log.
                     VStack(spacing: 0) {
-                        if !narrow || !phoneShowsTerminal {
+                        // With the keyboard up there is half a screen left:
+                        // the Terminal has the column to itself until it goes.
+                        let terminalOnly = keyboardUp && !narrow
+                        if (!narrow || !phoneShowsTerminal) && !terminalOnly {
                             preview
                                 .frame(height: narrow ? nil : outer.size.height * vSplit)
                         }
-                        if !narrow {
+                        if !narrow && !terminalOnly {
                             BSplitHandle(.horizontal) { delta in
                                 vSplit = min(max(vSplit + delta / outer.size.height, 0.2), 0.85)
                             }
@@ -488,6 +504,11 @@ struct ScriptingWorkspace: View {
             bridge?.run(placing + "__import__('_blenderkit_context').ops_reset()", quiet: true)
         }
         session.runScript(Self.placing(source, newObjects), scene: scene)
+        // A run that failed never reached `after`: what it took out of the
+        // scene goes back all the same.
+        if newObjects == "add", !session.isRunning {
+            bridge?.run("import _blenderkit_place; _blenderkit_place.restore()", quiet: true)
+        }
         // Building something off-camera is the commonest way for a script to
         // look like it did nothing.
         if camera.framesPoorly(scene.objects) {
@@ -704,5 +725,32 @@ private struct SplitPointerShape: UIViewRepresentable {
             return UIPointerStyle(shape: shape,
                                   constrainedAxes: axis == .vertical ? .vertical : .horizontal)
         }
+    }
+}
+
+/// The keyboard's frame on screen, kept as it comes and goes.
+@Observable
+final class KeyboardFrame {
+    private(set) var frame: CGRect = .null
+    @ObservationIgnored private var tokens: [NSObjectProtocol] = []
+
+    init() {
+        let centre = NotificationCenter.default
+        tokens.append(centre.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification,
+                                         object: nil, queue: .main) { [weak self] note in
+            self?.frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect) ?? .null
+        })
+        tokens.append(centre.addObserver(forName: UIResponder.keyboardWillHideNotification,
+                                         object: nil, queue: .main) { [weak self] _ in
+            self?.frame = .null
+        })
+    }
+
+    deinit { tokens.forEach(NotificationCenter.default.removeObserver) }
+
+    /// How much of the bottom of `area` the keyboard stands over.
+    func covers(_ area: CGRect) -> CGFloat {
+        guard !frame.isNull, frame.height > 0, frame.minY < area.maxY, frame.maxY > area.minY else { return 0 }
+        return max(0, min(area.maxY - frame.minY, area.height * 0.7))
     }
 }

@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>euleryu.blenderkit.render</string>
+	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDocumentTypes</key>
@@ -23,6 +27,7 @@
 				<string>com.pixar.universal-scene-description</string>
 				<string>com.pixar.universal-scene-description-mobile</string>
 				<string>org.khronos.glb</string>
+				<string>net.vrm-c.vrm</string>
 				<string>org.khronos.gltf</string>
 				<string>com.autodesk.fbx</string>
 			</array>
@@ -42,6 +47,10 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>processing</string>
+	</array>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>UTImportedTypeDeclarations</key>
@@ -78,6 +87,24 @@
 				<key>public.filename-extension</key>
 				<array>
 					<string>glb</string>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+				<string>public.3d-content</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>VRM avatar</string>
+			<key>UTTypeIdentifier</key>
+			<string>net.vrm-c.vrm</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>vrm</string>
 				</array>
 			</dict>
 		</dict>

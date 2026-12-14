@@ -229,6 +229,12 @@ struct ShaderEditorView: View {
             .disabled(tree?.selected.isEmpty != false || !usable)
             }
             Spacer(minLength: 8)
+            // Whose material this is, and a way to another object's: an
+            // import or a script can leave nothing active.
+            if !worldShader {
+                ActiveObjectMenu(scene: scene, bridge: bridge, narrow: size.width <= 900,
+                                 prefers: Self.materialTypes)
+            }
             shaderType
             if worldShader { worldControls } else { materialControls }
             // The active node's settings: beside the tree, or a sheet where
@@ -621,7 +627,19 @@ struct ShaderEditorView: View {
                 rowEditor(edit).presentationCompactAdaptation(.popover)
             }
         } else {
-            message(scene.active == nil ? "No active object" : "Reading the node tree from Blender…")
+            if scene.active == nil, !worldShader {
+                // Nothing is active: the object can be picked here, or
+                // tapped in the 3D View.
+                VStack(spacing: 10) {
+                    Text("No active object")
+                        .font(BTheme.Font.ui(13))
+                        .foregroundStyle(BTheme.textDim)
+                    ActiveObjectMenu(scene: scene, bridge: bridge, prefers: Self.materialTypes, prominent: true)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                message(scene.active == nil ? "No active object" : "Reading the node tree from Blender…")
+            }
         }
     }
 
@@ -803,6 +821,11 @@ struct ShaderEditorView: View {
             .contentShape(Rectangle())
             .position(x: rect.midX, y: rect.midY)
     }
+
+    /// The object types that take a material, listed first in the header's
+    /// object menu.
+    private static let materialTypes: Set<String> = ["MESH", "CURVE", "SURFACE", "FONT", "META", "GREASEPENCIL",
+                                                     "VOLUME", "POINTCLOUD", "CURVES"]
 
     private func message(_ text: String) -> some View {
         Text(text)

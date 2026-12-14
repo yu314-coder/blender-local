@@ -197,6 +197,12 @@ struct TopBar: View {
                 } label: {
                     Label("Tour of the Screen", systemImage: "questionmark.circle")
                 }
+                Button {
+                    workspace = .layout
+                    HelpTour.shared.startWhatsNew()
+                } label: {
+                    Label("What's New", systemImage: "sparkles")
+                }
                 Divider()
                 Menu {
                     Button("Email (Mail)") { Feedback.openMail() }
@@ -226,7 +232,7 @@ struct TopBar: View {
             .buttonStyle(.plain)
             .hoverEffect(.highlight)
             .accessibilityLabel("Help")
-            .help("Help: a tour of the screen, feedback and bug reports")
+            .help("Help: a tour of the screen, what is new, feedback and bug reports")
             .helpAnchor(.help)
             .fixedSize()
             .layoutPriority(1)

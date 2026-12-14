@@ -1290,6 +1290,19 @@ def _print_builtin_help(name: str) -> None:
 # ---------------------------------------------------------------------------
 # Builtin commands
 
+@builtin("viewport")
+def _viewport(sh: _Shell, argv: List[str]):
+    """viewport  — everything about the 3D Viewport, as text to copy.
+
+    The device, each viewport's size, shading and view, the scene the
+    viewport draws from and Blender's own account of it. Typed alone, the
+    report has the app's half too; here, Blender's half.
+    """
+    import _blenderkit_debug
+    print(_blenderkit_debug.viewport())
+    return 0
+
+
 @builtin("help")
 def _help(sh: _Shell, argv: List[str]):
     """help [command]  — list all commands, or print detailed docs for one."""
@@ -1339,7 +1352,7 @@ def _help(sh: _Shell, argv: List[str]):
           "hostname", "id", "nproc"]),
         ("Terminal",
          ["clear", "date", "sleep", "time", "env", "export", "history",
-          "man", "help"]),
+          "man", "help", "viewport"]),
         ("Python",
          ["python", "python3", "py"]),
         ("Session",

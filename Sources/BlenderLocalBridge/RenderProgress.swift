@@ -45,6 +45,40 @@ public enum RenderingWorkspaceProgress {
                             : String(format: "%d:%02d", left / 60, left % 60)
     }
 
+    /// The fewest samples Cycles gives every pixel with Noise Threshold on
+    /// and Min Samples at 0 (`Integrator::get_adaptive_sampling`): 64 at
+    /// the default 0.01.
+    public static func adaptiveMinSamples(threshold: Double) -> Int {
+        guard threshold > 0 else { return 4 }
+        return max(4, Int((16 / pow(threshold, 0.3)).rounded(.up)))
+    }
+
+    /// Time left with Noise Threshold on: an upper bound, "under 0:42", from
+    /// the rate of the last few seconds (`recent`), and nothing until every
+    /// pixel has had its minimum samples.
+    ///
+    /// Pixels stop as they reach the threshold, so the samples come faster
+    /// and faster and the render ends when the last pixel stops, often long
+    /// before Max Samples. Measured in the app (M4, 2026-12-14, a cube and
+    /// three lights at 1920×1080, 4096 samples): the rate from the start
+    /// said 2:58 left at 6 s and 2:02 at 10 s, and the render finished at
+    /// 27 s on sample 2176. On an iPad it read 6:23 at sample 48.
+    public static func adaptiveEstimate(done: Int, total: Int, minSamples: Int,
+                                        recent: (done: Int, at: Date), now: Date) -> String? {
+        guard done >= minSamples, recent.done >= minSamples else { return nil }
+        return estimate(done: done, total: total, start: recent, now: now).map { "under " + $0 }
+    }
+
+    /// The time a whole animation still needs, from how far it is (`fraction`
+    /// of all its frames) and how long that took; nil until a frame is done,
+    /// since the first one also pays for what is built once.
+    public static func animationEstimate(fraction: Double, framesDone: Int, elapsed: TimeInterval) -> String? {
+        guard framesDone >= 1, elapsed >= 1, fraction > 0, fraction < 1 else { return nil }
+        let left = Int((elapsed * (1 - fraction) / fraction).rounded(.up))
+        return left >= 3600 ? String(format: "%d:%02d:%02d", left / 3600, left / 60 % 60, left % 60)
+                            : String(format: "%d:%02d", left / 60, left % 60)
+    }
+
     /// What the panel says once Cycles has stopped sampling and is denoising.
     public static let denoisingText = "Denoising"
 

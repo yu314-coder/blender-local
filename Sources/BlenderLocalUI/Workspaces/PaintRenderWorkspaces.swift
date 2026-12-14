@@ -116,6 +116,9 @@ struct RenderingWorkspace: View {
     @State private var lastProgressAt = Date()
     /// The first sample's count and time, for the estimate.
     @State private var sampleClock: (done: Int, at: Date)?
+    /// The last few seconds' sample counts, for the time left with Noise
+    /// Threshold on (`adaptiveEstimate`).
+    @State private var sampleMarks: [(done: Int, at: Date)] = []
     /// Render Animation's frame in hand.
     @State private var animationFrame: RenderAnimationFrame?
     @State private var cancelling = false
@@ -223,7 +226,25 @@ struct RenderingWorkspace: View {
                     var text = "Sample \(samples.done) of \(samples.total)"
                     statsProgress = "Sample \(samples.done)/\(samples.total)"
                     statsRemaining = nil
-                    if let start = sampleClock, let left = RenderingWorkspaceProgress.estimate(
+                    // A frame of an animation says no time of its own: what
+                    // is left is the whole animation's (`progressText`).
+                    if !renderingAnimation, engine == .cycles, let cycles = settings?.cycles,
+                       cycles.useAdaptiveSampling {
+                        // Noise Threshold: the samples speed up as pixels
+                        // stop, so the rate is the last five seconds' and
+                        // what it gives is the most it can take.
+                        if sampleClock == nil { sampleMarks = [] }
+                        if sampleMarks.last?.done != samples.done { sampleMarks.append((samples.done, now)) }
+                        sampleMarks.removeAll { now.timeIntervalSince($0.at) > 5 }
+                        let least = RenderingWorkspaceProgress.adaptiveMinSamples(threshold: cycles.adaptiveThreshold)
+                        if let recent = sampleMarks.first(where: { $0.done >= least }),
+                           let left = RenderingWorkspaceProgress.adaptiveEstimate(
+                            done: samples.done, total: samples.total, minSamples: least, recent: recent, now: now) {
+                            text += " · \(left) left"
+                            statsRemaining = left.replacingOccurrences(of: "under ", with: "<")
+                        }
+                    } else if !renderingAnimation, let start = sampleClock,
+                              let left = RenderingWorkspaceProgress.estimate(
                         done: samples.done, total: samples.total, start: start, now: now) {
                         text += " · \(left) left"
                         statsRemaining = left
@@ -236,6 +257,12 @@ struct RenderingWorkspace: View {
                     statsProgress = read.text
                 }
             }
+            // The render operator clears the break as it starts: asked again
+            // until the render has ended.
+            if cancelling { RenderBreak.request() }
+            RenderInBackground.shared.update(
+                fraction: renderingAnimation ? animationFrame?.fraction(within: progressFraction) : progressFraction,
+                text: progressText)
             #if DEBUG
             debugProgress()
             #endif
@@ -564,10 +591,17 @@ struct RenderingWorkspace: View {
         }
     }
 
-    private func cancelAnimation() {
-        guard rendering, renderingAnimation, !cancelling else { return }
+    /// Cancel, for a picture and for an animation: Blender's own break, which
+    /// its engines ask for between samples, and for an animation the file its
+    /// frame handler reads as well, in case the break came before the render
+    /// operator began (it clears the break as it starts).
+    private func cancelRender() {
+        guard rendering, !cancelling else { return }
         cancelling = true
-        FileManager.default.createFile(atPath: Self.cancelFlag.path, contents: Data())
+        if renderingAnimation {
+            FileManager.default.createFile(atPath: Self.cancelFlag.path, contents: Data())
+        }
+        RenderBreak.request()
     }
 
     /// What stands between this scene and a picture, under the image.
@@ -591,8 +625,8 @@ struct RenderingWorkspace: View {
                     }
                 }
                 Spacer(minLength: 0)
-                if renderingAnimation {
-                    BButton(cancelling ? "Stopping…" : "Cancel", icon: "xmark") { cancelAnimation() }
+                if renderingAnimation || RenderBreak.available {
+                    BButton(cancelling ? "Stopping…" : "Cancel", icon: "xmark") { cancelRender() }
                         .disabled(cancelling)
                 }
             }
@@ -605,7 +639,11 @@ struct RenderingWorkspace: View {
                 BButton("Render the 3D Viewport", icon: "cube") { fromView = true }
             }
         } else if engine.usesSceneLighting && scene.lights.isEmpty {
-            note("Nothing lights this scene, so \(engine.label) will render it black.",
+            // With where the last render went, when there is one: this note
+            // came first and hid "Saved as …", so an animation that had
+            // just finished said nothing of the file it made.
+            note((savedName.map { $0 + " " } ?? "")
+                 + "Nothing lights this scene, so \(engine.label) will render it black.",
                  colour: BTheme.textDim) {
                 BButton("Add Light", icon: "lightbulb") {
                     _ = bridge?.add(.light(.point), at: SIMD3(4, 1, 6), view: camera)
@@ -644,12 +682,19 @@ struct RenderingWorkspace: View {
     }
 
     private var progressText: String {
-        if cancelling, let frame = animationFrame {
-            return "Stopping after frame \(frame.index) of \(frame.total)…"
-        }
+        if cancelling { return "Stopping…" }
         if renderingAnimation {
             let frame = animationFrame?.text ?? "Starting"
-            return frame + (progress.map { " · " + $0 } ?? "")
+            var text = frame + (progress.map { " · " + $0 } ?? "")
+            // Measured before this: each frame's own samples gave "0:47 left"
+            // then "0:09 left" within one frame, over and over.
+            if let at = animationFrame, let startedAt,
+               let left = RenderingWorkspaceProgress.animationEstimate(
+                fraction: at.fraction(within: progressFraction), framesDone: at.index - 1,
+                elapsed: Date().timeIntervalSince(startedAt)) {
+                text += " · \(left) left"
+            }
+            return text
         }
         return progress ?? "Rendering with \(engine.label)…"
     }
@@ -725,6 +770,7 @@ struct RenderingWorkspace: View {
         progressFraction = nil
         lastProgressLine = ""
         sampleClock = nil
+        sampleMarks = []
         finishedStats = nil
         statsProgress = ""
         statsRemaining = nil
@@ -735,6 +781,10 @@ struct RenderingWorkspace: View {
         RenderInterrupted.begin(engine == .cycles
             ? "Cycles on the \(settings.cycles?.device == "CPU" ? "CPU" : "GPU") at \(size.width)×\(size.height)"
             : "\(engine.label) at \(size.width)×\(size.height)")
+        RenderBreak.clear()
+        // Leaving the app no longer stops the render where the system allows
+        // it (iPadOS 26); its own card for it has a stop, which is Cancel.
+        RenderInBackground.shared.begin(title: animation ? "Render Animation" : "Render Image") { cancelRender() }
         // No undo step: the render puts back what it set (`_blenderkit_render`).
         session.runScript(request.python, scene: scene, recordsUndo: false)
         if !session.isRunning { finishBlenderRender() }
@@ -787,7 +837,10 @@ struct RenderingWorkspace: View {
 
     private func finishBlenderRender() {
         let animation = renderingAnimation
+        let cancelled = cancelling
         RenderInterrupted.end()
+        RenderBreak.clear()
+        RenderInBackground.shared.end(success: !cancelled)
         defer {
             rendering = false
             renderPath = nil
@@ -806,6 +859,15 @@ struct RenderingWorkspace: View {
         }
         // The script's own error is the one worth showing: "no camera" reads
         // as a sentence, and a traceback's last line is the exception.
+        // A cancelled picture is no problem and no file: Blender writes none.
+        if cancelled, renderPath.map({ !FileManager.default.fileExists(atPath: $0.path) }) ?? true {
+            savedName = "Render cancelled."
+            session.note("Render cancelled.")
+            #if DEBUG
+            print("[bk-render] cancelled after \(String(format: "%.1f", lastSeconds ?? 0)) s"); fflush(stdout)
+            #endif
+            return
+        }
         if let failure = session.lastRun?.error {
             problem = session.lastRun?.errorMessage ?? failure
             if retriesWithMoreMemory(animation: false) { return }
@@ -900,7 +962,12 @@ struct RenderingWorkspace: View {
            let frame = animationFrame, frame.index >= at, !cancelling {
             print("[bk-render] Cancel pressed during frame \(frame.index) of \(frame.total)")
             fflush(stdout)
-            cancelAnimation()
+            cancelRender()
+        }
+        if let i = args.firstIndex(of: "-render-cancel-after"), i + 1 < args.count, let after = Double(args[i + 1]),
+           let startedAt, Date().timeIntervalSince(startedAt) >= after, !cancelling {
+            print("[bk-render] Cancel pressed after \(after) s"); fflush(stdout)
+            cancelRender()
         }
     }
 

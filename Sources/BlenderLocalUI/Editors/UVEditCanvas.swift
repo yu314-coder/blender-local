@@ -113,9 +113,12 @@ struct UVEditCanvas: View {
     /// `-uv-ops "tap:u:v[:shift|ctrl],tool:Move,drag:u0:v0:u1:v1,mirror:x,frame,zoom:k,undo,redo,pin,unpin,snap:pixels,all,run:weld"`:
     /// the canvas's own taps and drags at points of UV space, one every
     /// third of a second, each followed by what the canvas then holds.
+    private static var testOpsRan = false
     private func runTestOps() {
         let args = ProcessInfo.processInfo.arguments
         guard let i = args.firstIndex(of: "-uv-ops"), i + 1 < args.count else { return }
+        guard !Self.testOpsRan else { return }
+        Self.testOpsRan = true
         let steps = args[i + 1].split(separator: ",").map(String.init)
         func at(_ u: String, _ v: String) -> CGPoint {
             point(SIMD2(Float(u) ?? 0, Float(v) ?? 0), square(size))
@@ -443,13 +446,23 @@ struct UVEditCanvas: View {
         run(UVEditBpy.transform(.scale(by, about: (bounds.min + bounds.max) / 2)), UndoStep.mirror)
     }
 
+    /// Blender's own `uv.*` operators change the mesh's selection and hidden
+    /// faces without the update the 3D View's mirror waits for, so a menu
+    /// row (Select ▸ All, Linked, Hide Selected) changed Blender and the 3D
+    /// View went on showing the old selection (a tester, 2026-12-11). The
+    /// module's own functions end the same way.
+    private static let told = "\nimport bpy, bmesh\n"
+        + "_o = bpy.context.edit_object\n"
+        + "if _o is not None and _o.type == 'MESH':\n"
+        + "    bmesh.update_edit_mesh(_o.data, loop_triangles=False, destructive=False)\n"
+
     private func run(_ python: String, _ label: String) {
-        bridge?.run(python, undo: label)
+        bridge?.run(python + Self.told, undo: label)
         read()
     }
 
     private func runSelect(_ python: String, _ label: String) {
-        bridge?.run(python, undo: label)
+        bridge?.run(python + Self.told, undo: label)
         read()
     }
 }

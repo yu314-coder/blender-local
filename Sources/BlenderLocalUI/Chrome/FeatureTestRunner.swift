@@ -38,7 +38,15 @@ enum FeatureTestDoor {
 
     /// Holds `door` out for as long as the calling task runs (the view's
     /// `.task`, cancelled when it leaves the screen).
-    static func hold(_ door: FeatureTestLayoutDoor) async {
+    ///
+    /// On the main actor, as everything that reads `layout` is. Without it
+    /// this ran on the concurrent pool, and when one 3D View left the screen
+    /// as another came (the Render window opening, a tab change, Blender
+    /// starting) the leaving task's `layout = nil` and the arriving task's
+    /// `layout = door` could run at once on two threads: both released the
+    /// old door, and the app closed in `swift_release` (crash report of
+    /// 2026-12-11, "destroy for FeatureTestLayoutDoor").
+    @MainActor static func hold(_ door: FeatureTestLayoutDoor) async {
         let token = UUID()
         layout = door
         holder = token

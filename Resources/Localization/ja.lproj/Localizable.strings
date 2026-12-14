@@ -130,6 +130,7 @@
 "Active Vertex Group" = "アクティブ頂点グループ";
 "Active layer is locked or hidden" = "アクティブレイヤーはロックまたは非表示です";
 "Actual Text Size" = "実際のテキストサイズ";
+"Adaptive" = "適応";
 "Add" = "追加";
 "Add " = "追加 ";
 "Add %@" = "%@ を追加";
@@ -281,6 +282,7 @@
 "Armature Deform With Automatic Weights" = "アーマチュア変形（自動のウェイトで）";
 "Armature Deform With Empty Groups" = "アーマチュア変形（空のグループで）";
 "Armature Deform With Envelope Weights" = "アーマチュア変形（エンベロープのウェイトで）";
+"Armatures" = "アーマチュア";
 "Array" = "配列";
 "Array (Legacy)" = "配列（旧）";
 "Arrows" = "座標軸";
@@ -510,6 +512,7 @@
 "Cancel" = "キャンセル";
 "Cancel Animation" = "アニメーションをキャンセル";
 "Cancel rewind" = "巻き戻しをキャンセル";
+"Cancel stops a render at once. A render can go on while the app is in the background, and the iPad stays awake for it. With Noise Threshold on, the time left is the longest it can take: the render stops as soon as the image is clean, often well before the last sample." = "キャンセルでレンダリングをすぐに止められます。レンダリングはアプリがバックグラウンドにあっても続けられ、その間 iPad はスリープしません。ノイズしきい値がオンのとき、残り時間は最長の見積もりです。画像がきれいになった時点でレンダリングは終わり、最後のサンプルよりずっと前に終わることもよくあります。";
 "Cancelled after frame %@ of %@. " = "%2$@ フレーム中 %1$@ フレームでキャンセルしました。";
 "Cap Fill Type" = "ふたのフィルタイプ";
 "Cardinal" = "カーディナル";
@@ -521,6 +524,7 @@
 "Center Cursor and Frame All" = "3Dカーソルのリセットと全表示";
 "Center View to Cursor" = "カーソルを視点の中心に";
 "Centers" = "中心";
+"Centimeters" = "センチメートル";
 "Chain Length" = "チェーンの長さ";
 "Change the Lock On Vertex Groups" = "頂点グループのロックを変更";
 "Channel" = "チャンネル";
@@ -779,6 +783,7 @@
 "Deform" = "変形";
 "Deform Axis" = "変形軸";
 "Degenerate Dissolve" = "大きさ０を溶解";
+"Degrees" = "度";
 "Delete" = "削除";
 "Delete All" = "すべて削除";
 "Delete All Groups" = "全グループを削除";
@@ -840,6 +845,7 @@
 "Detail Size" = "ディテールサイズ";
 "Developer Community" = "開発者向けコミュニティ";
 "Device" = "デバイス";
+"Diagnostics" = "診断";
 "Difference" = "差分";
 "Diffuse BSDF" = "ディフューズBSDF";
 "Dimensions" = "寸法";
@@ -883,6 +889,7 @@
 "Drag elsewhere" = "別の場所へドラッグ";
 "Drag for a ruler; drag a ruler's line for an angle. " = "ドラッグで定規を作成、定規の線をドラッグで角度を測定。";
 "Drag left or right" = "左右にドラッグ";
+"Drag the Rotate View button to rotate the view, in every mode. Dragging the axis gizmo rotates it too. In Sculpt Mode a one-finger drag that starts off the mesh rotates the view; a drag on the mesh sculpts." = "「ビューを回転」ボタンをドラッグすると、どのモードでもビューを回転できます。軸ギズモをドラッグしても回転します。スカルプトモードでは、メッシュの外から始めた1本指のドラッグでビューを回転し、メッシュ上のドラッグでスカルプトします。";
 "Drag the selection" = "選択物をドラッグ";
 "Drag to place the copies" = "ドラッグしてコピーを配置";
 "Drag: Brush" = "ドラッグ: ブラシ";
@@ -1088,12 +1095,14 @@
 "Features" = "機能";
 "Features: %@ run: " = "機能: %@ 実行: ";
 "Feedback" = "フィードバック";
+"Feet" = "フィート";
 "File" = "ファイル";
 "File Format" = "ファイルフォーマット";
 "File Name" = "ファイル名";
 "File Type" = "ファイルタイプ";
 "File ▸ Export ▸ glTF 2.0 (.glb/.gltf)" = "ファイル ▸ エクスポート ▸ glTF 2.0 (.glb/.gltf)";
 "File ▸ External Data ▸ Pack Resources" = "ファイル ▸ 外部データ ▸ リソースをパック";
+"File ▸ Import opens a VRM (.vrm) avatar, and File ▸ Export writes one. Export writes a model that was imported from a .vrm file." = "ファイル ▸ インポート で VRM (.vrm) アバターを開き、ファイル ▸ エクスポート で書き出します。エクスポートできるのは .vrm ファイルからインポートしたモデルです。";
 "File ▸ Import ▸ glTF 2.0 (.glb/.gltf)" = "ファイル ▸ インポート ▸ glTF 2.0 (.glb/.gltf)";
 "File ▸ New ▸ General" = "ファイル ▸ 新規 ▸ 全般";
 "File ▸ New's startup file" = "ファイル ▸ 新規のスタートアップファイル";
@@ -1248,6 +1257,7 @@
 "Height" = "高さ";
 "Help" = "ヘルプ";
 "Help: a tour of the screen, feedback and bug reports" = "ヘルプ: 画面のツアー、フィードバック、バグ報告";
+"Help: a tour of the screen, what is new, feedback and bug reports" = "ヘルプ：画面のツアー、新機能、フィードバック、バグ報告";
 "Hidden" = "不可視";
 "Hidden in the view layer — Show Hidden Objects (Alt+H) or the Outliner's eye brings it back" = "ビューレイヤーで非表示 — 隠したオブジェクトを表示 (Alt+H) かアウトライナーの目のアイコンで戻せます";
 "Hidden: its mesh reaches the app when it is shown" = "非表示: 表示するとメッシュがアプリに届きます";
@@ -1287,6 +1297,7 @@
 "Image to 3D Model…" = "画像から3Dモデル…";
 "Image/Sequence…" = "画像/連番画像…";
 "Immediate Children" = "直接の子";
+"Imperial" = "英単位系";
 "Import" = "インポート";
 "Import Alembic" = "Alembicをインポート";
 "Import FBX" = "FBXをインポート";
@@ -1294,6 +1305,7 @@
 "Import PLY" = "PLYをインポート";
 "Import STL" = "STLをインポート";
 "Import USD" = "USDをインポート";
+"Import VRM" = "VRM をインポート";
 "Import Wavefront OBJ" = "Wavefront OBJ をインポート";
 "Import failed: " = "インポートに失敗しました: ";
 "Import glTF 2.0" = "glTF 2.0をインポート";
@@ -1308,7 +1320,9 @@
 "In Edit Mode Blender snaps to %@ before its Subdivision Surface" = "編集モードでは Blender はサブディビジョンサーフェス適用前の %@ にスナップします";
 "In Front" = "最前面";
 "In Object Mode, Image to 3D turns a photo into a model." = "オブジェクトモードでは、画像から3Dで写真をモデルにできます。";
+"In the 3D Viewport a two-finger tap undoes and a three-finger tap redoes." = "3Dビューポートでは、2本指タップで元に戻し、3本指タップでやり直します。";
 "In-Betweens" = "中間ポーズ";
+"Inches" = "インチ";
 "Include" = "内容";
 "Include Active" = "アクティブを含む";
 "Include Cycles" = "Cycles を含める";
@@ -1416,6 +1430,7 @@
 "Keyframes Before" = "前のキーフレーム数";
 "Keying" = "キーイング";
 "Keying Set" = "キーイングセット";
+"Kilometers" = "キロメートル";
 "Knife" = "ナイフ";
 "Knife (two taps, then Confirm)" = "ナイフ (2回タップしてから確認)";
 "Knife Project" = "ナイフ投影";
@@ -1441,6 +1456,7 @@
 "Layout" = "レイアウト";
 "Layout and Scripting" = "レイアウトとスクリプト作成";
 "Layout is for modelling. Scripting is for Python: the Python Console, a terminal and the Text Editor." = "レイアウトはモデリング用、スクリプト作成は Python 用です (Python コンソール、ターミナル、テキストエディター)。";
+"Layout is for modelling. UV Editing puts the UV Editor beside the 3D Viewport, Shading opens the Shader Editor under it and Animation the Dope Sheet. Scripting is for Python: the Python Console, a terminal and the Text Editor." = "レイアウトはモデリング用です。UV編集は3Dビューポートの横にUVエディターを置き、シェーディングはその下にシェーダーエディターを、アニメーションはドープシートを開きます。スクリプト作成は Python 用で、Python コンソール、ターミナル、テキストエディターがあります。";
 "Layout tab" = "レイアウトタブ";
 "Layout tabs" = "レイアウトタブ";
 "Left" = "左";
@@ -1668,7 +1684,10 @@
 "Meters" = "メートル";
 "Method" = "方式";
 "Metric" = "メートル法";
+"Micrometers" = "マイクロメートル";
 "Middle" = "中";
+"Miles" = "マイル";
+"Millimeters" = "ミリメートル";
 "Min" = "最小";
 "Minimize Stretch" = "最小ストレッチ";
 "Minimum " = "最小 ";
@@ -1704,6 +1723,7 @@
 "Monaco Python editor" = "Monaco Python エディター";
 "Monkey" = "モンキー";
 "More" = "拡大";
+"More has Toggle Quad View, for four views of the scene at once, and Quick Favorites, for the commands you use most." = "「…」メニューには、シーンを4つのビューで同時に見る「四分割表示の切り替え」と、よく使うコマンドを集めた「お気に入りツール」があります。";
 "Motion" = "モーション";
 "Motion Blur" = "モーションブラー";
 "Motion Tracking" = "モーショントラッキング";
@@ -2001,6 +2021,7 @@
 "Opens the Sidebar: the active object's numbers in Item, the tool's settings in Tool, " = "サイドバーを開きます: アイテムにアクティブオブジェクトの数値、ツールにツールの設定、";
 "Opens the Sidebar: the active object's numbers in Item, the tool's settings in Tool, and the view's in View. Its × closes it again." = "サイドバーを開きます。アイテムにはアクティブオブジェクトの数値、ツールにはツールの設定、ビューにはビューの設定があります。× で閉じます。";
 "Opens this tour again, and is where to send feedback or report a bug." = "このツアーをもう一度開きます。フィードバックの送信やバグ報告もここから行えます。";
+"Opens this tour again, shows what is new, and is where to send feedback or report a bug." = "このツアーをもう一度開き、新機能を表示します。フィードバックの送信やバグの報告もここから行えます。";
 "Open…" = "開く…";
 "Operation" = "処理";
 "Operation failed" = "操作に失敗しました";
@@ -2149,6 +2170,7 @@
 "Power" = "パワー";
 "Precision" = "精度";
 "Preferences" = "プリファレンス";
+"Preferences sets what the Pencil's Double Tap and Squeeze do." = "プリファレンスで、Pencil のダブルタップとスクイーズの動作を設定します。";
 "Preferences…" = "プリファレンス…";
 "Prefilter" = "プレフィルター";
 "Prefix" = "接頭辞";
@@ -2187,6 +2209,7 @@
 "Properties ▸ Material ▸ Base Color" = "プロパティ ▸ マテリアル ▸ ベースカラー";
 "Properties ▸ Modifiers ▸ Add Modifier ▸ Subdivision Surface" = "プロパティ ▸ モディファイアー ▸ モディファイアーを追加 ▸ サブディビジョンサーフェス";
 "Properties ▸ Object ▸ Location X" = "プロパティ ▸ オブジェクト ▸ 位置 X";
+"Properties ▸ Scene ▸ Units sets the Unit System, the Unit Scale and the Length unit. Lengths are shown in that unit, and a number you type is read in it: with Millimeters, typing 5 moves by 5 mm." = "プロパティ ▸ シーン ▸ 単位 で、単位系、単位の倍率、長さの単位を設定します。長さはその単位で表示され、入力した数値もその単位として読まれます。ミリメートルなら、5 と入力すると 5 mm 移動します。";
 "Proportional Editing" = "プロポーショナル編集";
 "Proportional Editing Falloff" = "プロポーショナル編集の減衰タイプ";
 "Proportional Editing Objects" = "プロポーショナル編集：オブジェクト";
@@ -2216,6 +2239,7 @@
 "RNA controls require the real Blender backend. See the console if it could not be loaded." = "RNA コントロールには本物の Blender バックエンドが必要です。読み込めなかった場合はコンソールを確認してください。";
 "RUNNING  " = "実行中  ";
 "Radial" = "放射";
+"Radians" = "ラジアン";
 "Radius" = "半径";
 "Radius 1" = "半径1";
 "Radius 2" = "半径2";
@@ -2326,6 +2350,7 @@
 "Render Layers" = "レンダーレイヤー";
 "Render Method" = "レンダーメソッド";
 "Render Result" = "レンダーリザルト";
+"Render cancelled." = "レンダーをキャンセルしました。";
 "Render saved: Renders/%@" = "レンダーを保存しました: Renders/%@";
 "Render slot %@" = "レンダースロット %@";
 "Render the 3D Viewport" = "3Dビューポートをレンダリング";
@@ -2569,6 +2594,7 @@
 "Separate Bones" = "ボーンを別アーマチュアに分離";
 "Separate Bones needs a selected bone" = "ボーンを別アーマチュアに分離には選択されたボーンが必要です";
 "Separate Mode" = "分離モード";
+"Separate Units" = "単位を区切る";
 "Separate works on meshes here." = "ここでは分離はメッシュに対して行います。";
 "Sequence Slide" = "シーケンスをスライド";
 "Sequencer" = "シーケンサー";
@@ -2869,6 +2895,7 @@
 "Tail" = "テール";
 "Tap" = "タップ";
 "Tap Next to go on, or Skip to start; the ? button at the top brings the tour back." = "次をタップで進み、スキップで開始します。上部の ? ボタンでツアーをもう一度表示できます。";
+"Tap a ball on the axis gizmo to look along that axis, or drag the gizmo to rotate the view. Drag the Rotate View button to rotate, the magnifier to zoom and the hand to move the view. Under them: Toggle Camera View, Perspective or Orthographic, and Frame All." = "軸ギズモの球をタップするとその軸に沿って見ます。ギズモをドラッグするとビューが回転します。「ビューを回転」ボタンをドラッグで回転、虫眼鏡をドラッグでズーム、手のアイコンをドラッグでビューを移動します。その下にはカメラビュー切り替え、透視投影/平行投影、すべて表示があります。";
 "Tap a ball on the axis gizmo to look along that axis. Drag the magnifier to zoom and the hand " = "軸ギズモの球をタップするとその軸に沿って見ます。虫眼鏡をドラッグでズーム、手のアイコンをドラッグで";
 "Tap a ball on the axis gizmo to look along that axis. Drag the magnifier to zoom and the hand to move the view. Under them: Toggle Camera View, Perspective or Orthographic, and Frame All." = "軸ギズモの球をタップするとその軸に沿って見ます。虫眼鏡をドラッグでズーム、手のアイコンをドラッグでビューを移動します。その下にはカメラビュー切り替え、透視投影/平行投影、すべて表示があります。";
 "Tap a bone, or one of its ends. Shift adds." = "ボーンかその端をタップします。Shift で追加選択。";
@@ -2877,6 +2904,7 @@
 "Tap points on the mesh." = "メッシュ上のポイントをタップしてください。";
 "Tap to place the 3D cursor; drag from it to move it." = "タップで3Dカーソルを配置、カーソルからドラッグで移動。";
 "Tap to select. Drag to rotate the view, or to use the tool in hand. " = "タップで選択。ドラッグでビューを回転するか、手持ちのツールを使います。";
+"Tap to select. Drag to rotate the view, or to use the tool in hand. Two fingers move the view and a pinch zooms. A two-finger tap undoes and a three-finger tap redoes. In Sculpt Mode a drag on the mesh sculpts, and a drag that starts off the mesh rotates the view. With a trackpad or mouse, a right-click opens the context menu. With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, a number sets the amount, Return confirms and Esc cancels." = "タップで選択。ドラッグでビューを回転するか、手持ちのツールを使います。2本指でビューを移動、ピンチでズーム。2本指タップで元に戻し、3本指タップでやり直します。スカルプトモードでは、メッシュ上のドラッグでスカルプトし、メッシュの外から始めたドラッグでビューを回転します。トラックパッドやマウスでは右クリックでコンテキストメニューを開きます。キーボードでは G・R・S で選択物を移動・回転・スケールし、X・Y・Z で軸を固定、数値で量を指定、Return で確定、Esc でキャンセルします。";
 "Tap to select. Drag to rotate the view, or to use the tool in hand. Two fingers move the view and a pinch zooms. With a trackpad or mouse, a right-click opens the context menu. With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, a number sets the amount, Return confirms and Esc cancels." = "タップで選択。ドラッグでビューを回転するか、手持ちのツールを使います。2本指でビューを移動、ピンチでズーム。トラックパッドやマウスでは右クリックでコンテキストメニューを開きます。キーボードでは G・R・S で選択物を移動・回転・スケールし、X・Y・Z で軸を固定、数値で量を指定、Return で確定、Esc でキャンセルします。";
 "Tap: Select" = "タップ: 選択";
 "Tap: Select %@" = "タップ: %@ を選択";
@@ -2921,6 +2949,7 @@
 "The Shader Editor shows Blender's node tree: the simulator's stand-in has none" = "シェーダーエディターは Blender のノードツリーを表示します。シミュレータの代用品にはありません";
 "The Timeline's keys and markers are edited by Blender, " = "タイムラインのキーとマーカーは Blender で編集しますが、";
 "The Timeline's keys and markers are edited by Blender, which the simulator's stand-in does not have" = "タイムラインのキーとマーカーは Blender で編集しますが、シミュレーターの代替にはありません";
+"The UV Editing tab opens the UV Editor beside the 3D Viewport, in Edit Mode. Select, move and pin UVs there; what you select shows in the 3D Viewport." = "UV編集タブは、編集モードで3Dビューポートの横にUVエディターを開きます。そこでUVを選択、移動、ピン止めでき、選択は3Dビューポートにも表示されます。";
 "The Video Sequencer edits Blender's strips: the simulator's stand-in has none" = "ビデオシーケンサーは Blender のストリップを編集します。シミュレーターの代用にはありません";
 "The active material slot is empty" = "アクティブなマテリアルスロットは空です";
 "The active object" = "アクティブオブジェクト";
@@ -2939,6 +2968,7 @@
 "The last Test All Features did not finish" = "前回の全機能をテストは完了しませんでした";
 "The mask on a Multires level is not counted here" = "マルチレゾレベルのマスクはここでは数えません";
 "The mesh changed after the viewport last drew it. Select again." = "ビューポートが最後に描画した後にメッシュが変更されました。もう一度選択してください。";
+"The newest features, a card each, and how to use them. Tap Next to go on, or Skip to close; ? ▸ What's New brings this back." = "最新の機能を1枚ずつ、使い方とともに紹介します。「次」をタップして進むか、「スキップ」で閉じます。? ▸ 新機能 でまた開けます。";
 "The orientation, the pivot point, snapping and proportional editing, in one button. " = "座標系・ピボットポイント・スナップ・プロポーショナル編集を1つのボタンに。";
 "The orientation, the pivot point, snapping and proportional editing, in one button. What is turned on shows in orange." = "座標系・ピボットポイント・スナップ・プロポーショナル編集を1つのボタンにまとめています。オンになっているものはオレンジで表示されます。";
 "The picture's own depth as a relief, with the photo at full sharpness. Best seen from the front. A few seconds." = "画像の奥行きをレリーフにし、写真を最高の鮮明さで使います。正面から見るのが最適です。数秒で完了します。";
@@ -2955,6 +2985,7 @@
 "The selection changed while %@ ran, so nothing was changed." = "%@ の実行中に選択が変わったため、何も変更しませんでした。";
 "The selection did not change." = "選択は変わりませんでした。";
 "The server answered %@." = "サーバーの応答: %@。";
+"The settings of the scene and the active object, by the tabs down its left side: Render, Output, Scene and World, then Object, Modifiers, Constraints, Data and Material. Tap a tab to open it. Scene holds Units: lengths are shown, and typed, in the unit set there." = "シーンとアクティブオブジェクトの設定です。左側のタブで切り替えます：レンダー、出力、シーン、ワールド、続いてオブジェクト、モディファイアー、コンストレイント、データ、マテリアル。タブをタップして開きます。シーンには単位があり、長さはそこで選んだ単位で表示・入力されます。";
 "The simulator draws the mesh without this modifier: Blender on a device builds it" = "シミュレーターはこのモディファイアーなしでメッシュを描画します: デバイス上の Blender が構築します";
 "The stroke could not be written into Blender." = "ストロークを Blender に書き込めませんでした。";
 "The view layer is not used for rendering, so the picture is empty. Turn on Output ▸ View Layer ▸ Use for Rendering." = "ビューレイヤーがレンダリングに使用されていないため、画像は空です。出力 ▸ ビューレイヤー ▸ レンダリングに使用 をオンにしてください。";
@@ -2986,6 +3017,7 @@
 "This scene has no camera. Add ▸ Camera, then Render Animation." = "このシーンにはカメラがありません。追加 ▸ カメラの後、アニメーションレンダリングしてください。";
 "This scene needs more memory than iPadOS gives Blender Local " = "このシーンには iPadOS が Blender Local に割り当てる以上のメモリが必要です";
 "This scene needs more memory than iPadOS gives Blender Local for Cycles on the GPU. A lower Resolution %, smaller textures, Cycles on the CPU, or Eevee needs less." = "このシーンを GPU の Cycles でレンダリングするには、iPadOS が Blender Local に割り当てる以上のメモリが必要です。解像度 % を下げる、テクスチャを小さくする、CPU の Cycles や EEVEE を使うと必要量が減ります。";
+"Thousandth of an Inch" = "ミル (1/1000インチ)";
 "Threshold" = "しきい値";
 "Time Limit" = "時間制限";
 "Time Offset" = "タイムオフセット";
@@ -3014,6 +3046,7 @@
 "Toggle Node Mute" = "ノードのミュート切り替え";
 "Toggle Pose Mode" = "ポーズモードを切り替え";
 "Toggle Quad View" = "四分割表示の切り替え";
+"Toggle Quad View and Quick Favorites" = "四分割表示とお気に入りツール";
 "Toggle Select" = "選択を切り替え";
 "Toggle Selection" = "選択を切り替え";
 "Toggle Shading Type" = "シェーディングタイプを切り替え";
@@ -3120,6 +3153,7 @@
 "Undo History" = "操作履歴";
 "Undo and Redo" = "元に戻してやり直す";
 "Undo and Redo, and beside them what the last command did." = "元に戻す・やり直す。その横に直前のコマンドの内容を表示します。";
+"Undo and redo with a tap" = "タップで元に戻す/やり直す";
 "Undo: %@" = "元に戻す: %@";
 "Unfold" = "展開";
 "Ungrouped Vertices" = "非グループ頂点";
@@ -3167,6 +3201,8 @@
 "User Orthographic" = "ユーザー・平行投影";
 "User Perspective" = "ユーザー・透視投影";
 "V (Y) Axis" = "V(Y)軸";
+"VRM avatars" = "VRM アバター";
+"VRM export failed. It writes a model that was imported from a .vrm file: import one, edit it, then export. See the console for the error." = "VRM のエクスポートに失敗しました。.vrm ファイルからインポートしたモデルを書き出します。インポートして編集してから、エクスポートしてください。エラーはコンソールを確認してください。";
 "Value" = "値";
 "Vector" = "ベクトル";
 "Version" = "バージョン";
@@ -3275,6 +3311,7 @@
 "What is running; q quits" = "実行中のもの (q で終了)";
 "What is turned on shows in orange." = "オンになっているものはオレンジで表示されます。";
 "What was typed before" = "以前の入力";
+"What's New" = "新機能";
 "When the row is too long, swipe it sideways." = "行が長すぎるときは横にスワイプしてください。";
 "Where the active object is" = "アクティブオブジェクトの位置";
 "Which folder this is" = "このフォルダーの場所";
@@ -3286,6 +3323,7 @@
 "Wire" = "ワイヤーフレーム";
 "Wireframe" = "ワイヤーフレーム";
 "With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, " = "キーボードでは G・R・S で選択物を移動・回転・スケール。X・Y・Z で軸を固定、";
+"With an armature active, the Mode menu has Edit Mode for its bones and Pose Mode to pose them." = "アーマチュアがアクティブなとき、モードメニューにはボーンを編集する編集モードと、ポーズを付けるポーズモードがあります。";
 "Word Spacing" = "単語の間隔";
 "Word Wrap: off" = "折り返し: オフ";
 "Word Wrap: on" = "折り返し: オン";

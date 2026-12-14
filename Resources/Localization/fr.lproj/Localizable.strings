@@ -158,6 +158,7 @@
 "Active Vertex Group" = "Groupe de sommets actif";
 "Active layer is locked or hidden" = "Le calque actif est verrouillé ou caché";
 "Actual Text Size" = "Taille réelle du texte";
+"Adaptive" = "Adaptatif";
 "Add" = "Ajouter";
 "Add " = "Ajouter ";
 "Add %@" = "Ajouter %@";
@@ -298,6 +299,7 @@
 "Armature Deform With Automatic Weights" = "Déformer par armature (avec poids automatiques)";
 "Armature Deform With Empty Groups" = "Déformer par armature (avec groupes vides)";
 "Armature Deform With Envelope Weights" = "Déformer par armature (avec poids d’enveloppe)";
+"Armatures" = "Armatures";
 "Array" = "Réseau";
 "Array (Legacy)" = "Réseau (hérité)";
 "Arrows" = "Flèches";
@@ -522,6 +524,7 @@
 "Cancel" = "Annuler";
 "Cancel Animation" = "Annuler l’animation";
 "Cancel rewind" = "Annuler le rembobinage";
+"Cancel stops a render at once. A render can go on while the app is in the background, and the iPad stays awake for it. With Noise Threshold on, the time left is the longest it can take: the render stops as soon as the image is clean, often well before the last sample." = "Annuler arrête un rendu aussitôt. Un rendu peut continuer pendant que l’app est en arrière-plan, et l’iPad reste éveillé pour lui. Avec Seuil de bruit, le temps restant est la durée la plus longue possible : le rendu s’arrête dès que l’image est propre, souvent bien avant le dernier échantillon.";
 "Cancelled after frame %@ of %@. " = "Annulé après l’image %@ sur %@. ";
 "Cap Fill Type" = "Type de remplissage d’extrémité";
 "Cardinal" = "Cardinale";
@@ -532,6 +535,7 @@
 "Center Cursor and Frame All" = "Centrer le curseur et cadrer sur tout";
 "Center View to Cursor" = "Centrer la vue sur le curseur";
 "Centers" = "Centres";
+"Centimeters" = "Centimètres";
 "Chain Length" = "Longueur de chaîne";
 "Change the Lock On Vertex Groups" = "Changer le verrouillage sur les groupes de sommets";
 "Channel" = "Canal";
@@ -766,6 +770,7 @@
 "Deform" = "Déformer";
 "Deform Axis" = "Axe de déformation";
 "Degenerate Dissolve" = "Dissoudre dégénérés";
+"Degrees" = "Degrés";
 "Delete" = "Supprimer";
 "Delete All" = "Supprimer tout";
 "Delete All Groups" = "Supprimer tous les groupes";
@@ -827,6 +832,7 @@
 "Detail Size" = "Taille de détail";
 "Developer Community" = "Communauté des développeurs";
 "Device" = "Périphérique";
+"Diagnostics" = "Diagnostiques";
 "Difference" = "Différence";
 "Diffuse BSDF" = "BSDF diffuse";
 "Direction (Y Axis)" = "Direction (axe Y)";
@@ -867,6 +873,7 @@
 "Drag elsewhere" = "Glisser ailleurs";
 "Drag for a ruler; drag a ruler's line for an angle. " = "Glissez pour une règle ; glissez la ligne d’une règle pour un angle. ";
 "Drag left or right" = "Glisser à gauche ou à droite";
+"Drag the Rotate View button to rotate the view, in every mode. Dragging the axis gizmo rotates it too. In Sculpt Mode a one-finger drag that starts off the mesh rotates the view; a drag on the mesh sculpts." = "Glissez le bouton Tourner la vue pour faire tourner la vue, dans tous les modes. Glisser le gizmo d’axes la fait tourner aussi. En Mode sculpture, un glissement à un doigt qui commence hors du maillage fait tourner la vue ; un glissement sur le maillage sculpte.";
 "Drag the selection" = "Glisser la sélection";
 "Drag to place the copies" = "Faites glisser pour placer les copies";
 "Drag: Brush" = "Glisser : Brosse";
@@ -1069,12 +1076,14 @@
 "Features" = "Fonctions";
 "Features: %@ run: " = "Fonctions : %@ exécutées : ";
 "Feedback" = "Rétroaction";
+"Feet" = "Pieds";
 "File" = "Fichier";
 "File Format" = "Format de fichier";
 "File Name" = "Nom de fichier";
 "File Type" = "Type de fichier";
 "File ▸ Export ▸ glTF 2.0 (.glb/.gltf)" = "Fichier ▸ Exporter ▸ glTF 2.0 (.glb/.gltf)";
 "File ▸ External Data ▸ Pack Resources" = "Fichier ▸ Données externes ▸ Empaqueter les ressources";
+"File ▸ Import opens a VRM (.vrm) avatar, and File ▸ Export writes one. Export writes a model that was imported from a .vrm file." = "Fichier ▸ Importer ouvre un avatar VRM (.vrm), et Fichier ▸ Exporter en écrit un. L’export écrit un modèle qui a été importé d’un fichier .vrm.";
 "File ▸ Import ▸ glTF 2.0 (.glb/.gltf)" = "Fichier ▸ Importer ▸ glTF 2.0 (.glb/.gltf)";
 "File ▸ New ▸ General" = "Fichier ▸ Nouveau ▸ Général";
 "File ▸ New's startup file" = "Fichier de démarrage de Fichier ▸ Nouveau";
@@ -1225,6 +1234,7 @@
 "Height" = "Hauteur";
 "Help" = "Aide";
 "Help: a tour of the screen, feedback and bug reports" = "Aide : une visite de l’écran, commentaires et rapports de bug";
+"Help: a tour of the screen, what is new, feedback and bug reports" = "Aide : une visite de l’écran, les nouveautés, les avis et les rapports de bug";
 "Hidden" = "Cachés";
 "Hidden in the view layer — Show Hidden Objects (Alt+H) or the Outliner's eye brings it back" = "Caché dans le calque de vue — Afficher les objets cachés (Alt+H) ou l’œil du Synoptique le fait revenir";
 "Hidden: its mesh reaches the app when it is shown" = "Caché : son maillage arrive dans l’app quand il est affiché";
@@ -1262,6 +1272,7 @@
 "Image to 3D Model…" = "Image en modèle 3D…";
 "Image/Sequence…" = "Image/Séquence…";
 "Immediate Children" = "Enfants immédiats";
+"Imperial" = "Impérial";
 "Import" = "Importer";
 "Import Alembic" = "Importer Alembic";
 "Import FBX" = "Importer FBX";
@@ -1269,6 +1280,7 @@
 "Import PLY" = "Importer PLY";
 "Import STL" = "Importer STL";
 "Import USD" = "Importer USD";
+"Import VRM" = "Importer VRM";
 "Import Wavefront OBJ" = "Importer Wavefront OBJ";
 "Import failed: " = "L’importation a échoué : ";
 "Import glTF 2.0" = "Importer glTF 2.0";
@@ -1283,7 +1295,9 @@
 "In Edit Mode Blender snaps to %@ before its Subdivision Surface" = "En Mode édition, Blender aimante sur %@ avant sa Surface de subdivision";
 "In Front" = "En avant";
 "In Object Mode, Image to 3D turns a photo into a model." = "En Mode objet, Image en 3D transforme une photo en modèle.";
+"In the 3D Viewport a two-finger tap undoes and a three-finger tap redoes." = "Dans la Vue 3D, un toucher à deux doigts annule et un toucher à trois doigts rétablit.";
 "In-Betweens" = "Intervalles";
+"Inches" = "Pouces";
 "Include" = "Inclure";
 "Include Active" = "Inclure actif";
 "Include Cycles" = "Inclure Cycles";
@@ -1386,6 +1400,7 @@
 "Keyframes Before" = "Images avant";
 "Keying" = "Incrustation";
 "Keying Set" = "Ensemble de clés";
+"Kilometers" = "Kilomètres";
 "Knife" = "Couteau";
 "Knife (two taps, then Confirm)" = "Couteau (deux touchers, puis Confirmer)";
 "Knife Project" = "Projection couteau";
@@ -1410,6 +1425,7 @@
 "Layout" = "Disposition";
 "Layout and Scripting" = "Disposition et Scripting";
 "Layout is for modelling. Scripting is for Python: the Python Console, a terminal and the Text Editor." = "Disposition sert à la modélisation. Scripting sert à Python : la console Python, un terminal et l’Éditeur de texte.";
+"Layout is for modelling. UV Editing puts the UV Editor beside the 3D Viewport, Shading opens the Shader Editor under it and Animation the Dope Sheet. Scripting is for Python: the Python Console, a terminal and the Text Editor." = "Disposition sert à modéliser. Édition d’UV place l’Éditeur d’UV à côté de la Vue 3D, Ombrage ouvre l’Éditeur de shaders en dessous et Animation la Feuille d’exposition. Scripting est pour Python : la console Python, un terminal et l’Éditeur de texte.";
 "Layout tab" = "Onglet Disposition";
 "Layout tabs" = "Onglets de Disposition";
 "Left" = "Gauche";
@@ -1635,7 +1651,10 @@
 "Meters" = "Mètres";
 "Method" = "Méthode";
 "Metric" = "Métrique";
+"Micrometers" = "Micromètres";
 "Middle" = "Milieu";
+"Miles" = "Miles";
+"Millimeters" = "Millimètres";
 "Minimize Stretch" = "Minimiser l’étirement";
 "Minimum " = "Minimum ";
 "Minor Radius" = "Rayon secondaire";
@@ -1668,6 +1687,7 @@
 "Monaco Python editor" = "Éditeur Python Monaco";
 "Monkey" = "Singe";
 "More" = "Plus";
+"More has Toggle Quad View, for four views of the scene at once, and Quick Favorites, for the commands you use most." = "Plus contient « Activer/désactiver la vue quadruple », pour quatre vues de la scène à la fois, et Favoris rapides, pour les commandes que vous utilisez le plus.";
 "Motion" = "Mouvement";
 "Motion Blur" = "Flou cinétique";
 "Motion Tracking" = "Suivi de mouvement (motion tracking)";
@@ -1964,6 +1984,7 @@
 "Opens the Sidebar: the active object's numbers in Item, the tool's settings in Tool, " = "Ouvre la barre latérale : les valeurs de l’objet actif dans Élément, les réglages de l’outil dans Outil, ";
 "Opens the Sidebar: the active object's numbers in Item, the tool's settings in Tool, and the view's in View. Its × closes it again." = "Ouvre la barre latérale : les valeurs de l’objet actif dans Élément, les réglages de l’outil dans Outil, et ceux de la vue dans Vue. Son × la referme.";
 "Opens this tour again, and is where to send feedback or report a bug." = "Rouvre cette visite ; c’est aussi là qu’on envoie des commentaires ou signale un bug.";
+"Opens this tour again, shows what is new, and is where to send feedback or report a bug." = "Rouvre cette visite, montre les nouveautés, et permet d’envoyer un avis ou de signaler un bug.";
 "Open…" = "Ouvrir…";
 "Operation" = "Opération";
 "Operation failed" = "L’opération a échoué";
@@ -2103,6 +2124,7 @@
 "Power" = "Puissance";
 "Precision" = "Précision";
 "Preferences" = "Préférences";
+"Preferences sets what the Pencil's Double Tap and Squeeze do." = "Les Préférences règlent ce que font Toucher deux fois et Presser sur le Pencil.";
 "Preferences…" = "Préférences…";
 "Prefilter" = "Préfiltrage";
 "Prefix" = "Préfixe";
@@ -2140,6 +2162,7 @@
 "Properties ▸ Material ▸ Base Color" = "Propriétés ▸ Matériau ▸ Couleur de base";
 "Properties ▸ Modifiers ▸ Add Modifier ▸ Subdivision Surface" = "Propriétés ▸ Modificateurs ▸ Ajouter un modificateur ▸ Surface de subdivision";
 "Properties ▸ Object ▸ Location X" = "Propriétés ▸ Objet ▸ Position X";
+"Properties ▸ Scene ▸ Units sets the Unit System, the Unit Scale and the Length unit. Lengths are shown in that unit, and a number you type is read in it: with Millimeters, typing 5 moves by 5 mm." = "Propriétés ▸ Scène ▸ Unités règle le Système d’unités, l’Échelle d’unité et l’unité de Longueur. Les longueurs sont affichées dans cette unité, et un nombre saisi est lu dans celle-ci : avec Millimètres, saisir 5 déplace de 5 mm.";
 "Proportional Editing" = "Édition proportionnelle";
 "Proportional Editing Falloff" = "Atténuation de l’édition proportionnelle";
 "Proportional Editing Objects" = "Édition proportionnelle d’objets";
@@ -2274,6 +2297,7 @@
 "Render Layers" = "Calques de rendu";
 "Render Method" = "Méthode de rendu";
 "Render Result" = "Résultat de rendu";
+"Render cancelled." = "Rendu annulé.";
 "Render saved: Renders/%@" = "Rendu enregistré : Renders/%@";
 "Render slot %@" = "Emplacement de rendu %@";
 "Render the 3D Viewport" = "Rendre la vue 3D";
@@ -2511,6 +2535,7 @@
 "Separate Bones" = "Séparer les os";
 "Separate Bones needs a selected bone" = "Séparer les os nécessite un os sélectionné";
 "Separate Mode" = "Mode de séparation";
+"Separate Units" = "Séparer les unités";
 "Separate works on meshes here." = "Séparer fonctionne ici sur les maillages.";
 "Sequence Slide" = "Glisser la séquence";
 "Sequencer" = "Séquenceur";
@@ -2791,6 +2816,7 @@
 "Tail" = "Queue";
 "Tap" = "Toucher";
 "Tap Next to go on, or Skip to start; the ? button at the top brings the tour back." = "Touchez Suivant pour continuer, ou Passer pour commencer ; le bouton ? en haut ramène la visite.";
+"Tap a ball on the axis gizmo to look along that axis, or drag the gizmo to rotate the view. Drag the Rotate View button to rotate, the magnifier to zoom and the hand to move the view. Under them: Toggle Camera View, Perspective or Orthographic, and Frame All." = "Touchez une boule du gizmo d’axes pour regarder le long de cet axe, ou glissez le gizmo pour faire tourner la vue. Glissez le bouton Tourner la vue pour tourner, la loupe pour zoomer et la main pour déplacer la vue. En dessous : Basculer la vue caméra, Perspective ou Orthogonale, et Cadrer sur tout.";
 "Tap a ball on the axis gizmo to look along that axis. Drag the magnifier to zoom and the hand " = "Touchez une boule du gizmo d’axes pour regarder le long de cet axe. Glissez la loupe pour zoomer et la main ";
 "Tap a ball on the axis gizmo to look along that axis. Drag the magnifier to zoom and the hand to move the view. Under them: Toggle Camera View, Perspective or Orthographic, and Frame All." = "Touchez une boule du gizmo d’axes pour regarder le long de cet axe. Glissez la loupe pour zoomer et la main pour déplacer la vue. En dessous : Basculer la vue caméra, Perspective ou Orthogonale, et Cadrer sur tout.";
 "Tap a bone, or one of its ends. Shift adds." = "Touchez un os ou l’une de ses extrémités. Shift ajoute à la sélection.";
@@ -2799,6 +2825,7 @@
 "Tap points on the mesh." = "Touchez des points sur le maillage.";
 "Tap to place the 3D cursor; drag from it to move it." = "Touchez pour placer le curseur 3D ; glissez à partir de lui pour le déplacer.";
 "Tap to select. Drag to rotate the view, or to use the tool in hand. " = "Touchez pour sélectionner. Glissez pour faire tourner la vue, ou pour utiliser l’outil en main. ";
+"Tap to select. Drag to rotate the view, or to use the tool in hand. Two fingers move the view and a pinch zooms. A two-finger tap undoes and a three-finger tap redoes. In Sculpt Mode a drag on the mesh sculpts, and a drag that starts off the mesh rotates the view. With a trackpad or mouse, a right-click opens the context menu. With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, a number sets the amount, Return confirms and Esc cancels." = "Touchez pour sélectionner. Glissez pour faire tourner la vue, ou pour utiliser l’outil en main. Deux doigts déplacent la vue et un pincement zoome. Un toucher à deux doigts annule et un toucher à trois doigts rétablit. En Mode sculpture, un glissement sur le maillage sculpte, et un glissement qui commence hors du maillage fait tourner la vue. Avec un trackpad ou une souris, un clic droit ouvre le menu contextuel. Avec un clavier, G, R et S déplacent, tournent et redimensionnent la sélection : X, Y ou Z verrouille un axe, un nombre fixe la valeur, Return valide et Esc annule.";
 "Tap to select. Drag to rotate the view, or to use the tool in hand. Two fingers move the view and a pinch zooms. With a trackpad or mouse, a right-click opens the context menu. With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, a number sets the amount, Return confirms and Esc cancels." = "Touchez pour sélectionner. Glissez pour faire tourner la vue, ou pour utiliser l’outil en main. Deux doigts déplacent la vue et un pincement zoome. Avec un trackpad ou une souris, un clic droit ouvre le menu contextuel. Avec un clavier, G, R et S déplacent, tournent et redimensionnent la sélection : X, Y ou Z verrouille un axe, un nombre fixe la valeur, Return valide et Esc annule.";
 "Tap: Select" = "Toucher : Sélectionner";
 "Tap: Select %@" = "Toucher : Sélectionner %@";
@@ -2842,6 +2869,7 @@
 "The Shader Editor shows Blender's node tree: the simulator's stand-in has none" = "L’éditeur de shaders affiche l’arborescence de nœuds de Blender : le substitut du simulateur n’en a pas";
 "The Timeline's keys and markers are edited by Blender, " = "Les clés et marqueurs de la Ligne temporelle sont modifiés par Blender, ";
 "The Timeline's keys and markers are edited by Blender, which the simulator's stand-in does not have" = "Les clés et marqueurs de la Ligne temporelle sont modifiés par Blender, que le substitut du simulateur n’a pas";
+"The UV Editing tab opens the UV Editor beside the 3D Viewport, in Edit Mode. Select, move and pin UVs there; what you select shows in the 3D Viewport." = "L’onglet Édition d’UV ouvre l’Éditeur d’UV à côté de la Vue 3D, en Mode édition. Sélectionnez, déplacez et épinglez-y les UV ; votre sélection apparaît dans la Vue 3D.";
 "The Video Sequencer edits Blender's strips: the simulator's stand-in has none" = "Le séquenceur vidéo modifie les bandes de Blender : le substitut du simulateur n’en a pas";
 "The active material slot is empty" = "L’emplacement de matériau actif est vide";
 "The active object" = "L’objet actif";
@@ -2860,6 +2888,7 @@
 "The last Test All Features did not finish" = "Le dernier Tester toutes les fonctions ne s’est pas terminé";
 "The mask on a Multires level is not counted here" = "Le masque sur un niveau Multirésolutions n’est pas compté ici";
 "The mesh changed after the viewport last drew it. Select again." = "Le maillage a changé depuis le dernier dessin de la vue. Sélectionnez à nouveau.";
+"The newest features, a card each, and how to use them. Tap Next to go on, or Skip to close; ? ▸ What's New brings this back." = "Les dernières fonctions, une carte chacune, et comment s’en servir. Touchez Suivant pour continuer, ou Passer pour fermer ; ? ▸ Nouveautés ramène ceci.";
 "The orientation, the pivot point, snapping and proportional editing, in one button. " = "L’orientation, le point de pivot, l’aimantation et l’édition proportionnelle, en un seul bouton. ";
 "The orientation, the pivot point, snapping and proportional editing, in one button. What is turned on shows in orange." = "L’orientation, le point de pivot, l’aimantation et l’édition proportionnelle, en un seul bouton. Ce qui est activé apparaît en orange.";
 "The picture's own depth as a relief, with the photo at full sharpness. Best seen from the front. A few seconds." = "La profondeur propre de l’image en relief, avec la photo en pleine netteté. À voir de face. Quelques secondes.";
@@ -2876,6 +2905,7 @@
 "The selection changed while %@ ran, so nothing was changed." = "La sélection a changé pendant l’exécution de %@, rien n’a donc été modifié.";
 "The selection did not change." = "La sélection n’a pas changé.";
 "The server answered %@." = "Le serveur a répondu %@.";
+"The settings of the scene and the active object, by the tabs down its left side: Render, Output, Scene and World, then Object, Modifiers, Constraints, Data and Material. Tap a tab to open it. Scene holds Units: lengths are shown, and typed, in the unit set there." = "Les réglages de la scène et de l’objet actif, par les onglets sur son côté gauche : Rendu, Sortie, Scène et Monde, puis Objet, Modificateurs, Contraintes, Données et Matériau. Touchez un onglet pour l’ouvrir. Scène contient Unités : les longueurs sont affichées, et saisies, dans l’unité qui y est choisie.";
 "The simulator draws the mesh without this modifier: Blender on a device builds it" = "Le simulateur dessine le maillage sans ce modificateur : Blender le construit sur un appareil";
 "The stroke could not be written into Blender." = "Le trait n’a pas pu être écrit dans Blender.";
 "The view layer is not used for rendering, so the picture is empty. Turn on Output ▸ View Layer ▸ Use for Rendering." = "Le calque de vue n’est pas utilisé pour le rendu, l’image est donc vide. Activez Sortie ▸ Calque de vue ▸ Utiliser pour le rendu.";
@@ -2907,6 +2937,7 @@
 "This scene has no camera. Add ▸ Camera, then Render Animation." = "Cette scène n’a pas de caméra. Ajouter ▸ Caméra, puis Rendre l’animation.";
 "This scene needs more memory than iPadOS gives Blender Local " = "Cette scène nécessite plus de mémoire qu’iPadOS n’en donne à Blender Local ";
 "This scene needs more memory than iPadOS gives Blender Local for Cycles on the GPU. A lower Resolution %, smaller textures, Cycles on the CPU, or Eevee needs less." = "Cette scène nécessite plus de mémoire qu’iPadOS n’en donne à Blender Local pour Cycles sur le GPU. Un pourcentage de résolution plus bas, des textures plus petites, Cycles sur le CPU, ou Eevee demande moins.";
+"Thousandth of an Inch" = "Millième de pouce";
 "Threshold" = "Seuil";
 "Time Limit" = "Limite de temps";
 "Time Offset" = "Décalage temporel";
@@ -2934,6 +2965,7 @@
 "Toggle Node Mute" = "Suspendre / réactiver le nœud";
 "Toggle Pose Mode" = "(Dés)activer le mode Pose";
 "Toggle Quad View" = "Activer/désactiver la vue quadruple";
+"Toggle Quad View and Quick Favorites" = "Vue quadruple et Favoris rapides";
 "Toggle Select" = "(Dés)activer la sélection";
 "Toggle Selection" = "Inverser la sélection";
 "Toggle Shading Type" = "(Dés)activer le type d’ombrage";
@@ -3034,6 +3066,7 @@
 "Undo History" = "Historique d’annulation";
 "Undo and Redo" = "Annuler et refaire";
 "Undo and Redo, and beside them what the last command did." = "Annuler et Refaire, et à côté ce qu’a fait la dernière commande.";
+"Undo and redo with a tap" = "Annuler et rétablir d’un toucher";
 "Undo: %@" = "Annuler : %@";
 "Unfold" = "Déplier";
 "Ungrouped Vertices" = "Sommets dégroupés";
@@ -3080,6 +3113,8 @@
 "User Orthographic" = "Orthogonale Utilisateur";
 "User Perspective" = "Perspective Utilisateur";
 "V (Y) Axis" = "Axe V (Y)";
+"VRM avatars" = "Avatars VRM";
+"VRM export failed. It writes a model that was imported from a .vrm file: import one, edit it, then export. See the console for the error." = "L’export VRM a échoué. Il écrit un modèle importé depuis un fichier .vrm : importez-en un, modifiez-le, puis exportez. Voir l’erreur dans la console.";
 "Value" = "Valeur";
 "Vector" = "Vecteur";
 "Vertex" = "Sommet";
@@ -3183,6 +3218,7 @@
 "What is running; q quits" = "Ce qui est en cours ; q pour quitter";
 "What is turned on shows in orange." = "Ce qui est activé apparaît en orange.";
 "What was typed before" = "Ce qui a été saisi avant";
+"What's New" = "Nouveautés";
 "When the row is too long, swipe it sideways." = "Quand la ligne est trop longue, balayez-la latéralement.";
 "Where the active object is" = "Où se trouve l’objet actif";
 "Which folder this is" = "Quel dossier c’est";
@@ -3194,6 +3230,7 @@
 "Wire" = "Filaire";
 "Wireframe" = "Filaire";
 "With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, " = "Avec un clavier, G, R et S déplacent, tournent et redimensionnent la sélection : X, Y ou Z verrouille un axe, ";
+"With an armature active, the Mode menu has Edit Mode for its bones and Pose Mode to pose them." = "Quand une armature est active, le menu Mode propose le Mode édition pour ses os et le Mode pose pour les poser.";
 "Word Spacing" = "Espacement des mots";
 "Word Wrap: off" = "Retour à la ligne : désactivé";
 "Word Wrap: on" = "Retour à la ligne : activé";

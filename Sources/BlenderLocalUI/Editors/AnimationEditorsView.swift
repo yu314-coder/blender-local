@@ -93,7 +93,17 @@ struct AnimationEditorsView: View {
                     canvas(shown)
                 }
             } else if state != nil {
-                message(scene.animation.onlySelectedKeysHint)
+                if scene.animation.onlySelectedKeys, scene.mode == .object {
+                    VStack(spacing: 10) {
+                        Text(scene.animation.onlySelectedKeysHint)
+                            .font(BTheme.Font.ui(13))
+                            .foregroundStyle(BTheme.textDim)
+                        ActiveObjectMenu(scene: scene, bridge: bridge, prominent: true)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    message(scene.animation.onlySelectedKeysHint)
+                }
             } else {
                 message("Reading the keys from Blender…")
             }
@@ -222,6 +232,9 @@ struct AnimationEditorsView: View {
             keyMenu
             }
             Spacer(minLength: 8)
+            // The editors show the selected objects' keys: the object can be
+            // picked here when an import or a script left none selected.
+            ActiveObjectMenu(scene: scene, bridge: bridge, narrow: size.width <= 760)
             if duplicating {
                 Text("Drag to place the copies")
                     .font(BTheme.Font.ui(12))

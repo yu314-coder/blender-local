@@ -151,6 +151,7 @@
 "Active Vertex Group" = "作用中頂點群組";
 "Active layer is locked or hidden" = "作用中的層已鎖定或隱藏";
 "Actual Text Size" = "實際文字大小";
+"Adaptive" = "適應";
 "Add" = "新增";
 "Add " = "新增 ";
 "Add %@" = "新增 %@";
@@ -295,6 +296,7 @@
 "Armature Deform With Automatic Weights" = "骨架變形（附帶自動權重）";
 "Armature Deform With Empty Groups" = "骨架變形（附帶空群組）";
 "Armature Deform With Envelope Weights" = "骨架變形（附帶封套權重）";
+"Armatures" = "骨架";
 "Array" = "陣列";
 "Array (Legacy)" = "陣列 (舊版)";
 "Arrows" = "箭頭";
@@ -524,6 +526,7 @@
 "Cancel" = "取消";
 "Cancel Animation" = "取消動畫";
 "Cancel rewind" = "取消倒轉";
+"Cancel stops a render at once. A render can go on while the app is in the background, and the iPad stays awake for it. With Noise Threshold on, the time left is the longest it can take: the render stops as soon as the image is clean, often well before the last sample." = "取消會立即停止算繪。App 在背景時算繪可以繼續，期間 iPad 會保持喚醒。開啟噪訊閾值時，剩餘時間是最長所需的時間：影像一旦乾淨算繪就會停止，往往遠早於最後一個取樣。";
 "Cancelled after frame %@ of %@. " = "已在第 %@ 影格 (共 %@) 後取消。 ";
 "Cap Fill Type" = "蓋帽填入類型";
 "Cardinal" = "基數";
@@ -535,6 +538,7 @@
 "Center Cursor and Frame All" = "將游標置中並檢視全部";
 "Center View to Cursor" = "將檢視置中至游標";
 "Centers" = "中心";
+"Centimeters" = "公分";
 "Chain Length" = "鏈長度";
 "Change the Lock On Vertex Groups" = "更改頂點群組的鎖定";
 "Channel" = "通道";
@@ -778,6 +782,7 @@
 "Deform" = "變形";
 "Deform Axis" = "變形軸";
 "Degenerate Dissolve" = "退化消散";
+"Degrees" = "度";
 "Delete" = "刪除";
 "Delete All" = "全部刪除";
 "Delete All Groups" = "刪除所有群組";
@@ -839,6 +844,7 @@
 "Detail Size" = "細節大小";
 "Developer Community" = "開發者社群";
 "Device" = "裝置";
+"Diagnostics" = "診斷";
 "Difference" = "差集";
 "Diffuse BSDF" = "漫射 BSDF";
 "Dimensions" = "維度";
@@ -882,6 +888,7 @@
 "Drag elsewhere" = "拖曳至別處";
 "Drag for a ruler; drag a ruler's line for an angle. " = "拖曳以建立尺規；拖曳尺規的線以量測角度。 ";
 "Drag left or right" = "向左或向右拖曳";
+"Drag the Rotate View button to rotate the view, in every mode. Dragging the axis gizmo rotates it too. In Sculpt Mode a one-finger drag that starts off the mesh rotates the view; a drag on the mesh sculpts." = "拖曳「旋轉檢視」按鈕可在任何模式下旋轉檢視。拖曳軸操縱器也可旋轉。在雕塑模式下，從網格之外開始的單指拖曳會旋轉檢視；在網格上拖曳則會雕塑。";
 "Drag the selection" = "拖曳選取項";
 "Drag to place the copies" = "拖曳以放置副本";
 "Drag: Brush" = "拖曳：筆刷";
@@ -1088,12 +1095,14 @@
 "Features" = "功能";
 "Features: %@ run: " = "功能：已執行 %@： ";
 "Feedback" = "回饋";
+"Feet" = "英尺";
 "File" = "檔案";
 "File Format" = "檔案格式";
 "File Name" = "檔案名稱";
 "File Type" = "檔案類型";
 "File ▸ Export ▸ glTF 2.0 (.glb/.gltf)" = "檔案 ▸ 匯出 ▸ glTF 2.0 (.glb/.gltf)";
 "File ▸ External Data ▸ Pack Resources" = "檔案 ▸ 外部資料 ▸ 打包資源";
+"File ▸ Import opens a VRM (.vrm) avatar, and File ▸ Export writes one. Export writes a model that was imported from a .vrm file." = "檔案 ▸ 匯入 可開啟 VRM (.vrm) 虛擬角色，檔案 ▸ 匯出 可寫出。匯出的是從 .vrm 檔案匯入的模型。";
 "File ▸ Import ▸ glTF 2.0 (.glb/.gltf)" = "檔案 ▸ 匯入 ▸ glTF 2.0 (.glb/.gltf)";
 "File ▸ New ▸ General" = "檔案 ▸ 新增 ▸ 通用";
 "File ▸ New's startup file" = "檔案 ▸ 新增的初始啟動檔案";
@@ -1249,6 +1258,7 @@
 "Height" = "高度";
 "Help" = "求助";
 "Help: a tour of the screen, feedback and bug reports" = "說明：畫面導覽、意見回饋與錯誤回報";
+"Help: a tour of the screen, what is new, feedback and bug reports" = "求助：畫面導覽、新功能、意見和錯誤回報";
 "Hidden" = "隱藏";
 "Hidden in the view layer — Show Hidden Objects (Alt+H) or the Outliner's eye brings it back" = "在檢視層中隱藏 — 顯示已隱藏的物體 (Alt+H) 或大綱編輯器的眼睛圖示可讓它恢復";
 "Hidden: its mesh reaches the app when it is shown" = "已隱藏：顯示時其網格才會送達應用程式";
@@ -1288,6 +1298,7 @@
 "Image to 3D Model…" = "影像轉 3D 模型…";
 "Image/Sequence…" = "影像/序列…";
 "Immediate Children" = "立即子代";
+"Imperial" = "英制";
 "Import" = "匯入";
 "Import Alembic" = "匯入 Alembic";
 "Import FBX" = "匯入 FBX";
@@ -1295,6 +1306,7 @@
 "Import PLY" = "匯入 PLY";
 "Import STL" = "匯入 STL";
 "Import USD" = "匯入 USD";
+"Import VRM" = "匯入 VRM";
 "Import Wavefront OBJ" = "匯入 Wavefront OBJ";
 "Import failed: " = "匯入失敗： ";
 "Import glTF 2.0" = "匯入 glTF 2.0";
@@ -1309,7 +1321,9 @@
 "In Edit Mode Blender snaps to %@ before its Subdivision Surface" = "在編輯模式中，Blender 會在其細分表面之前吸附至 %@";
 "In Front" = "在前";
 "In Object Mode, Image to 3D turns a photo into a model." = "在物體模式中，影像轉 3D 會將照片變成模型。";
+"In the 3D Viewport a two-finger tap undoes and a three-finger tap redoes." = "在 3D 檢視中，雙指點一下還原，三指點一下重做。";
 "In-Betweens" = "內部之間";
+"Inches" = "英寸";
 "Include" = "包括";
 "Include Active" = "包括作用中的物體";
 "Include Cycles" = "包含 Cycles";
@@ -1417,6 +1431,7 @@
 "Keyframes Before" = "之前的關鍵影格";
 "Keying" = "鍵處理";
 "Keying Set" = "鍵處理集";
+"Kilometers" = "公里";
 "Knife" = "切割";
 "Knife (two taps, then Confirm)" = "切割 (點兩下，然後確認)";
 "Knife Project" = "割刀投影";
@@ -1442,6 +1457,7 @@
 "Layout" = "配置";
 "Layout and Scripting" = "配置與命令稿";
 "Layout is for modelling. Scripting is for Python: the Python Console, a terminal and the Text Editor." = "配置用於建模。命令稿用於 Python：Python 主控臺、終端機和文字編輯器。";
+"Layout is for modelling. UV Editing puts the UV Editor beside the 3D Viewport, Shading opens the Shader Editor under it and Animation the Dope Sheet. Scripting is for Python: the Python Console, a terminal and the Text Editor." = "配置用於建模。UV 編輯將 UV 編輯器放在 3D 檢視旁邊，著色在其下方開啟著色器編輯器，動畫則開啟律表。命令稿用於 Python：Python 主控台、終端機和文字編輯器。";
 "Layout tab" = "配置分頁";
 "Layout tabs" = "配置分頁";
 "Left" = "左";
@@ -1673,7 +1689,10 @@
 "Meters" = "公尺";
 "Method" = "方法";
 "Metric" = "公制";
+"Micrometers" = "微米";
 "Middle" = "中間";
+"Miles" = "英里";
+"Millimeters" = "公釐";
 "Min" = "最小";
 "Minimize Stretch" = "最小化拉伸";
 "Minimum " = "最小 ";
@@ -1709,6 +1728,7 @@
 "Monaco Python editor" = "Monaco Python 編輯器";
 "Monkey" = "猴頭";
 "More" = "較多";
+"More has Toggle Quad View, for four views of the scene at once, and Quick Favorites, for the commands you use most." = "「…」選單中有「切換四分視圖」，可同時以四個檢視觀看場景；還有「快速收藏」，用於放置最常用的指令。";
 "Motion" = "運動";
 "Motion Blur" = "運動模糊";
 "Motion Tracking" = "運動跟蹤";
@@ -2006,6 +2026,7 @@
 "Opens the Sidebar: the active object's numbers in Item, the tool's settings in Tool, " = "開啟側欄：「項目」中為作用中物體的數值，「工具」中為工具的設定， ";
 "Opens the Sidebar: the active object's numbers in Item, the tool's settings in Tool, and the view's in View. Its × closes it again." = "開啟側欄：「項目」中為作用中物體的數值，「工具」中為工具的設定，「檢視」中為檢視的設定。按其 × 即可再次關閉。";
 "Opens this tour again, and is where to send feedback or report a bug." = "再次開啟此導覽，也可在此傳送意見回饋或回報錯誤。";
+"Opens this tour again, shows what is new, and is where to send feedback or report a bug." = "再次開啟此導覽、顯示新功能，也可在此傳送意見或回報錯誤。";
 "Open…" = "開啟…";
 "Operation" = "操作";
 "Operation failed" = "操作失敗";
@@ -2156,6 +2177,7 @@
 "Power" = "次方";
 "Precision" = "精度";
 "Preferences" = "偏好設定";
+"Preferences sets what the Pencil's Double Tap and Squeeze do." = "在偏好設定中設定 Pencil 點兩下和擠壓的作用。";
 "Preferences…" = "偏好設定…";
 "Prefilter" = "前置過濾";
 "Prefix" = "前綴";
@@ -2194,6 +2216,7 @@
 "Properties ▸ Material ▸ Base Color" = "屬性 ▸ 材質 ▸ 基礎色彩";
 "Properties ▸ Modifiers ▸ Add Modifier ▸ Subdivision Surface" = "屬性 ▸ 修改器 ▸ 新增修改器 ▸ 細分表面";
 "Properties ▸ Object ▸ Location X" = "屬性 ▸ 物體 ▸ 位置 X";
+"Properties ▸ Scene ▸ Units sets the Unit System, the Unit Scale and the Length unit. Lengths are shown in that unit, and a number you type is read in it: with Millimeters, typing 5 moves by 5 mm." = "屬性 ▸ 場景 ▸ 單位 可設定單位系統、單位規模和長度單位。長度會以該單位顯示，輸入的數字也以該單位讀取：選擇公釐時，輸入 5 即移動 5 mm。";
 "Proportional Editing" = "比例化編輯";
 "Proportional Editing Falloff" = "比例化編輯衰落";
 "Proportional Editing Objects" = "比例化編輯物體";
@@ -2222,6 +2245,7 @@
 "RNA controls require the real Blender backend. See the console if it could not be loaded." = "RNA 控制項需要真正的 Blender 後端。若無法載入，請查看主控臺。";
 "RUNNING  " = "執行中  ";
 "Radial" = "放射";
+"Radians" = "弧度";
 "Radius" = "半徑";
 "Radius 1" = "半徑 1";
 "Radius 2" = "半徑 2";
@@ -2332,6 +2356,7 @@
 "Render Layers" = "算繪分層";
 "Render Method" = "算繪方法";
 "Render Result" = "算繪結果";
+"Render cancelled." = "算繪已取消。";
 "Render saved: Renders/%@" = "算繪已儲存：Renders/%@";
 "Render slot %@" = "算繪槽 %@";
 "Render the 3D Viewport" = "算繪 3D 檢視";
@@ -2575,6 +2600,7 @@
 "Separate Bones" = "分離骨骼";
 "Separate Bones needs a selected bone" = "分離骨骼需要一個所選的骨骼";
 "Separate Mode" = "分離模式";
+"Separate Units" = "分離單位";
 "Separate works on meshes here." = "此處的分離適用於網格。";
 "Sequence Slide" = "序段滑動";
 "Sequencer" = "序段編輯器";
@@ -2869,6 +2895,7 @@
 "Tail" = "尾部";
 "Tap" = "點一下";
 "Tap Next to go on, or Skip to start; the ? button at the top brings the tour back." = "點一下「下一步」繼續，或點「略過」開始；頂端的 ? 按鈕可再次開啟導覽。";
+"Tap a ball on the axis gizmo to look along that axis, or drag the gizmo to rotate the view. Drag the Rotate View button to rotate, the magnifier to zoom and the hand to move the view. Under them: Toggle Camera View, Perspective or Orthographic, and Frame All." = "點一下軸操縱器上的圓球即可沿該軸觀看；拖曳操縱器可旋轉檢視。拖曳「旋轉檢視」按鈕可旋轉，拖曳放大鏡可調焦，拖曳手掌可移動檢視。它們下方為：切換攝影機檢視、透視法或正視法，以及檢視全部。";
 "Tap a ball on the axis gizmo to look along that axis. Drag the magnifier to zoom and the hand " = "點一下軸操縱器上的圓球即可沿該軸觀看。拖曳放大鏡可調焦，拖曳手掌 ";
 "Tap a ball on the axis gizmo to look along that axis. Drag the magnifier to zoom and the hand to move the view. Under them: Toggle Camera View, Perspective or Orthographic, and Frame All." = "點一下軸操縱器上的圓球即可沿該軸觀看。拖曳放大鏡可調焦，拖曳手掌可移動檢視。它們下方為：切換攝影機檢視、透視法或正視法，以及檢視全部。";
 "Tap a bone, or one of its ends. Shift adds." = "點一下骨骼或其一個端點。Shift 可加選。";
@@ -2877,6 +2904,7 @@
 "Tap points on the mesh." = "點一下網格上的點。";
 "Tap to place the 3D cursor; drag from it to move it." = "點一下以放置 3D 游標；從游標拖曳即可移動它。";
 "Tap to select. Drag to rotate the view, or to use the tool in hand. " = "點一下以選取。拖曳可旋轉檢視，或使用手上的工具。 ";
+"Tap to select. Drag to rotate the view, or to use the tool in hand. Two fingers move the view and a pinch zooms. A two-finger tap undoes and a three-finger tap redoes. In Sculpt Mode a drag on the mesh sculpts, and a drag that starts off the mesh rotates the view. With a trackpad or mouse, a right-click opens the context menu. With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, a number sets the amount, Return confirms and Esc cancels." = "點一下以選取。拖曳可旋轉檢視，或使用手上的工具。雙指可移動檢視，捏合可調焦。雙指點一下還原，三指點一下重做。在雕塑模式下，在網格上拖曳會雕塑，從網格之外開始拖曳則旋轉檢視。使用觸控式軌跡板或滑鼠時，按右鍵可開啟情境選單。使用鍵盤時，G、R 和 S 可移動、旋轉和縮放選取項：X、Y 或 Z 可鎖定軸，輸入數字可設定數值，Return 確認，Esc 取消。";
 "Tap to select. Drag to rotate the view, or to use the tool in hand. Two fingers move the view and a pinch zooms. With a trackpad or mouse, a right-click opens the context menu. With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, a number sets the amount, Return confirms and Esc cancels." = "點一下以選取。拖曳可旋轉檢視，或使用手上的工具。雙指可移動檢視，捏合可調焦。使用觸控式軌跡板或滑鼠時，按右鍵可開啟情境選單。使用鍵盤時，G、R 和 S 可移動、旋轉和縮放選取項：X、Y 或 Z 可鎖定軸，輸入數字可設定數值，Return 確認，Esc 取消。";
 "Tap: Select" = "點一下：選取";
 "Tap: Select %@" = "點一下：選取 %@";
@@ -2921,6 +2949,7 @@
 "The Shader Editor shows Blender's node tree: the simulator's stand-in has none" = "著色器編輯器顯示 Blender 的節點樹：模擬器的替代品沒有節點樹";
 "The Timeline's keys and markers are edited by Blender, " = "時間軸的鍵與標記由 Blender 編輯， ";
 "The Timeline's keys and markers are edited by Blender, which the simulator's stand-in does not have" = "時間軸的鍵與標記由 Blender 編輯，而模擬器的替代模組沒有 Blender";
+"The UV Editing tab opens the UV Editor beside the 3D Viewport, in Edit Mode. Select, move and pin UVs there; what you select shows in the 3D Viewport." = "UV 編輯分頁會在編輯模式下於 3D 檢視旁邊開啟 UV 編輯器。可在其中選取、移動和釘選 UV；選取的內容也會顯示在 3D 檢視中。";
 "The Video Sequencer edits Blender's strips: the simulator's stand-in has none" = "視訊序列編輯器編輯 Blender 的片段：模擬器的替身沒有";
 "The active material slot is empty" = "作用中的材質槽是空的";
 "The active object" = "作用中物體";
@@ -2939,6 +2968,7 @@
 "The last Test All Features did not finish" = "上次的測試所有功能沒有完成";
 "The mask on a Multires level is not counted here" = "多重解析層級上的遮罩不計算在此";
 "The mesh changed after the viewport last drew it. Select again." = "網格在視圖區上次描繪後已變更。請重新選取。";
+"The newest features, a card each, and how to use them. Tap Next to go on, or Skip to close; ? ▸ What's New brings this back." = "最新的功能，每項一張卡片，並說明用法。點一下「下一個」繼續，或點「略過」關閉；? ▸ 新功能 可再次開啟。";
 "The orientation, the pivot point, snapping and proportional editing, in one button. " = "方向、樞紐點、吸附與比例化編輯，集中在一個按鈕。 ";
 "The orientation, the pivot point, snapping and proportional editing, in one button. What is turned on shows in orange." = "方向、樞紐點、吸附與比例化編輯，集中在一個按鈕。已開啟的項目以橘色顯示。";
 "The picture's own depth as a relief, with the photo at full sharpness. Best seen from the front. A few seconds." = "以圖片自身的深度製作浮雕，照片保持完整清晰度。最適合從正面觀看。只需幾秒。";
@@ -2955,6 +2985,7 @@
 "The selection changed while %@ ran, so nothing was changed." = "%@ 執行時選取項已變更，因此沒有變更任何東西。";
 "The selection did not change." = "選取項沒有變更。";
 "The server answered %@." = "伺服器回應 %@。";
+"The settings of the scene and the active object, by the tabs down its left side: Render, Output, Scene and World, then Object, Modifiers, Constraints, Data and Material. Tap a tab to open it. Scene holds Units: lengths are shown, and typed, in the unit set there." = "場景和作用中物體的設定，依左側的分頁排列：算繪、輸出、場景和世界，接著是物體、修改器、約束、資料和材質。點一下分頁即可開啟。場景中有單位：長度會以那裡設定的單位顯示和輸入。";
 "The simulator draws the mesh without this modifier: Blender on a device builds it" = "模擬器描繪的網格不含此修改器：裝置上的 Blender 會建立它";
 "The stroke could not be written into Blender." = "無法將筆觸寫入 Blender。";
 "The view layer is not used for rendering, so the picture is empty. Turn on Output ▸ View Layer ▸ Use for Rendering." = "檢視層未用於算繪，因此圖片是空的。請開啟 輸出 ▸ 檢視層 ▸ 用於算繪。";
@@ -2986,6 +3017,7 @@
 "This scene has no camera. Add ▸ Camera, then Render Animation." = "此場景沒有攝影機。請新增 ▸ 攝影機，然後算繪動畫。";
 "This scene needs more memory than iPadOS gives Blender Local " = "此場景需要的記憶體超過 iPadOS 給予 Blender Local 的 ";
 "This scene needs more memory than iPadOS gives Blender Local for Cycles on the GPU. A lower Resolution %, smaller textures, Cycles on the CPU, or Eevee needs less." = "此場景需要的記憶體超過 iPadOS 給予 Blender Local 在 GPU 上執行 Cycles 的量。較低的解析度 %、較小的紋理、在 CPU 上執行 Cycles 或 Eevee 需要的記憶體較少。";
+"Thousandth of an Inch" = "千分之一英寸";
 "Threshold" = "閾值";
 "Time Limit" = "時間限制";
 "Time Offset" = "時間偏移";
@@ -3014,6 +3046,7 @@
 "Toggle Node Mute" = "切換節點的閉鎖";
 "Toggle Pose Mode" = "切換姿勢模式";
 "Toggle Quad View" = "切換四分視圖";
+"Toggle Quad View and Quick Favorites" = "切換四分視圖和快速收藏";
 "Toggle Select" = "切換選取";
 "Toggle Selection" = "切換選取";
 "Toggle Shading Type" = "切換著色處理類型";
@@ -3121,6 +3154,7 @@
 "Undo History" = "復原紀錄";
 "Undo and Redo" = "復原與重做";
 "Undo and Redo, and beside them what the last command did." = "復原與重做，旁邊顯示最後一個命令做了什麼。";
+"Undo and redo with a tap" = "點一下還原和重做";
 "Undo: %@" = "復原：%@";
 "Unfold" = "展開";
 "Ungrouped Vertices" = "未分組頂點";
@@ -3168,6 +3202,8 @@
 "User Orthographic" = "使用者正視法";
 "User Perspective" = "使用者透視法";
 "V (Y) Axis" = "V (Y) 軸";
+"VRM avatars" = "VRM 虛擬角色";
+"VRM export failed. It writes a model that was imported from a .vrm file: import one, edit it, then export. See the console for the error." = "VRM 匯出失敗。它匯出的是從 .vrm 檔案匯入的模型：先匯入，編輯後再匯出。請在主控臺查看錯誤。";
 "Value" = "值";
 "Vector" = "向量";
 "Version" = "版本";
@@ -3276,6 +3312,7 @@
 "What is running; q quits" = "正在執行的項目；按 q 結束";
 "What is turned on shows in orange." = "已開啟的項目以橘色顯示。";
 "What was typed before" = "先前輸入的內容";
+"What's New" = "新功能";
 "When the row is too long, swipe it sideways." = "列太長時，請左右滑動。";
 "Where the active object is" = "作用中物體的位置";
 "Which folder this is" = "這是哪個資料夾";
@@ -3287,6 +3324,7 @@
 "Wire" = "線";
 "Wireframe" = "線框";
 "With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, " = "使用鍵盤時，G、R 和 S 可移動、旋轉和縮放選取項：X、Y 或 Z 可鎖定軸， ";
+"With an armature active, the Mode menu has Edit Mode for its bones and Pose Mode to pose them." = "骨架為作用中物體時，模式選單中有用於編輯骨骼的編輯模式，以及用於擺姿勢的姿勢模式。";
 "Word Spacing" = "字元間距";
 "Word Wrap: off" = "自動換行：關";
 "Word Wrap: on" = "自動換行：開";

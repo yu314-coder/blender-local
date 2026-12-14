@@ -160,6 +160,7 @@
 "Active Vertex Group" = "활성 버텍스 그룹";
 "Active layer is locked or hidden" = "활성 레이어가 잠겨 있거나 숨겨져 있음";
 "Actual Text Size" = "실제 텍스트 크기";
+"Adaptive" = "적응";
 "Add" = "추가";
 "Add " = "추가 ";
 "Add %@" = "%@ 추가";
@@ -311,6 +312,7 @@
 "Armature Deform With Automatic Weights" = "아마츄어 변형(자동 웨이트와 함께)";
 "Armature Deform With Empty Groups" = "아마츄어 변형(빈 그룹과 함께)";
 "Armature Deform With Envelope Weights" = "아마츄어 변형(엔벨로프 웨이트와 함께)";
+"Armatures" = "아마츄어";
 "Array" = "배열";
 "Array (Legacy)" = "배열 (레거시)";
 "Arrows" = "화살표";
@@ -539,6 +541,7 @@
 "Cancel" = "취소";
 "Cancel Animation" = "애니메이션을 취소";
 "Cancel rewind" = "되감기 취소";
+"Cancel stops a render at once. A render can go on while the app is in the background, and the iPad stays awake for it. With Noise Threshold on, the time left is the longest it can take: the render stops as soon as the image is clean, often well before the last sample." = "취소는 렌더를 즉시 멈춥니다. 렌더는 앱이 백그라운드에 있는 동안에도 계속될 수 있고, 그동안 iPad는 잠들지 않습니다. 노이즈 임계값을 켜면 남은 시간은 가장 오래 걸릴 경우의 값입니다: 이미지가 깨끗해지는 즉시 렌더가 끝나며, 마지막 샘플보다 훨씬 전에 끝나는 일이 많습니다.";
 "Cancelled after frame %@ of %@. " = "프레임 %@/%@ 이후 취소됨. ";
 "Cap Fill Type" = "캡 채우기 유형";
 "Cardinal" = "카디널";
@@ -550,6 +553,7 @@
 "Center Cursor and Frame All" = "가운데 커서 및 프레임 모두";
 "Center View to Cursor" = "뷰 중심을 커서에 배치";
 "Centers" = "중심";
+"Centimeters" = "센티미터";
 "Chain Length" = "체인 길이";
 "Change the Lock On Vertex Groups" = "버텍스 그룹에 대한 잠금을 변경";
 "Channel" = "채널";
@@ -807,6 +811,7 @@
 "Deform" = "변형";
 "Deform Axis" = "변형 축";
 "Degenerate Dissolve" = "퇴화된 디졸브";
+"Degrees" = "디그리";
 "Delete" = "삭제";
 "Delete All" = "모두 삭제";
 "Delete All Groups" = "모든 그룹을 삭제";
@@ -868,6 +873,7 @@
 "Detail Size" = "디테일 크기";
 "Developer Community" = "개발자 커뮤니티";
 "Device" = "장치";
+"Diagnostics" = "진단";
 "Difference" = "차이";
 "Diffuse BSDF" = "확산 BSDF";
 "Dimensions" = "크기";
@@ -911,6 +917,7 @@
 "Drag elsewhere" = "다른 곳으로 드래그";
 "Drag for a ruler; drag a ruler's line for an angle. " = "드래그하면 자가 생기고, 자의 선을 드래그하면 각도가 됩니다. ";
 "Drag left or right" = "왼쪽 또는 오른쪽으로 드래그";
+"Drag the Rotate View button to rotate the view, in every mode. Dragging the axis gizmo rotates it too. In Sculpt Mode a one-finger drag that starts off the mesh rotates the view; a drag on the mesh sculpts." = "‘뷰를 회전’ 버튼을 드래그하면 어느 모드에서나 뷰를 회전합니다. 축 기즈모를 드래그해도 회전합니다. 스컬프트 모드에서는 메쉬 밖에서 시작한 한 손가락 드래그가 뷰를 회전하고, 메쉬 위의 드래그는 스컬프트합니다.";
 "Drag the selection" = "선택 항목 드래그";
 "Drag to place the copies" = "드래그하여 복사본 배치";
 "Drag: Brush" = "드래그: 브러시";
@@ -1117,12 +1124,14 @@
 "Features" = "기능";
 "Features: %@ run: " = "기능: %@ 실행: ";
 "Feedback" = "피드백";
+"Feet" = "피트";
 "File" = "파일";
 "File Format" = "파일 형식";
 "File Name" = "파일 이름";
 "File Type" = "파일 유형";
 "File ▸ Export ▸ glTF 2.0 (.glb/.gltf)" = "파일 ▸ 내보내기 ▸ glTF 2.0 (.glb/.gltf)";
 "File ▸ External Data ▸ Pack Resources" = "파일 ▸ 외부 데이터 ▸ 팩 리소스";
+"File ▸ Import opens a VRM (.vrm) avatar, and File ▸ Export writes one. Export writes a model that was imported from a .vrm file." = "파일 ▸ 가져오기로 VRM(.vrm) 아바타를 열고, 파일 ▸ 내보내기로 저장합니다. 내보내기는 .vrm 파일에서 가져온 모델을 저장합니다.";
 "File ▸ Import ▸ glTF 2.0 (.glb/.gltf)" = "파일 ▸ 가져오기 ▸ glTF 2.0 (.glb/.gltf)";
 "File ▸ New ▸ General" = "파일 ▸ 새로운 ▸ 일반";
 "File ▸ New's startup file" = "파일 ▸ 새로운의 시작 파일";
@@ -1277,6 +1286,7 @@
 "Height" = "높이";
 "Help" = "도움말";
 "Help: a tour of the screen, feedback and bug reports" = "도움말: 화면 둘러보기, 피드백 및 버그 보고";
+"Help: a tour of the screen, what is new, feedback and bug reports" = "도움말: 화면 둘러보기, 새로운 기능, 피드백, 버그 신고";
 "Hidden" = "숨겨진";
 "Hidden in the view layer — Show Hidden Objects (Alt+H) or the Outliner's eye brings it back" = "뷰 레이어에서 숨겨짐 — 숨겨진 오브젝트를 표시 (Alt+H)나 아웃라이너의 눈 아이콘으로 되돌립니다";
 "Hidden: its mesh reaches the app when it is shown" = "숨겨짐: 표시되면 메시가 앱에 전달됩니다";
@@ -1316,6 +1326,7 @@
 "Image to 3D Model…" = "이미지를 3D 모델로…";
 "Image/Sequence…" = "이미지/시퀀스…";
 "Immediate Children" = "가까운 자식";
+"Imperial" = "임페리얼(인치법)";
 "Import" = "가져오기";
 "Import Alembic" = "Alembic을 가져오기";
 "Import FBX" = "FBX를 가져오기";
@@ -1323,6 +1334,7 @@
 "Import PLY" = "PLY를 가져오기";
 "Import STL" = "STL을 가져오기";
 "Import USD" = "가져오기 USD";
+"Import VRM" = "VRM 가져오기";
 "Import Wavefront OBJ" = "가져오기 파면 오브젝트";
 "Import failed: " = "가져오기 실패: ";
 "Import glTF 2.0" = "glTF 2.0를 가져 오기";
@@ -1337,7 +1349,9 @@
 "In Edit Mode Blender snaps to %@ before its Subdivision Surface" = "편집 모드에서 Blender는 분할 표면 이전의 %@에 스냅합니다";
 "In Front" = "앞에 표시";
 "In Object Mode, Image to 3D turns a photo into a model." = "오브젝트 모드에서 이미지를 3D로는 사진을 모델로 바꿉니다.";
+"In the 3D Viewport a two-finger tap undoes and a three-finger tap redoes." = "3D 뷰포트에서 두 손가락 탭은 실행 취소, 세 손가락 탭은 다시 실행입니다.";
 "In-Betweens" = "사이에서";
+"Inches" = "인치";
 "Include" = "포함";
 "Include Active" = "활성 포함";
 "Include Cycles" = "Cycles 포함";
@@ -1445,6 +1459,7 @@
 "Keyframes Before" = "키 프레임 이전";
 "Keying" = "키잉";
 "Keying Set" = "키잉 설정";
+"Kilometers" = "킬로미터";
 "Knife" = "나이프";
 "Knife (two taps, then Confirm)" = "나이프 (두 번 탭한 후 확인)";
 "Knife Project" = "나이프 투사";
@@ -1469,6 +1484,7 @@
 "Layout" = "레이아웃";
 "Layout and Scripting" = "레이아웃 및 스크립팅";
 "Layout is for modelling. Scripting is for Python: the Python Console, a terminal and the Text Editor." = "레이아웃은 모델링용입니다. 스크립팅은 Python용입니다: Python 콘솔, 터미널, 텍스트 에디터.";
+"Layout is for modelling. UV Editing puts the UV Editor beside the 3D Viewport, Shading opens the Shader Editor under it and Animation the Dope Sheet. Scripting is for Python: the Python Console, a terminal and the Text Editor." = "레이아웃은 모델링용입니다. UV 편집은 3D 뷰포트 옆에 UV 에디터를 두고, 셰이딩은 그 아래에 셰이더 에디터를, 애니메이션은 도프 시트를 엽니다. 스크립팅은 Python용입니다: Python 콘솔, 터미널, 텍스트 에디터.";
 "Layout tab" = "레이아웃 탭";
 "Layout tabs" = "레이아웃 탭";
 "Left" = "왼쪽";
@@ -1699,7 +1715,10 @@
 "Meters" = "미터";
 "Method" = "메서드";
 "Metric" = "메트릭(미터법)";
+"Micrometers" = "마이크로미터";
 "Middle" = "가운데";
+"Miles" = "마일";
+"Millimeters" = "밀리미터";
 "Min" = "최소";
 "Minimize Stretch" = "늘이기를 최소화";
 "Minimum " = "최소 ";
@@ -1735,6 +1754,7 @@
 "Monaco Python editor" = "Monaco Python 에디터";
 "Monkey" = "원숭이";
 "More" = "더 많이";
+"More has Toggle Quad View, for four views of the scene at once, and Quick Favorites, for the commands you use most." = "‘…’ 메뉴에는 씬을 네 개의 뷰로 한꺼번에 보는 쿼드 뷰 토글과, 가장 자주 쓰는 명령을 모은 빠른 즐겨 찾기가 있습니다.";
 "Motion" = "움직임";
 "Motion Blur" = "모션 블러";
 "Motion Tracking" = "모션 트래킹";
@@ -2024,6 +2044,7 @@
 "Opens the Sidebar: the active object's numbers in Item, the tool's settings in Tool, " = "사이드바를 엽니다: 항목에는 활성 오브젝트의 수치, 도구에는 도구 설정, ";
 "Opens the Sidebar: the active object's numbers in Item, the tool's settings in Tool, and the view's in View. Its × closes it again." = "사이드바를 엽니다: 항목에는 활성 오브젝트의 수치, 도구에는 도구 설정, 뷰에는 뷰 설정이 있습니다. ×로 다시 닫습니다.";
 "Opens this tour again, and is where to send feedback or report a bug." = "이 둘러보기를 다시 열며, 피드백을 보내거나 버그를 보고하는 곳입니다.";
+"Opens this tour again, shows what is new, and is where to send feedback or report a bug." = "이 둘러보기를 다시 열고, 새로운 기능을 보여 주며, 피드백을 보내거나 버그를 신고하는 곳입니다.";
 "Open…" = "열기…";
 "Operation" = "작업";
 "Operation failed" = "작업 실패";
@@ -2173,6 +2194,7 @@
 "Power" = "전원";
 "Precision" = "정밀도";
 "Preferences" = "환경 설정";
+"Preferences sets what the Pencil's Double Tap and Squeeze do." = "환경 설정에서 Pencil의 이중 탭과 스퀴즈가 할 일을 정합니다.";
 "Preferences…" = "환경 설정…";
 "Prefilter" = "프리필터";
 "Prefix" = "접두사";
@@ -2211,6 +2233,7 @@
 "Properties ▸ Material ▸ Base Color" = "속성 ▸ 머티리얼 ▸ 베이스 색상";
 "Properties ▸ Modifiers ▸ Add Modifier ▸ Subdivision Surface" = "속성 ▸ 모디파이어 ▸ 모디파이어를 추가 ▸ 분할 표면";
 "Properties ▸ Object ▸ Location X" = "속성 ▸ 오브젝트 ▸ 위치 X";
+"Properties ▸ Scene ▸ Units sets the Unit System, the Unit Scale and the Length unit. Lengths are shown in that unit, and a number you type is read in it: with Millimeters, typing 5 moves by 5 mm." = "속성 ▸ 씬 ▸ 단위에서 단위 시스템, 단위 스케일, 길이 단위를 정합니다. 길이는 그 단위로 표시되고, 입력한 숫자도 그 단위로 읽힙니다: 밀리미터에서 5를 입력하면 5 mm 이동합니다.";
 "Proportional Editing" = "비례 편집";
 "Proportional Editing Falloff" = "비례 편집 감소";
 "Proportional Editing Objects" = "비례 편집 오브젝트";
@@ -2239,6 +2262,7 @@
 "RNA controls require the real Blender backend. See the console if it could not be loaded." = "RNA 컨트롤에는 실제 Blender 백엔드가 필요합니다. 불러오지 못했다면 콘솔을 참조하세요.";
 "RUNNING  " = "실행 중  ";
 "Radial" = "방사형";
+"Radians" = "라디안";
 "Radius" = "반경";
 "Radius 1" = "반경 1";
 "Radius 2" = "반경 2";
@@ -2350,6 +2374,7 @@
 "Render Layers" = "렌더 레이어";
 "Render Method" = "렌더링 메서드";
 "Render Result" = "렌더 결과";
+"Render cancelled." = "렌더를 취소했습니다.";
 "Render saved: Renders/%@" = "렌더 저장됨: Renders/%@";
 "Render slot %@" = "렌더 슬롯 %@";
 "Render the 3D Viewport" = "3D 뷰포트 렌더";
@@ -2594,6 +2619,7 @@
 "Separate Bones" = "뼈대를 분리";
 "Separate Bones needs a selected bone" = "뼈대를 분리에는 선택된 뼈대가 필요합니다";
 "Separate Mode" = "분리 모드";
+"Separate Units" = "단위를 분리";
 "Separate works on meshes here." = "여기서 분리는 메시에서 동작합니다.";
 "Sequence Slide" = "시퀀스 슬라이드";
 "Sequencer" = "시퀀서";
@@ -2891,6 +2917,7 @@
 "Tail" = "테일";
 "Tap" = "탭";
 "Tap Next to go on, or Skip to start; the ? button at the top brings the tour back." = "계속하려면 다음을, 시작하려면 건너뛰기를 탭하세요. 위쪽의 ? 버튼으로 둘러보기를 다시 볼 수 있습니다.";
+"Tap a ball on the axis gizmo to look along that axis, or drag the gizmo to rotate the view. Drag the Rotate View button to rotate, the magnifier to zoom and the hand to move the view. Under them: Toggle Camera View, Perspective or Orthographic, and Frame All." = "축 기즈모의 공을 탭하면 그 축 방향으로 봅니다. 기즈모를 드래그하면 뷰가 회전합니다. ‘뷰를 회전’ 버튼을 드래그하면 회전하고, 돋보기를 드래그하면 줌하고, 손을 드래그하면 뷰를 이동합니다. 그 아래에는 카메라 뷰 토글, 원근법 또는 정사법, 모든 프레임이 있습니다.";
 "Tap a ball on the axis gizmo to look along that axis. Drag the magnifier to zoom and the hand " = "축 기즈모의 공을 탭하면 그 축 방향으로 봅니다. 돋보기를 드래그하면 줌하고, 손을 ";
 "Tap a ball on the axis gizmo to look along that axis. Drag the magnifier to zoom and the hand to move the view. Under them: Toggle Camera View, Perspective or Orthographic, and Frame All." = "축 기즈모의 공을 탭하면 그 축 방향으로 봅니다. 돋보기를 드래그하면 줌하고, 손을 드래그하면 뷰를 이동합니다. 그 아래에는 카메라 뷰 토글, 원근법 또는 정사법, 모든 프레임이 있습니다.";
 "Tap a bone, or one of its ends. Shift adds." = "뼈대나 그 끝을 탭하세요. Shift로 추가 선택합니다.";
@@ -2899,6 +2926,7 @@
 "Tap points on the mesh." = "메시 위의 포인트를 탭하세요.";
 "Tap to place the 3D cursor; drag from it to move it." = "탭하면 3D 커서를 놓고, 거기서 드래그하면 이동합니다.";
 "Tap to select. Drag to rotate the view, or to use the tool in hand. " = "탭하면 선택합니다. 드래그하면 뷰를 회전하거나 손에 든 도구를 사용합니다. ";
+"Tap to select. Drag to rotate the view, or to use the tool in hand. Two fingers move the view and a pinch zooms. A two-finger tap undoes and a three-finger tap redoes. In Sculpt Mode a drag on the mesh sculpts, and a drag that starts off the mesh rotates the view. With a trackpad or mouse, a right-click opens the context menu. With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, a number sets the amount, Return confirms and Esc cancels." = "탭하면 선택합니다. 드래그하면 뷰를 회전하거나 손에 든 도구를 사용합니다. 두 손가락으로 뷰를 움직이고 핀치로 줌합니다. 두 손가락 탭은 실행 취소, 세 손가락 탭은 다시 실행입니다. 스컬프트 모드에서는 메쉬 위의 드래그가 스컬프트하고, 메쉬 밖에서 시작한 드래그가 뷰를 회전합니다. 트랙패드나 마우스에서는 오른쪽 클릭으로 컨텍스트 메뉴를 엽니다. 키보드에서는 G, R, S로 선택 항목을 이동, 회전, 스케일합니다: X, Y, Z는 축을 잠그고, 숫자는 양을 정하며, Return은 확인, Esc는 취소입니다.";
 "Tap to select. Drag to rotate the view, or to use the tool in hand. Two fingers move the view and a pinch zooms. With a trackpad or mouse, a right-click opens the context menu. With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, a number sets the amount, Return confirms and Esc cancels." = "탭하면 선택합니다. 드래그하면 뷰를 회전하거나 손에 든 도구를 사용합니다. 두 손가락으로 뷰를 움직이고 핀치로 줌합니다. 트랙패드나 마우스에서는 오른쪽 클릭으로 컨텍스트 메뉴를 엽니다. 키보드에서는 G, R, S로 선택 항목을 이동, 회전, 스케일합니다: X, Y, Z는 축을 잠그고, 숫자는 양을 정하며, Return은 확인, Esc는 취소입니다.";
 "Tap: Select" = "탭: 선택";
 "Tap: Select %@" = "탭: %@ 선택";
@@ -2944,6 +2972,7 @@
 "The Shader Editor shows Blender's node tree: the simulator's stand-in has none" = "셰이더 에디터는 Blender의 노드 트리를 보여 줍니다. 시뮬레이터의 대용품에는 없습니다";
 "The Timeline's keys and markers are edited by Blender, " = "타임라인의 키와 마커는 Blender가 편집합니다, ";
 "The Timeline's keys and markers are edited by Blender, which the simulator's stand-in does not have" = "타임라인의 키와 마커는 Blender가 편집하는데, 시뮬레이터의 대체 모듈에는 Blender가 없습니다";
+"The UV Editing tab opens the UV Editor beside the 3D Viewport, in Edit Mode. Select, move and pin UVs there; what you select shows in the 3D Viewport." = "UV 편집 탭은 편집 모드에서 3D 뷰포트 옆에 UV 에디터를 엽니다. 거기서 UV를 선택, 이동, 고정하며, 선택한 것은 3D 뷰포트에도 표시됩니다.";
 "The Video Sequencer edits Blender's strips: the simulator's stand-in has none" = "비디오 시퀀서는 Blender의 스트립을 편집합니다. 시뮬레이터의 대용품에는 없습니다";
 "The active material slot is empty" = "활성 매테리얼 슬롯이 비어 있습니다";
 "The active object" = "활성 오브젝트";
@@ -2962,6 +2991,7 @@
 "The last Test All Features did not finish" = "마지막 모든 기능 테스트가 끝나지 않았습니다";
 "The mask on a Multires level is not counted here" = "멀티리스 레벨의 마스크는 여기서 계산되지 않습니다";
 "The mesh changed after the viewport last drew it. Select again." = "뷰포트가 마지막으로 그린 후 메시가 바뀌었습니다. 다시 선택하세요.";
+"The newest features, a card each, and how to use them. Tap Next to go on, or Skip to close; ? ▸ What's New brings this back." = "최신 기능을 카드 한 장씩, 사용법과 함께 소개합니다. ‘다음’을 탭해 계속하거나 ‘건너뛰기’로 닫습니다. ? ▸ 새로운 기능으로 다시 열 수 있습니다.";
 "The orientation, the pivot point, snapping and proportional editing, in one button. " = "오리엔테이션, 피벗 포인트, 스냅, 비례 편집을 한 버튼에. ";
 "The orientation, the pivot point, snapping and proportional editing, in one button. What is turned on shows in orange." = "오리엔테이션, 피벗 포인트, 스냅, 비례 편집을 한 버튼에. 켜져 있는 것은 주황색으로 표시됩니다.";
 "The picture's own depth as a relief, with the photo at full sharpness. Best seen from the front. A few seconds." = "사진 자체의 깊이를 릴리프로, 사진은 원래 선명도 그대로. 앞에서 보는 것이 가장 좋습니다. 몇 초.";
@@ -2978,6 +3008,7 @@
 "The selection changed while %@ ran, so nothing was changed." = "%@이(가) 실행되는 동안 선택이 바뀌어 아무것도 변경되지 않았습니다.";
 "The selection did not change." = "선택이 바뀌지 않았습니다.";
 "The server answered %@." = "서버 응답: %@.";
+"The settings of the scene and the active object, by the tabs down its left side: Render, Output, Scene and World, then Object, Modifiers, Constraints, Data and Material. Tap a tab to open it. Scene holds Units: lengths are shown, and typed, in the unit set there." = "씬과 활성 오브젝트의 설정으로, 왼쪽의 탭으로 나뉩니다: 렌더, 출력, 씬, 월드, 그리고 오브젝트, 모디파이어, 제약, 데이터, 머티리얼. 탭을 탭하면 열립니다. 씬에는 단위가 있습니다: 길이는 거기서 정한 단위로 표시되고 입력됩니다.";
 "The simulator draws the mesh without this modifier: Blender on a device builds it" = "시뮬레이터는 이 모디파이어 없이 메시를 그립니다: 기기의 Blender는 적용해 만듭니다";
 "The stroke could not be written into Blender." = "스트로크를 Blender에 쓸 수 없습니다.";
 "The view layer is not used for rendering, so the picture is empty. Turn on Output ▸ View Layer ▸ Use for Rendering." = "뷰 레이어가 렌더링에 사용되지 않아 그림이 비어 있습니다. 출력 ▸ 뷰 레이어 ▸ 렌더링에 사용을 켜세요.";
@@ -3009,6 +3040,7 @@
 "This scene has no camera. Add ▸ Camera, then Render Animation." = "이 씬에 카메라가 없습니다. 추가 ▸ 카메라를 한 다음 애니메이션을 렌더하세요.";
 "This scene needs more memory than iPadOS gives Blender Local " = "이 씬에는 iPadOS가 Blender Local에 주는 것보다 많은 메모리가 필요합니다 ";
 "This scene needs more memory than iPadOS gives Blender Local for Cycles on the GPU. A lower Resolution %, smaller textures, Cycles on the CPU, or Eevee needs less." = "이 씬에는 GPU의 Cycles에 iPadOS가 Blender Local에 주는 것보다 많은 메모리가 필요합니다. 더 낮은 해상도 %, 더 작은 텍스처, CPU의 Cycles 또는 Eevee는 덜 필요합니다.";
+"Thousandth of an Inch" = "1/1000 인치";
 "Threshold" = "임계 값";
 "Time Limit" = "시간 제한";
 "Time Offset" = "시간 오프셋";
@@ -3037,6 +3069,7 @@
 "Toggle Node Mute" = "노드 음소거를 토글";
 "Toggle Pose Mode" = "포즈 모드를 토글";
 "Toggle Quad View" = "쿼드 뷰 토글";
+"Toggle Quad View and Quick Favorites" = "쿼드 뷰 토글과 빠른 즐겨 찾기";
 "Toggle Select" = "선택을 토글";
 "Toggle Selection" = "선택을 토글";
 "Toggle Shading Type" = "셰이딩 유형을 토글";
@@ -3143,6 +3176,7 @@
 "Undo History" = "실행 취소 기록";
 "Undo and Redo" = "취소 및 다시 실행";
 "Undo and Redo, and beside them what the last command did." = "실행 취소와 다시 실행, 그리고 그 옆에 마지막 명령이 한 일.";
+"Undo and redo with a tap" = "탭으로 실행 취소와 다시 실행";
 "Undo: %@" = "실행 취소: %@";
 "Unfold" = "펼치기";
 "Ungrouped Vertices" = "그룹 해제된 버텍스";
@@ -3190,6 +3224,8 @@
 "User Orthographic" = "사용자 정사법";
 "User Perspective" = "사용자 원근법";
 "V (Y) Axis" = "V (Y) 축";
+"VRM avatars" = "VRM 아바타";
+"VRM export failed. It writes a model that was imported from a .vrm file: import one, edit it, then export. See the console for the error." = "VRM 내보내기에 실패했습니다. .vrm 파일에서 가져온 모델을 내보냅니다. 하나를 가져와 편집한 다음 내보내세요. 오류는 콘솔에서 확인하세요.";
 "Value" = "값";
 "Vector" = "벡터";
 "Version" = "버전";
@@ -3298,6 +3334,7 @@
 "What is running; q quits" = "실행 중인 것; q로 종료";
 "What is turned on shows in orange." = "켜져 있는 것은 주황색으로 표시됩니다.";
 "What was typed before" = "이전에 입력한 것";
+"What's New" = "새로운 기능";
 "When the row is too long, swipe it sideways." = "행이 너무 길면 옆으로 스와이프하세요.";
 "Where the active object is" = "활성 오브젝트의 위치";
 "Which folder this is" = "이 폴더가 어디인지";
@@ -3309,6 +3346,7 @@
 "Wire" = "와이어";
 "Wireframe" = "와이어프레임";
 "With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, " = "키보드에서는 G, R, S로 선택 항목을 이동, 회전, 스케일합니다: X, Y, Z는 축을 잠급니다, ";
+"With an armature active, the Mode menu has Edit Mode for its bones and Pose Mode to pose them." = "아마튜어가 활성일 때 모드 메뉴에는 본을 편집하는 편집 모드와 포즈를 잡는 포즈 모드가 있습니다.";
 "Word Spacing" = "단어 간격";
 "Word Wrap: off" = "줄 바꿈: 끔";
 "Word Wrap: on" = "줄 바꿈: 켬";

@@ -132,6 +132,7 @@
 "Active Vertex Group" = "Активная группа вершин";
 "Active layer is locked or hidden" = "Активный слой заблокирован или скрыт";
 "Actual Text Size" = "Фактический размер текста";
+"Adaptive" = "Адаптивно";
 "Add" = "Добавить";
 "Add " = "Добавить ";
 "Add %@" = "Добавить %@";
@@ -277,6 +278,7 @@
 "Armature Deform With Automatic Weights" = "Арматурная деформация с автоматическими весами";
 "Armature Deform With Empty Groups" = "Арматурная деформация с пустыми группами";
 "Armature Deform With Envelope Weights" = "Арматурная деформация с весами оболочек";
+"Armatures" = "Арматуры";
 "Array" = "Массив";
 "Array (Legacy)" = "Массив (прежней версии)";
 "Arrows" = "Стрелки";
@@ -505,6 +507,7 @@
 "Cancel" = "Отмена";
 "Cancel Animation" = "Отменить анимацию";
 "Cancel rewind" = "Отменить перемотку";
+"Cancel stops a render at once. A render can go on while the app is in the background, and the iPad stays awake for it. With Noise Threshold on, the time left is the longest it can take: the render stops as soon as the image is clean, often well before the last sample." = "«Отмена» останавливает рендер сразу. Рендер может продолжаться, пока приложение в фоне, и iPad при этом не засыпает. С порогом шума оставшееся время — это наибольшее возможное: рендер останавливается, как только изображение станет чистым, часто задолго до последнего сэмпла.";
 "Cancelled after frame %@ of %@. " = "Отменено после кадра %@ из %@. ";
 "Cap Fill Type" = "Тип заполнения оснований";
 "Cardinal" = "Кардинальный сплайн";
@@ -516,6 +519,7 @@
 "Center Cursor and Frame All" = "Центрировать курсор и кадрировать всё";
 "Center View to Cursor" = "Центрировать вид по курсору";
 "Centers" = "Центр";
+"Centimeters" = "Сантиметры";
 "Chain Length" = "Длина цепи";
 "Change the Lock On Vertex Groups" = "Изменить блокировку на группы вершин";
 "Channel" = "Канал";
@@ -758,6 +762,7 @@
 "Deform" = "Деформация";
 "Deform Axis" = "Ось деформации";
 "Degenerate Dissolve" = "Растворить вырожденные элементы";
+"Degrees" = "Градусы";
 "Delete" = "Удалить";
 "Delete All" = "Удалить все";
 "Delete All Groups" = "Удалить все группы";
@@ -819,6 +824,7 @@
 "Detail Size" = "Размер деталей";
 "Developer Community" = "Сообщество разработчиков";
 "Device" = "Устройство";
+"Diagnostics" = "Диагностика";
 "Difference" = "Разница";
 "Diffuse BSDF" = "Диффузный BSDF";
 "Dimensions" = "Размеры";
@@ -862,6 +868,7 @@
 "Drag elsewhere" = "Перетащите в другое место";
 "Drag for a ruler; drag a ruler's line for an angle. " = "Проведите, чтобы создать линейку; потяните линию линейки, чтобы измерить угол. ";
 "Drag left or right" = "Перетащите влево или вправо";
+"Drag the Rotate View button to rotate the view, in every mode. Dragging the axis gizmo rotates it too. In Sculpt Mode a one-finger drag that starts off the mesh rotates the view; a drag on the mesh sculpts." = "Тяните кнопку «Повернуть вид», чтобы вращать вид, в любом режиме. Перетаскивание гизмо осей тоже вращает его. В режиме скульптинга перетаскивание одним пальцем, начатое вне меша, вращает вид; перетаскивание по мешу лепит.";
 "Drag the selection" = "Перетащить выделение";
 "Drag to place the copies" = "Перетащите, чтобы разместить копии";
 "Drag: Brush" = "Перетаскивание: кисть";
@@ -1069,12 +1076,14 @@
 "Features" = "Функции";
 "Features: %@ run: " = "Функции: запущено %@: ";
 "Feedback" = "Обратная связь";
+"Feet" = "Футы";
 "File" = "Файл";
 "File Format" = "Формат файла";
 "File Name" = "Имя файла";
 "File Type" = "Тип файла";
 "File ▸ Export ▸ glTF 2.0 (.glb/.gltf)" = "Файл ▸ Экспортировать ▸ glTF 2.0 (.glb/.gltf)";
 "File ▸ External Data ▸ Pack Resources" = "Файл ▸ Внешние данные ▸ Упаковать ресурсы";
+"File ▸ Import opens a VRM (.vrm) avatar, and File ▸ Export writes one. Export writes a model that was imported from a .vrm file." = "«Файл» ▸ «Импортировать» открывает аватар VRM (.vrm), а «Файл» ▸ «Экспортировать» записывает его. Экспортируется модель, импортированная из файла .vrm.";
 "File ▸ Import ▸ glTF 2.0 (.glb/.gltf)" = "Файл ▸ Импортировать ▸ glTF 2.0 (.glb/.gltf)";
 "File ▸ New ▸ General" = "Файл ▸ Создать ▸ Общее";
 "File ▸ New's startup file" = "Файл запуска из «Файл ▸ Создать»";
@@ -1229,6 +1238,7 @@
 "Height" = "Высота";
 "Help" = "Справка";
 "Help: a tour of the screen, feedback and bug reports" = "Справка: обзор экрана, отзывы и сообщения об ошибках";
+"Help: a tour of the screen, what is new, feedback and bug reports" = "Справка: обзор экрана, что нового, отзывы и сообщения об ошибках";
 "Hidden" = "Скрыто";
 "Hidden in the view layer — Show Hidden Objects (Alt+H) or the Outliner's eye brings it back" = "Скрыто в слое визуализации — вернуть можно через «Показать скрытые объекты» (Alt+H) или глаз в аутлайнере";
 "Hidden: its mesh reaches the app when it is shown" = "Скрыт: его меш придёт в приложение, когда объект будет показан";
@@ -1268,6 +1278,7 @@
 "Image to 3D Model…" = "Изображение в 3D-модель…";
 "Image/Sequence…" = "Изображение/секвенция…";
 "Immediate Children" = "Непосредственные потомки";
+"Imperial" = "Английская";
 "Import" = "Импортировать";
 "Import Alembic" = "Импортировать Alembic";
 "Import FBX" = "Импортировать FBX";
@@ -1275,6 +1286,7 @@
 "Import PLY" = "Импортировать PLY";
 "Import STL" = "Импортировать STL";
 "Import USD" = "Импорт USD";
+"Import VRM" = "Импорт VRM";
 "Import Wavefront OBJ" = "Импортировать Wavefront OBJ";
 "Import failed: " = "Импорт не удался: ";
 "Import glTF 2.0" = "Импорт glTF 2.0";
@@ -1289,7 +1301,9 @@
 "In Edit Mode Blender snaps to %@ before its Subdivision Surface" = "В режиме редактирования Blender привязывается к %@ до его «Подразделения поверхности»";
 "In Front" = "Спереди";
 "In Object Mode, Image to 3D turns a photo into a model." = "В объектном режиме «Изображение в 3D» превращает фото в модель.";
+"In the 3D Viewport a two-finger tap undoes and a three-finger tap redoes." = "В 3D-вьюпорте касание двумя пальцами отменяет действие, а касание тремя пальцами повторяет его.";
 "In-Betweens" = "Промежуточные";
+"Inches" = "Дюймы";
 "Include" = "Включить";
 "Include Active" = "Включая активный";
 "Include Cycles" = "Включить Cycles";
@@ -1397,6 +1411,7 @@
 "Keyframes Before" = "Пред. ключ. кадры";
 "Keying" = "Кеинг";
 "Keying Set" = "Набор ключей";
+"Kilometers" = "Километры";
 "Knife" = "Нож";
 "Knife (two taps, then Confirm)" = "Нож (два касания, затем «Подтвердить»)";
 "Knife Project" = "Разрезать по проекции";
@@ -1422,6 +1437,7 @@
 "Layout" = "Разметка";
 "Layout and Scripting" = "Разметка и скриптинг";
 "Layout is for modelling. Scripting is for Python: the Python Console, a terminal and the Text Editor." = "«Разметка» — для моделирования. «Скриптинг» — для Python: консоль Python, терминал и текстовый редактор.";
+"Layout is for modelling. UV Editing puts the UV Editor beside the 3D Viewport, Shading opens the Shader Editor under it and Animation the Dope Sheet. Scripting is for Python: the Python Console, a terminal and the Text Editor." = "«Разметка» — для моделирования. «Редактирование UV» ставит UV-редактор рядом с 3D-вьюпортом, «Шейдинг» открывает под ним редактор шейдеров, а «Анимация» — экспозиционный лист. «Скриптинг» — для Python: консоль Python, терминал и текстовый редактор.";
 "Layout tab" = "Вкладка «Разметка»";
 "Layout tabs" = "Вкладки разметки";
 "Left" = "Слева";
@@ -1649,7 +1665,10 @@
 "Meters" = "Метры";
 "Method" = "Метод";
 "Metric" = "Метрическая";
+"Micrometers" = "Микрометры";
 "Middle" = "Середина";
+"Miles" = "Мили";
+"Millimeters" = "Миллиметры";
 "Min" = "Мин.";
 "Minimize Stretch" = "Минимизировать растяжения";
 "Minimum " = "Минимум по ";
@@ -1685,6 +1704,7 @@
 "Monaco Python editor" = "Редактор Python Monaco";
 "Monkey" = "Обезьянка";
 "More" = "Больше";
+"More has Toggle Quad View, for four views of the scene at once, and Quick Favorites, for the commands you use most." = "В меню «Больше» есть «Переключить четырёхоконный вид» — четыре вида сцены сразу — и «Избранное» для команд, которыми вы пользуетесь чаще всего.";
 "Motion" = "Движение";
 "Motion Blur" = "Размытие движения";
 "Motion Tracking" = "Отслеживание движения";
@@ -1977,6 +1997,7 @@
 "Opens the Sidebar: the active object's numbers in Item, the tool's settings in Tool, " = "Открывает боковую панель: числа активного объекта — во вкладке «Элемент», настройки инструмента — в «Инструмент», ";
 "Opens the Sidebar: the active object's numbers in Item, the tool's settings in Tool, and the view's in View. Its × closes it again." = "Открывает боковую панель: числа активного объекта — во вкладке «Элемент», настройки инструмента — в «Инструмент», настройки вида — в «Вид». Кнопка × снова закрывает её.";
 "Opens this tour again, and is where to send feedback or report a bug." = "Снова открывает этот обзор; здесь же можно отправить отзыв или сообщить об ошибке.";
+"Opens this tour again, shows what is new, and is where to send feedback or report a bug." = "Снова открывает этот обзор, показывает, что нового, и позволяет отправить отзыв или сообщить об ошибке.";
 "Open…" = "Открыть…";
 "Operation" = "Операция";
 "Operation failed" = "Операция не удалась";
@@ -2126,6 +2147,7 @@
 "Power" = "Мощность";
 "Precision" = "Точность";
 "Preferences" = "Настройки";
+"Preferences sets what the Pencil's Double Tap and Squeeze do." = "В настройках задаётся, что делают двойное касание и сжатие Pencil.";
 "Preferences…" = "Настройки…";
 "Prefilter" = "Предв. фильтр";
 "Prefix" = "Префикс";
@@ -2164,6 +2186,7 @@
 "Properties ▸ Material ▸ Base Color" = "Свойства ▸ Материал ▸ Основной цвет";
 "Properties ▸ Modifiers ▸ Add Modifier ▸ Subdivision Surface" = "Свойства ▸ Модификаторы ▸ Добавить модификатор ▸ Подразделение поверхности";
 "Properties ▸ Object ▸ Location X" = "Свойства ▸ Объект ▸ Положение по X";
+"Properties ▸ Scene ▸ Units sets the Unit System, the Unit Scale and the Length unit. Lengths are shown in that unit, and a number you type is read in it: with Millimeters, typing 5 moves by 5 mm." = "«Свойства» ▸ «Сцена» ▸ «Единицы измерения» задаёт систему единиц, масштаб единиц и единицу длины. Длины показываются в этой единице, и введённое число читается в ней: с миллиметрами ввод 5 сдвигает на 5 мм.";
 "Proportional Editing" = "Пропорциональное редактирование";
 "Proportional Editing Falloff" = "Спад пропорционального редактирования";
 "Proportional Editing Objects" = "Пропорциональное редактирование объектов";
@@ -2192,6 +2215,7 @@
 "RNA controls require the real Blender backend. See the console if it could not be loaded." = "Элементы RNA требуют настоящего бэкенда Blender. Если его не удалось загрузить, см. консоль.";
 "RUNNING  " = "ИДЁТ     ";
 "Radial" = "Радиально";
+"Radians" = "Радианы";
 "Radius" = "Радиус";
 "Radius 1" = "Радиус 1";
 "Radius 2" = "Радиус 2";
@@ -2302,6 +2326,7 @@
 "Render Layers" = "Рендер-слои";
 "Render Method" = "Метод рендеринга";
 "Render Result" = "Результат рендеринга";
+"Render cancelled." = "Рендер отменён.";
 "Render saved: Renders/%@" = "Рендер сохранён: Renders/%@";
 "Render slot %@" = "Слот рендера %@";
 "Render the 3D Viewport" = "Отрендерить 3D-вьюпорт";
@@ -2545,6 +2570,7 @@
 "Separate Bones" = "Разделить кости";
 "Separate Bones needs a selected bone" = "«Разделить кости» требует выделенной кости";
 "Separate Mode" = "Режим отделения";
+"Separate Units" = "Разделять единицы";
 "Separate works on meshes here." = "«Отделить» здесь работает с мешами.";
 "Sequence Slide" = "Сдвинуть последовательность";
 "Sequencer" = "Секвенсор";
@@ -2839,6 +2865,7 @@
 "Tail" = "Конец";
 "Tap" = "Касание";
 "Tap Next to go on, or Skip to start; the ? button at the top brings the tour back." = "Нажмите «Далее», чтобы продолжить, или «Пропустить», чтобы начать работу; кнопка ? вверху снова откроет обзор.";
+"Tap a ball on the axis gizmo to look along that axis, or drag the gizmo to rotate the view. Drag the Rotate View button to rotate, the magnifier to zoom and the hand to move the view. Under them: Toggle Camera View, Perspective or Orthographic, and Frame All." = "Коснитесь шарика на гизмо осей, чтобы смотреть вдоль этой оси, или тяните гизмо, чтобы повернуть вид. Тяните кнопку «Повернуть вид» для вращения, лупу для масштаба, а руку — чтобы сдвинуть вид. Под ними: «Переключить вид из камеры», перспектива или ортогональ и «Кадрировать всё».";
 "Tap a ball on the axis gizmo to look along that axis. Drag the magnifier to zoom and the hand " = "Коснитесь шарика на гизмо осей, чтобы смотреть вдоль этой оси. Тяните лупу для масштаба, а руку — ";
 "Tap a ball on the axis gizmo to look along that axis. Drag the magnifier to zoom and the hand to move the view. Under them: Toggle Camera View, Perspective or Orthographic, and Frame All." = "Коснитесь шарика на гизмо осей, чтобы смотреть вдоль этой оси. Тяните лупу для масштаба, а руку — чтобы сдвинуть вид. Под ними: «Переключить вид из камеры», перспектива или ортогональ и «Кадрировать всё».";
 "Tap a bone, or one of its ends. Shift adds." = "Коснитесь кости или одного из её концов. Shift добавляет к выделению.";
@@ -2847,6 +2874,7 @@
 "Tap points on the mesh." = "Касайтесь точек на меше.";
 "Tap to place the 3D cursor; drag from it to move it." = "Коснитесь, чтобы поставить 3D-курсор; тяните от него, чтобы переместить.";
 "Tap to select. Drag to rotate the view, or to use the tool in hand. " = "Касание выделяет. Перетаскивание вращает вид или применяет текущий инструмент. ";
+"Tap to select. Drag to rotate the view, or to use the tool in hand. Two fingers move the view and a pinch zooms. A two-finger tap undoes and a three-finger tap redoes. In Sculpt Mode a drag on the mesh sculpts, and a drag that starts off the mesh rotates the view. With a trackpad or mouse, a right-click opens the context menu. With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, a number sets the amount, Return confirms and Esc cancels." = "Касание выделяет. Перетаскивание вращает вид или применяет текущий инструмент. Два пальца двигают вид, щипок масштабирует. Касание двумя пальцами отменяет действие, тремя — повторяет. В режиме скульптинга перетаскивание по мешу лепит, а перетаскивание, начатое вне меша, вращает вид. С трекпадом или мышью правый щелчок открывает контекстное меню. С клавиатурой G, R и S перемещают, вращают и масштабируют выделение: X, Y или Z фиксирует ось, число задаёт величину, Return подтверждает, Esc отменяет.";
 "Tap to select. Drag to rotate the view, or to use the tool in hand. Two fingers move the view and a pinch zooms. With a trackpad or mouse, a right-click opens the context menu. With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, a number sets the amount, Return confirms and Esc cancels." = "Касание выделяет. Перетаскивание вращает вид или применяет текущий инструмент. Два пальца двигают вид, щипок масштабирует. С трекпадом или мышью правый щелчок открывает контекстное меню. С клавиатурой G, R и S перемещают, вращают и масштабируют выделение: X, Y или Z фиксирует ось, число задаёт величину, Return подтверждает, Esc отменяет.";
 "Tap: Select" = "Касание: выделить";
 "Tap: Select %@" = "Касание: выделить %@";
@@ -2891,6 +2919,7 @@
 "The Shader Editor shows Blender's node tree: the simulator's stand-in has none" = "Редактор шейдеров показывает дерево нодов Blender: у замены в симуляторе его нет";
 "The Timeline's keys and markers are edited by Blender, " = "Ключи и маркеры временной шкалы правит Blender, ";
 "The Timeline's keys and markers are edited by Blender, which the simulator's stand-in does not have" = "Ключи и маркеры временной шкалы правит Blender, которого у заглушки в симуляторе нет";
+"The UV Editing tab opens the UV Editor beside the 3D Viewport, in Edit Mode. Select, move and pin UVs there; what you select shows in the 3D Viewport." = "Вкладка «Редактирование UV» открывает UV-редактор рядом с 3D-вьюпортом, в режиме редактирования. Там выделяют, перемещают и закрепляют UV; выделенное видно и в 3D-вьюпорте.";
 "The Video Sequencer edits Blender's strips: the simulator's stand-in has none" = "Видеоредактор изменяет дорожки Blender: в заменителе симулятора их нет";
 "The active material slot is empty" = "Активный слот материала пуст";
 "The active object" = "Активный объект";
@@ -2909,6 +2938,7 @@
 "The last Test All Features did not finish" = "Последняя «Проверить все функции» не завершилась";
 "The mask on a Multires level is not counted here" = "Маска на уровне мультиразрешения здесь не учитывается";
 "The mesh changed after the viewport last drew it. Select again." = "Меш изменился после последней отрисовки во вьюпорте. Выделите снова.";
+"The newest features, a card each, and how to use them. Tap Next to go on, or Skip to close; ? ▸ What's New brings this back." = "Новейшие функции, по карточке на каждую, и как ими пользоваться. Коснитесь «След.», чтобы продолжить, или «Пропустить», чтобы закрыть; ? ▸ «Что нового» откроет это снова.";
 "The orientation, the pivot point, snapping and proportional editing, in one button. " = "Ориентация, центр трансформации, привязка и пропорциональное редактирование — в одной кнопке. ";
 "The orientation, the pivot point, snapping and proportional editing, in one button. What is turned on shows in orange." = "Ориентация, центр трансформации, привязка и пропорциональное редактирование — в одной кнопке. Включённое показано оранжевым.";
 "The picture's own depth as a relief, with the photo at full sharpness. Best seen from the front. A few seconds." = "Собственная глубина изображения в виде рельефа, фото — в полной резкости. Лучше всего смотрится спереди. Несколько секунд.";
@@ -2925,6 +2955,7 @@
 "The selection changed while %@ ran, so nothing was changed." = "Выделение изменилось, пока выполнялся %@, поэтому ничего не изменено.";
 "The selection did not change." = "Выделение не изменилось.";
 "The server answered %@." = "Сервер ответил: %@.";
+"The settings of the scene and the active object, by the tabs down its left side: Render, Output, Scene and World, then Object, Modifiers, Constraints, Data and Material. Tap a tab to open it. Scene holds Units: lengths are shown, and typed, in the unit set there." = "Настройки сцены и активного объекта по вкладкам слева: «Рендер», «Вывод», «Сцена» и «Мир», затем «Объект», «Модификаторы», «Ограничители», «Данные» и «Материал». Коснитесь вкладки, чтобы открыть её. В «Сцене» находятся единицы измерения: длины показываются и вводятся в выбранной там единице.";
 "The simulator draws the mesh without this modifier: Blender on a device builds it" = "Симулятор рисует меш без этого модификатора: его строит Blender на устройстве";
 "The stroke could not be written into Blender." = "Не удалось записать штрих в Blender.";
 "The view layer is not used for rendering, so the picture is empty. Turn on Output ▸ View Layer ▸ Use for Rendering." = "Слой визуализации не используется для рендера, поэтому картинка пуста. Включите Вывод ▸ Слой визуализации ▸ Использовать для рендера.";
@@ -2956,6 +2987,7 @@
 "This scene has no camera. Add ▸ Camera, then Render Animation." = "В этой сцене нет камеры. «Добавить ▸ Камера», затем «Рендеринг анимации».";
 "This scene needs more memory than iPadOS gives Blender Local " = "Этой сцене нужно больше памяти, чем iPadOS выделяет Blender Local ";
 "This scene needs more memory than iPadOS gives Blender Local for Cycles on the GPU. A lower Resolution %, smaller textures, Cycles on the CPU, or Eevee needs less." = "Этой сцене нужно больше памяти, чем iPadOS выделяет Blender Local для Cycles на GPU. Меньше памяти потребуют меньшее значение «Разрешение %», текстуры поменьше, Cycles на CPU или Eevee.";
+"Thousandth of an Inch" = "Тысячная дюйма";
 "Threshold" = "Порог";
 "Time Limit" = "Ограничение времени";
 "Time Offset" = "Сдвиг времени";
@@ -2984,6 +3016,7 @@
 "Toggle Node Mute" = "Включить/выключить ноду";
 "Toggle Pose Mode" = "Переключить режим позы";
 "Toggle Quad View" = "Переключить четырёхоконный вид";
+"Toggle Quad View and Quick Favorites" = "Четырёхоконный вид и избранное";
 "Toggle Select" = "Переключить выделение";
 "Toggle Selection" = "Переключить выделение";
 "Toggle Shading Type" = "Переключить тип шейдинга";
@@ -3091,6 +3124,7 @@
 "Undo History" = "История действий";
 "Undo and Redo" = "Отменить и повторить";
 "Undo and Redo, and beside them what the last command did." = "«Отменить» и «Повторить», а рядом — что сделала последняя команда.";
+"Undo and redo with a tap" = "Отмена и повтор касанием";
 "Undo: %@" = "Отменить: %@";
 "Unfold" = "Развернуть";
 "Ungrouped Vertices" = "Несгруппированные вершины";
@@ -3138,6 +3172,8 @@
 "User Orthographic" = "Пользовательская ортогональ";
 "User Perspective" = "Пользовательская перспектива";
 "V (Y) Axis" = "Ось V (Y)";
+"VRM avatars" = "Аватары VRM";
+"VRM export failed. It writes a model that was imported from a .vrm file: import one, edit it, then export. See the console for the error." = "Не удалось экспортировать VRM. Экспортируется модель, импортированная из файла .vrm: импортируйте её, отредактируйте, затем экспортируйте. Ошибка показана в консоли.";
 "Value" = "Значение";
 "Vector" = "Вектор";
 "Version" = "Версия";
@@ -3246,6 +3282,7 @@
 "What is running; q quits" = "Что выполняется; q — выход";
 "What is turned on shows in orange." = "Включённое показано оранжевым.";
 "What was typed before" = "Что вводилось раньше";
+"What's New" = "Что нового";
 "When the row is too long, swipe it sideways." = "Если строка слишком длинная, листайте её вбок.";
 "Where the active object is" = "Где находится активный объект";
 "Which folder this is" = "Какая это папка";
@@ -3257,6 +3294,7 @@
 "Wire" = "Проволока";
 "Wireframe" = "Каркас";
 "With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, " = "С клавиатурой G, R и S перемещают, вращают и масштабируют выделение: X, Y или Z фиксирует ось, ";
+"With an armature active, the Mode menu has Edit Mode for its bones and Pose Mode to pose them." = "Когда активна арматура, в меню «Режим» есть режим редактирования для её костей и режим позы для позирования.";
 "Word Spacing" = "Интервал между словами";
 "Word Wrap: off" = "Перенос строк: выкл.";
 "Word Wrap: on" = "Перенос строк: вкл.";

@@ -9,6 +9,8 @@ struct BlenderLocalApp: App {
         BpyPrewarm.start()
         Translation.load()
         LaunchTrace.mark("translations loaded")
+        // iPadOS's own report of a launch that crashed, into the app's folder.
+        CrashReports.start()
     }
 
     var body: some Scene {

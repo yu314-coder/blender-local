@@ -274,6 +274,48 @@ public enum BlenderUnits {
         return asString(value, prec: prec, variableWidth: variableWidth, usys, unit: main)
     }
 
+    /// The scene's units as the mirror last read them, for the number fields
+    /// (`NumberFieldUnit.meters`), which have no scene to ask.
+    nonisolated(unsafe) public static var current = UnitSettings.factory
+
+    /// The unit a bare number typed into a length field is in, as a length
+    /// in Blender units: the scene's Length unit, or the system's base
+    /// (meters, feet) with Adaptive; 1 with no unit system. Blender reads
+    /// "5" in a scene set to Millimeters as 5 mm (`bUnit_ReplaceString`'s
+    /// default unit), and divides by Unit Scale.
+    public static func typedLengthFactor(_ settings: UnitSettings) -> Double {
+        guard settings.system != .none, let usys = collection(settings.system, .length) else { return 1 }
+        let unit = usys.units[preferredIndex(.length, settings, usys) ?? usys.base]
+        let scale = Double(settings.scaleLength)
+        return unit.scalar / (scale > 0 ? scale : 1)
+    }
+
+    /// A typed length as Blender units: "5", "5mm", "2.5 cm", "3'", "1,5 m".
+    /// A unit of either system is taken as written; a bare number is in the
+    /// scene's unit (`typedLengthFactor`). Nil when it is not a number.
+    public static func parseLength(_ text: String, settings: UnitSettings) -> Double? {
+        let cleaned = text.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespacesAndNewlines)
+        let names: [(String, Double)] = (metricLength.units + imperialLength.units).map { ($0.short, $0.scalar) }
+            + [("um", 0.000001), ("ft", Double(Float(0.3048))), ("in", Double(Float(0.0254)))]
+        if settings.system != .none {
+            // The longest suffix first: "mm" before "m", "dam" before "m".
+            for (name, scalar) in names.sorted(by: { $0.0.count > $1.0.count }) where cleaned.hasSuffix(name) {
+                let head = cleaned.dropLast(name.count).trimmingCharacters(in: .whitespaces)
+                guard let number = Double(head), number.isFinite else { continue }
+                let scale = Double(settings.scaleLength)
+                return number * scalar / (scale > 0 ? scale : 1)
+            }
+        }
+        guard let number = Double(cleaned), number.isFinite else { return nil }
+        return number * typedLengthFactor(settings)
+    }
+
+    /// A length as a field shows it with the scene's units: "2 mm",
+    /// "0.5 m", "1' 6\"" with Separate Units.
+    public static func fieldLength(_ value: Double, settings: UnitSettings) -> String {
+        string(value, prec: 5, kind: .length, settings: settings)
+    }
+
     /// The precision Edit Mode's Edge Length and Face Area use without a
     /// unit system: proportionate to the grid (`conv_float` in
     /// `DRW_text_edit_mesh_measure_stats`), for `String(format:)`.

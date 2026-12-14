@@ -498,6 +498,9 @@ extension MetalViewportView.Coordinator {
         let free = input.constraint.freeAxes
         switch input.mode {
         case .translate:
+            // A typed distance is in the scene's Length unit, as Blender
+            // reads it: 5 is 5 mm with Millimeters.
+            let values = values.map { $0 * BlenderUnits.typedLengthFactor(BlenderUnits.current) }
             var d = SIMD3<Float>.zero
             if input.constraint == .none {
                 d = SIMD3(Float(values[0]), Float(values[1]), Float(values[2]))

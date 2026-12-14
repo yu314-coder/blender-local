@@ -48,13 +48,21 @@ struct ConsoleTerminalView: UIViewRepresentable {
         coordinator.parent = self
         coordinator.apply(fontSize: fontSize)
         coordinator.sync()
+        // Never from inside the update: a change of first responder here makes
+        // SwiftUI update its graph while it is updating it, which on an iPad
+        // with the on-screen keyboard never ends (the app hung, then was
+        // closed, on every Commands row; crash logs of December 11).
         if focusRequest != coordinator.lastFocusRequest {
             coordinator.lastFocusRequest = focusRequest
-            coordinator.focus()
+            DispatchQueue.main.async { [weak coordinator] in coordinator?.focus() }
         }
         if typeRequest.id != coordinator.lastTypeRequest {
             coordinator.lastTypeRequest = typeRequest.id
-            coordinator.type(typeRequest.text)
+            let text = typeRequest.text
+            // After the Commands menu has closed and given focus back.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak coordinator] in
+                coordinator?.type(text)
+            }
         }
     }
 
@@ -199,21 +207,21 @@ struct ConsoleTerminalView: UIViewRepresentable {
             tap.delegate = self
             terminal.addGestureRecognizer(tap)
             focusTap = tap
-            // Scrolling takes two fingers so that one finger can select, as in
-            // BenchCode. A trackpad's two-finger scroll is not touches, and
-            // scrolls either way.
-            terminal.panGestureRecognizer.minimumNumberOfTouches = 2
+            // One finger scrolls, as everywhere else on an iPad: the scroll
+            // view's own pan, with its momentum. Selecting took that finger
+            // before and left scrolling to two (the user, December 12: "cannot
+            // drag up and down smoothly"). A selection now starts with a short
+            // hold, then the drag; SwiftTerm's own longer press gives way to it.
+            terminal.panGestureRecognizer.minimumNumberOfTouches = 1
             terminal.panGestureRecognizer.maximumNumberOfTouches = 2
-            let drag = UIPanGestureRecognizer(target: self, action: #selector(dragSelect(_:)))
-            drag.minimumNumberOfTouches = 1
-            drag.maximumNumberOfTouches = 1
-            drag.delegate = self
-            terminal.addGestureRecognizer(drag)
-            for recognizer in terminal.gestureRecognizers ?? [] {
-                if let press = recognizer as? UILongPressGestureRecognizer, press.minimumPressDuration >= 0.6 {
-                    press.minimumPressDuration = 0.5
-                }
+            for recognizer in terminal.gestureRecognizers ?? [] where recognizer is UILongPressGestureRecognizer {
+                recognizer.isEnabled = false
             }
+            let hold = UILongPressGestureRecognizer(target: self, action: #selector(dragSelect(_:)))
+            hold.minimumPressDuration = 0.3
+            hold.allowableMovement = 12
+            hold.delegate = self
+            terminal.addGestureRecognizer(hold)
             terminal.addInteraction(UIPointerInteraction(delegate: self))
         }
 
@@ -243,8 +251,10 @@ struct ConsoleTerminalView: UIViewRepresentable {
         /// something is half typed, then the text, then Return, each its own
         /// write, so the text is not taken for a paste.
         func type(_ text: String) {
-            guard !parent.session.isRunning else { return }
-            focus()
+            guard !parent.session.isRunning, let terminal else { return }
+            // Focus only if it has none: taking it away and back is for a
+            // keyboard that went missing, not for every command.
+            if !terminal.isFirstResponder { _ = terminal.becomeFirstResponder() }
             if !editor.input.isEmpty { receive([0x03]) }
             receive(Array(text.utf8))
             receive([0x0d])
@@ -493,21 +503,30 @@ struct ConsoleTerminalView: UIViewRepresentable {
         // MARK: Gestures and pointer
 
         @objc private func focusFromTap() { focus() }
+        private var selectStart = CGPoint.zero
 
         /// One finger drags out a selection at once, instead of after a long
         /// press. SwiftTerm has no public way to start one, so this drives its
         /// own handlers the way BenchCode does: a double tap seeds a selection
         /// where the finger went down, and the pan handler extends it.
-        @objc private func dragSelect(_ g: UIPanGestureRecognizer) {
+        @objc private func dragSelect(_ g: UILongPressGestureRecognizer) {
             guard let terminal else { return }
             let location = g.location(in: terminal)
+            if g.state == .began {
+                selectStart = location
+                // The hold has the finger now: the scroll in hand lets go.
+                terminal.panGestureRecognizer.isEnabled = false
+                terminal.panGestureRecognizer.isEnabled = true
+                UISelectionFeedbackGenerator().selectionChanged()
+            }
+            let moved = CGPoint(x: location.x - selectStart.x, y: location.y - selectStart.y)
             let panSelector = NSSelectorFromString("panSelectionHandler:")
             func pan(_ state: UIGestureRecognizer.State) {
                 guard terminal.responds(to: panSelector) else { return }
                 let fake = ForcedStatePanRecognizer()
                 fake.attached = terminal
                 fake.fakeLocation = location
-                fake.fakeTranslation = state == .began ? .zero : g.translation(in: terminal)
+                fake.fakeTranslation = state == .began ? .zero : moved
                 fake.fakeState = state
                 _ = terminal.perform(panSelector, with: fake)
             }
@@ -535,8 +554,8 @@ struct ConsoleTerminalView: UIViewRepresentable {
 
         func gestureRecognizer(_ g: UIGestureRecognizer,
                                shouldRequireFailureOf other: UIGestureRecognizer) -> Bool {
-            // A touch that turns into a press or a drag is a selection, not a
-            // request for the keyboard.
+            // A touch that turns into a hold or a drag is a selection or a
+            // scroll, not a request for the keyboard.
             g === focusTap && (other is UILongPressGestureRecognizer || other is UIPanGestureRecognizer)
         }
 

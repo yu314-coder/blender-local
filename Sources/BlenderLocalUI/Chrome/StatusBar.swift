@@ -7,8 +7,8 @@ struct StatusBar: View {
     static let versionString: String = {
         let info = Bundle.main.infoDictionary
         let short = info?["CFBundleShortVersionString"] as? String ?? "1.0"
-        let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "\(short) (\(build))"
+        // The version only: the build number stays out of the interface.
+        return short
     }()
 
     var scene: BKScene

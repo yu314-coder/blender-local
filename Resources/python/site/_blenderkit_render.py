@@ -503,6 +503,10 @@ def render_animation(base, video=False, frames=None, cancel=None, result=None):
                 os.remove(path)
             except Exception:                       # noqa: BLE001
                 pass
+        # Cancel is Blender's break as well as the file: a break stops the
+        # frame in hand, and no frame handler runs for it.
+        if cancel and os.path.exists(cancel):
+            state['cancelled'] = True
         _write(result, json.dumps({
             'kind': kind, 'path': path, 'frames': state['done'], 'total': total,
             'cancelled': state['cancelled'], 'last': state['last'],

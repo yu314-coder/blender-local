@@ -44,6 +44,7 @@ struct ConsoleTerminalPane: View {
         ]),
         ("Help", [
             Row(command: "help", says: "Every command, by topic"),
+            Row(command: "viewport", says: "Everything about the 3D Viewport, as text to copy"),
             Row(command: "history", says: "What was typed before"),
             Row(command: "clear", says: "A clean screen"),
         ]),
@@ -66,8 +67,21 @@ struct ConsoleTerminalPane: View {
                                 typeRequest: typeRequest,
                                 fontSize: fontSize,
                                 onSize: { columns, rows in size = "\(columns)×\(rows)" })
+                // Room at the sides: the first column sat on the pane's edge.
+                .padding(.leading, 10)
+                .padding(.trailing, 4)
+                .padding(.top, 6)
         }
         .background(Self.background)
+        #if DEBUG
+        // `-console-run <command>`: typed and run once the terminal is up.
+        .task {
+            let args = ProcessInfo.processInfo.arguments
+            guard let i = args.firstIndex(of: "-console-run"), i + 1 < args.count else { return }
+            try? await Task.sleep(for: .seconds(8))
+            typeRequest = ConsoleTypeRequest(id: typeRequest.id + 1, text: args[i + 1])
+        }
+        #endif
     }
 
     @State private var headerWidth: CGFloat = 0
@@ -111,6 +125,9 @@ struct ConsoleTerminalPane: View {
             Spacer(minLength: 8)
             HStack(spacing: 6) {
                 commandsMenu
+                // Stop is there while something runs, not greyed beside the
+                // other buttons the rest of the time.
+                if session.isRunning {
                 Button { session.stopScript() } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "xmark.octagon.fill")
@@ -132,8 +149,7 @@ struct ConsoleTerminalPane: View {
                 }
                 .buttonStyle(.plain)
                 .hoverEffect(.highlight)
-                .disabled(!session.isRunning)
-                .opacity(session.isRunning ? 1 : 0.45)
+                }
 
                 stripButton("doc.on.doc", label: "Copy Console") {
                     UIPasteboard.general.string = ConsoleTranscript.plainText(session.console)

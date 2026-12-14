@@ -27,7 +27,12 @@ public enum NumberFieldUnit: Sendable {
     public func format(_ value: Float) -> String {
         switch self {
         case .none:    return String(format: "%.3f", value)
-        case .meters:  return String(format: "%.3f m", value)
+        case .meters:
+            // The scene's own units once they are not Blender's factory
+            // Metric, 1.0, Meters: "2 mm", "1' 6\"", or a bare number.
+            let units = BlenderUnits.current
+            if units == UnitSettings.factory || !Self.followsScene(units) { return String(format: "%.3f m", value) }
+            return BlenderUnits.fieldLength(Double(value), settings: units)
         case .degrees: return String(format: "%.1f°", value * 180 / .pi)
         case .percent: return String(format: "%.0f%%", value * 100)
         case .count:   return String(Int(value.rounded()))
@@ -50,6 +55,9 @@ public enum NumberFieldUnit: Sendable {
         // Six significant digits, not `plain`'s four places, which would
         // round the distance being edited.
         case .fineMeters, .fine: return String(format: "%g", Double(value))
+        case .meters:
+            let factor = Self.followsScene(BlenderUnits.current) ? BlenderUnits.typedLengthFactor(BlenderUnits.current) : 1
+            return factor == 1 ? Self.plain(value) : String(format: "%.6g", Double(value) / factor)
         default:       return Self.plain(value)
         }
     }
@@ -58,6 +66,9 @@ public enum NumberFieldUnit: Sendable {
     /// for a decimal point, or stray spaces all accepted. Nil when it is not
     /// a number, so the field keeps what it had rather than reading as zero.
     public func typed(_ text: String) -> Float? {
+        if case .meters = self, Self.followsScene(BlenderUnits.current) {
+            return BlenderUnits.parseLength(text, settings: BlenderUnits.current).map { Float($0) }
+        }
         var cleaned = text.replacingOccurrences(of: ",", with: ".")
         if case .pixels = self { cleaned = cleaned.replacingOccurrences(of: "px", with: "") }
         cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: " \t\n°%m"))
@@ -68,6 +79,14 @@ public enum NumberFieldUnit: Sendable {
         case .count, .pixels: return number.rounded()
         default:       return number
         }
+    }
+
+    /// Whether a length field reads and writes in the scene's units: when
+    /// they differ from the factory's in what a length is written with.
+    static func followsScene(_ units: UnitSettings) -> Bool {
+        let factory = UnitSettings.factory
+        return units.system != factory.system || units.scaleLength != factory.scaleLength
+            || units.lengthUnit != factory.lengthUnit || units.separate != factory.separate
     }
 
     /// Six places, with the zeros past the third dropped.

@@ -178,6 +178,12 @@ struct ViewportNavButtons: View {
 
     var body: some View {
         VStack(spacing: 8) {
+            // Blender turns the view with the middle button and has no
+            // button for it. A finger has neither, and with a brush in hand
+            // its drag on the mesh is the stroke: close in on a sculpt there
+            // was nothing off the mesh to drag (GitHub issue 12).
+            DragNavButton(icon: "rotate.3d", label: "Rotate View", tap: nil,
+                          drag: { d in camera.orbitDrag(dx: Float(d.width) * 0.008, dy: Float(d.height) * 0.008) })
             DragNavButton(icon: "plus.magnifyingglass", label: "Zoom",
                           tap: { camera.dolly(factor: 0.8) },
                           drag: { d in camera.dolly(factor: Float(exp(Double(d.height) * 0.01))) })

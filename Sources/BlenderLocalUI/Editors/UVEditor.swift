@@ -16,6 +16,17 @@ struct UVEditor: View {
     var bridge: BpyBridge?
     /// Closes the editor where it is docked; nil where it cannot be closed.
     var close: (() -> Void)? = nil
+    /// Switches the active object to Edit Mode, where the UVs are selected
+    /// and moved; nil where the editor cannot ask for it.
+    var enterEdit: (() -> Void)? = nil
+
+    /// The read-only layout's zoom and pan (a pinch and a drag), which the
+    /// Edit Mode canvas has too: a tester on the tab in Object Mode found the
+    /// layout would not move (2026-12-11).
+    @State private var zoom: CGFloat = 1
+    @State private var pinch: CGFloat = 1
+    @State private var pan: CGSize = .zero
+    @State private var drag: CGSize = .zero
 
     var body: some View {
         VStack(spacing: 0) {
@@ -53,6 +64,19 @@ struct UVEditor: View {
             // of every mesh Edit Mode would open. Which a row will do is not
             // visible anywhere else.
             Text(scope).font(BTheme.Font.ui(10)).foregroundStyle(BTheme.textDim)
+
+            // Selecting and moving UVs happens in Edit Mode; in Object Mode
+            // this is a picture of the layout, which nothing said.
+            if let enterEdit, session.usesRealBlender, scene.mode == .object,
+               scene.active?.hasEditMode == true {
+                Button(action: enterEdit) {
+                    Text("Edit Mode").font(BTheme.Font.ui(11)).foregroundStyle(Color.white)
+                        .padding(.horizontal, 10).frame(height: 24)
+                        .background(BTheme.select, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Selects and moves UVs")
+            }
 
             Spacer()
             if let close {
@@ -108,9 +132,10 @@ struct UVEditor: View {
     private func layout(for obj: BKObject) -> some View {
         GeometryReader { geo in
             // Blender keeps the UV square square, whatever the editor's shape.
-            let side = min(geo.size.width, geo.size.height) - 32
-            let originX = (geo.size.width - side) / 2
-            let originY = (geo.size.height - side) / 2
+            let scale = min(max(zoom * pinch, 0.25), 32)
+            let side = (min(geo.size.width, geo.size.height) - 32) * scale
+            let originX = (geo.size.width - side) / 2 + pan.width + drag.width
+            let originY = (geo.size.height - side) / 2 + pan.height + drag.height
 
             Canvas { context, _ in
                 let square = CGRect(x: originX, y: originY, width: side, height: side)
@@ -136,6 +161,32 @@ struct UVEditor: View {
                                lineWidth: 0.8)
                 // Blender's theme colour for a seam (Edge Seam, #DB2512).
                 context.stroke(paths.seams, with: .color(Color(hex: 0xDB2512)), lineWidth: 1.6)
+            }
+            .contentShape(Rectangle())
+            .clipped()
+            .gesture(
+                DragGesture(minimumDistance: 4)
+                    .onChanged { drag = $0.translation }
+                    .onEnded { value in
+                        pan.width += value.translation.width
+                        pan.height += value.translation.height
+                        drag = .zero
+                    }
+                    .simultaneously(with: MagnifyGesture()
+                        .onChanged { pinch = $0.magnification }
+                        .onEnded { value in
+                            zoom = min(max(zoom * value.magnification, 0.25), 32)
+                            pinch = 1
+                        })
+            )
+            // A double tap frames the layout again.
+            .onTapGesture(count: 2) { zoom = 1; pan = .zero }
+            .overlay(alignment: .bottomLeading) {
+                if enterEdit != nil, scene.mode == .object {
+                    Text("Object Mode shows the layout. Edit Mode selects and moves UVs.")
+                        .font(BTheme.Font.ui(10)).foregroundStyle(BTheme.textDim)
+                        .padding(8)
+                }
             }
         }
     }

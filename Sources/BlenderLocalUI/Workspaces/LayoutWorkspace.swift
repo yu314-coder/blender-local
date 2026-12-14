@@ -24,6 +24,8 @@ struct LayoutWorkspace: View {
     /// in Edit Mode, as its UV Editing workspace has them.
     var uvTab: Bool = false
     var leaveShading: () -> Void = {}
+    /// The UV Editing tab asked for Edit Mode while a script ran.
+    @State private var uvTabWaits = false
     /// The viewport shading the Shading tab found, put back when it is left.
     @State private var shadingBeforeTab: ViewportShading?
     /// The workspace's whole height, for the share a tab's editor takes.
@@ -394,7 +396,8 @@ struct LayoutWorkspace: View {
                 // Blender's UV Editing workspace: the UV Editor on the left,
                 // the 3D View on the right. On an iPhone it is under the view.
                 if uvTab && !compact {
-                    UVEditor(scene: scene, session: session, bridge: bridge, close: leaveShading)
+                    UVEditor(scene: scene, session: session, bridge: bridge, close: leaveShading,
+                             enterEdit: { setEditing(true) })
                         .frame(maxWidth: .infinity)
                     BEditorDivider(.vertical)
                 }
@@ -673,7 +676,8 @@ struct LayoutWorkspace: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if uvTab && compact {
-                UVEditor(scene: scene, session: session, bridge: bridge, close: leaveShading)
+                UVEditor(scene: scene, session: session, bridge: bridge, close: leaveShading,
+                             enterEdit: { setEditing(true) })
                     .frame(height: tabEditorHeight)
             }
             if showsSequencer {
@@ -699,12 +703,16 @@ struct LayoutWorkspace: View {
         // Blender's Animation workspace opens on the Dope Sheet.
         .onChange(of: animationTab) { _, on in if on { animationEditorKind = .dopeSheet } }
         // Blender's UV Editing workspace opens in Edit Mode.
-        .onChange(of: uvTab, initial: true) { _, on in
-            if on, scene.mode == .object, scene.active?.hasEditMode == true, session.usesRealBlender,
-               !session.isRunning {
-                setEditing(true)
-            }
-        }
+        .onChange(of: uvTab, initial: true) { _, on in if on { enterEditForUVTab() } }
+        // And when the tab was opened before there was anything to edit: at
+        // launch, before Blender had answered, with nothing selected, or
+        // while a script that makes the object ran. The tab then stayed in
+        // Object Mode, where the UV Editor is a picture (a tester's report,
+        // 2026-12-11). On a child view: one more .onChange on this body and
+        // the type checker gives up.
+        .background(UVTabEditWatch(active: scene.activeID, real: session.usesRealBlender,
+                                   running: session.isRunning, on: uvTab, waits: uvTabWaits,
+                                   enter: enterEditForUVTab))
         .sheet(isPresented: Binding(get: { panel != nil }, set: { if !$0 { panel = nil } }),
                onDismiss: { renderOpening = nil }) {
             NavigationStack {
@@ -3251,6 +3259,11 @@ struct LayoutWorkspace: View {
                         } else if editing {
                             selectMenu
                             meshMenu
+                            // Blender's Edit Mode header ends with UV
+                            // (`VIEW3D_MT_uv_map`). It stood in the branch
+                            // below, which Edit Mode never reaches, so only
+                            // the U key opened it.
+                            if editingMesh { uvMenu }
                         } else if sculptingInBlender {
                             // Blender's sculpt header: the brush and its
                             // settings, then Dyntopo, Remesh, Multires, Mask
@@ -3279,10 +3292,6 @@ struct LayoutWorkspace: View {
                             // app's: its rows run without entering Edit Mode.
                             if scene.mode == .object { objectMenu }
                             meshMenu
-                            // Blender's Edit Mode header ends with UV
-                            // (`VIEW3D_MT_uv_map`), which only the U key
-                            // opened here.
-                            if editingMesh { uvMenu }
                             // The brushes, in the modes that have them.
                             if scene.mode != .object { sculptMenu }
                             if scene.mode == .texturePaint { TexturePaintHeader(scene: scene, tool: tool) }
@@ -4235,6 +4244,18 @@ struct LayoutWorkspace: View {
         }
     }
 
+    /// Blender's UV Editing workspace is an Edit Mode workspace.
+    private func enterEditForUVTab() {
+        guard scene.mode == .object, scene.active?.hasEditMode == true, session.usesRealBlender else {
+            uvTabWaits = false
+            return
+        }
+        // Asked for during a run: done when the run is over, and only then,
+        // so Object Mode chosen on the tab is not undone by the next run.
+        uvTabWaits = session.isRunning
+        if !session.isRunning { setEditing(true) }
+    }
+
     /// Blender's toolbar's Loop Cut and Knife: tools, not actions — with one
     /// in hand a tap (or a pointer over an edge) shows the ring a loop cut
     /// will cross, or adds a point to the knife's path (CutToolInput.swift).
@@ -4472,11 +4493,16 @@ struct LayoutWorkspace: View {
                 Button("Image to 3D Model…", systemImage: "photo.artframe") { panel = "Image to 3D Model" }
                 Divider()
             }
-            ForEach(PrimitiveKind.allCases) { kind in
-                Button(kind.displayName, systemImage: kind.icon) {
-                    bridge?.perform(LastOperator.add(kind, at: scene.cursor))
+            // Blender's Add menu opens on Mesh, with the primitives under it
+            // (VIEW3D_MT_add); flat, a tester looked for "Mesh" and found
+            // none (2026-12-11).
+            Menu {
+                ForEach(PrimitiveKind.allCases) { kind in
+                    Button(kind.displayName, systemImage: kind.icon) {
+                        bridge?.perform(LastOperator.add(kind, at: scene.cursor))
+                    }
                 }
-            }
+            } label: { Label("Mesh", systemImage: "cube") }
             ObjectAddItems(add: { bridge?.add($0, at: scene.cursor, view: camera) },
                            addImage: session.usesRealBlender ? { imageRequest = $0 } : nil)
         } label: { menuLabel("Add", icon: "plus") }
@@ -6569,9 +6595,30 @@ struct ViewportInfoRow: View {
         case _ where scene.mode == .sculpt && tool.sculptGesture != nil:
             hints = [Hint(gesture: "Drag", action: tool.label)]
         case _ where scene.mode == .sculpt:
-            hints = [Hint(gesture: "Drag", action: "Sculpt")]
+            // A finger's drag that starts off the mesh turns the view
+            // (`brushOrbit`); nothing said so (GitHub issue 12).
+            hints = [Hint(gesture: "Drag", action: "Sculpt"), Hint(gesture: "Drag elsewhere", action: "Rotate View")]
         default:       hints = [Hint(gesture: "Tap", action: select), Hint(gesture: "Drag", action: "Rotate View")]
         }
         return hints + [Hint(gesture: "Two fingers", action: "Move View"), Hint(gesture: "Pinch", action: "Zoom")]
+    }
+}
+
+
+/// Calls `enter` when what the UV Editing tab waits on changes: the active
+/// object, Blender's backend coming up, a script's run ending.
+private struct UVTabEditWatch: View {
+    let active: UUID?
+    let real: Bool
+    let running: Bool
+    let on: Bool
+    let waits: Bool
+    let enter: () -> Void
+
+    var body: some View {
+        Color.clear
+            .onChange(of: active) { _, _ in if on { enter() } }
+            .onChange(of: real) { _, now in if on, now { enter() } }
+            .onChange(of: running) { _, now in if on, !now, waits { enter() } }
     }
 }

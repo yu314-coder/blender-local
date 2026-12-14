@@ -1,3 +1,5 @@
+import MetricKit
+import UIKit
 import Foundation
 import Metal
 import os
@@ -63,11 +65,29 @@ public enum CyclesMemory {
     /// render peaked 1,852 MB at 768 and 1,482 MB at 384, in 13.8 s and 11.5 s.
     public static let leanBytes: UInt64 = 384 << 20
 
+    /// The lean ceiling for a process budget. The 384 MB above was measured on
+    /// scenes of a cube or a plane, where a path ends in a bounce or two. On
+    /// twelve glass, metal and glossy heads at 1920×1080 (2026-12-13, desktop
+    /// 5.2.1 on the M4, the share set the same way) it held Cycles to about
+    /// one million path states against the four million it asks for: 1,024
+    /// samples with Noise Threshold took 130–150 s, and 52–94 s with the four
+    /// million (1.5 GB of states), for a peak 1.1 GB higher (2.8 GB against
+    /// 1.7 GB). Twice and four times that many states gained little more and
+    /// peaked at 4.3 GB and 7.3 GB. So an iPad whose budget has the room
+    /// gets the four million; an 8 GB iPad, whose budget is about 5 GB and
+    /// which a 1080p render once ended the app on, keeps the lean 384 MB.
+    public static func leanBytes(budget: UInt64) -> UInt64 {
+        let gb: UInt64 = 1 << 30
+        if budget >= 15 * gb / 2 { return 1536 << 20 }
+        if budget >= 6 * gb { return 768 << 20 }
+        return leanBytes
+    }
+
     /// The shares this launch uses: `lean` first, `full` (a quarter of the
     /// budget) once a scene has needed more.
     public static func shares(budget: UInt64, workingSet: UInt64) -> (lean: Int, full: Int)? {
         guard let full = workingSetPercent(budget: budget, workingSet: workingSet) else { return nil }
-        let leanBudget = min(budget, UInt64(Double(leanBytes) / budgetShare))
+        let leanBudget = min(budget, UInt64(Double(leanBytes(budget: budget)) / budgetShare))
         let lean = workingSetPercent(budget: leanBudget, workingSet: workingSet) ?? full
         return (min(lean, full), full)
     }
@@ -154,5 +174,83 @@ public enum RenderInterrupted {
         "Blender Local closed during the last render (\(what.isEmpty ? "unknown engine" : what)). "
             + "iPadOS closes an app that runs out of memory: a lower Resolution %, fewer samples, "
             + "Eevee, or Cycles on the CPU needs less."
+    }
+}
+
+/// What iPadOS itself recorded about a launch that ended badly, kept where
+/// its owner can reach it: Files ▸ Blender Local ▸ Diagnostics.
+///
+/// A crash on an iPad leaves the app nothing to catch, and a Mac running the
+/// same build does not always crash the same way (an Eevee render that closed
+/// the app on an iPad Air in December 2026 rendered on the Mac every time).
+/// MetricKit hands the system's own report — the reason, the signal, the
+/// call stack — to the app at its next launch; this writes each one as a
+/// JSON file and does nothing else with it. Nothing is sent anywhere: the
+/// file leaves the iPad only if its owner shares it.
+public final class CrashReports: NSObject, MXMetricManagerSubscriber, @unchecked Sendable {
+    public static let shared = CrashReports()
+
+    /// Asks iPadOS for its reports, once, at launch.
+    public static func start() {
+        MXMetricManager.shared.add(shared)
+    }
+
+    static var folder: URL {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return documents.appendingPathComponent("Diagnostics", isDirectory: true)
+    }
+
+    /// The newest reports only: the folder is the user's, and stays small.
+    static let kept = 12
+
+    public func didReceive(_ payloads: [MXDiagnosticPayload]) {
+        for payload in payloads where payload.crashDiagnostics?.isEmpty == false {
+            Self.write(payload.jsonRepresentation(), named: "Crash", at: payload.timeStampEnd)
+        }
+    }
+
+    public func didReceive(_ payloads: [MXMetricPayload]) {
+        // How the app's launches ended that day, by reason: the count iPadOS
+        // keeps of the ones it ended for memory is the only word there is
+        // on those, since they leave no crash report.
+        for payload in payloads {
+            guard let exits = payload.applicationExitMetrics else { continue }
+            Self.write(exits.jsonRepresentation(), named: "Exits", at: payload.timeStampEnd)
+        }
+    }
+
+    static func write(_ data: Data, named name: String, at date: Date) {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+        let manager = FileManager.default
+        do {
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            try data.write(to: folder.appendingPathComponent("\(name) \(format.string(from: date)).json"),
+                           options: .atomic)
+            let files = try manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" }
+                .sorted { $0.lastPathComponent.dropFirst(6) > $1.lastPathComponent.dropFirst(6) }
+            for old in files.dropFirst(kept) { try? manager.removeItem(at: old) }
+        } catch {
+            // A report that cannot be written is not worth a word to anyone.
+        }
+    }
+}
+
+/// The screen stays on while Blender is working.
+///
+/// An iPad left alone locks itself after two minutes, and iPadOS suspends the
+/// app behind a locked screen: a Render Animation of 250 frames, or one long
+/// Cycles frame, stopped there with nothing said, and Metal refuses work from
+/// an app in the background. A Mac never locks under a render, so it never
+/// showed. Blender working is the one time nobody touches the screen for
+/// minutes on purpose; the moment it is done the iPad may sleep again.
+public enum KeepAwake {
+    public static func set(_ working: Bool) {
+        DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = working
+        }
     }
 }

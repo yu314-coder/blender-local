@@ -60,14 +60,17 @@ struct HelpStep {
         HelpStep(spot: .more, icon: "ellipsis", title: "More",
                  text: "The view's own settings: Frame All, Local View, Viewport Shading, X-Ray, the overlays and the Sidebar."),
         HelpStep(spot: .navigation, icon: "rotate.3d", title: "Navigate",
-                 text: "Tap a ball on the axis gizmo to look along that axis. Drag the magnifier to zoom and the hand "
-                     + "to move the view. Under them: Toggle Camera View, Perspective or Orthographic, and Frame All."),
+                 text: "Tap a ball on the axis gizmo to look along that axis, or drag the gizmo to rotate the view. "
+                     + "Drag the Rotate View button to rotate, the magnifier to zoom and the hand to move the view. "
+                     + "Under them: Toggle Camera View, Perspective or Orthographic, and Frame All."),
         HelpStep(spot: .sidebarTab, icon: "chevron.left", title: "Sidebar",
                  text: "Opens the Sidebar: the active object's numbers in Item, the tool's settings in Tool, "
                      + "and the view's in View. Its × closes it again."),
         HelpStep(spot: .viewport, icon: "cube", title: "3D Viewport",
                  text: "Tap to select. Drag to rotate the view, or to use the tool in hand. "
-                     + "Two fingers move the view and a pinch zooms. With a trackpad or mouse, a right-click opens the context menu. "
+                     + "Two fingers move the view and a pinch zooms. A two-finger tap undoes and a three-finger tap redoes. "
+                     + "In Sculpt Mode a drag on the mesh sculpts, and a drag that starts off the mesh rotates the view. "
+                     + "With a trackpad or mouse, a right-click opens the context menu. "
                      + "With a keyboard, G, R and S move, rotate and scale the selection: X, Y or Z locks an axis, "
                      + "a number sets the amount, Return confirms and Esc cancels."),
         HelpStep(spot: .statusRow, icon: "hand.tap", title: "What a touch does",
@@ -77,18 +80,60 @@ struct HelpStep {
                  text: "Every object in the scene. Tap a row to select it and tap it twice to rename it; "
                      + "the eye hides it. Hold a row for Delete and its other commands."),
         HelpStep(spot: .properties, icon: "slider.horizontal.3", title: "Properties",
-                 text: "The active object's settings, by the tabs down its left side: Object, Modifiers, "
-                     + "Constraints, Data, Material and Scene. Tap a tab to open it."),
+                 text: "The settings of the scene and the active object, by the tabs down its left side: Render, Output, "
+                     + "Scene and World, then Object, Modifiers, Constraints, Data and Material. Tap a tab to open it. "
+                     + "Scene holds Units: lengths are shown, and typed, in the unit set there."),
         HelpStep(spot: .timeline, icon: "play.rectangle", title: "Timeline",
                  text: "Play the animation, move to any frame, and insert keyframes."),
         HelpStep(spot: .fileMenu, icon: "doc", title: "File",
                  text: "New, Open, Save, Import and Export. Your .blend files are in the Blender Local folder of the Files app."),
-        HelpStep(spot: .workspaces, icon: "rectangle.split.2x1", title: "Layout and Scripting",
-                 text: "Layout is for modelling. Scripting is for Python: the Python Console, a terminal and the Text Editor."),
+        HelpStep(spot: .workspaces, icon: "rectangle.split.2x1", title: "Workspaces",
+                 text: "Layout is for modelling. UV Editing puts the UV Editor beside the 3D Viewport, Shading opens the "
+                     + "Shader Editor under it and Animation the Dope Sheet. Scripting is for Python: the Python Console, "
+                     + "a terminal and the Text Editor."),
         HelpStep(spot: .history, icon: "arrow.uturn.backward", title: "Undo and Redo",
                  text: "Undo and Redo, and beside them what the last command did."),
         HelpStep(spot: .help, icon: "questionmark.circle", title: "Help",
-                 text: "Opens this tour again, and is where to send feedback or report a bug."),
+                 text: "Opens this tour again, shows what is new, and is where to send feedback or report a bug."),
+    ]
+
+    /// The version `whatsNew` describes. What's New opens by itself once for
+    /// each (`HelpTour.whatsNewOpensAtLaunch`).
+    static let whatsNewVersion = "1.4"
+
+    /// What's New: a card for each feature the last update added, lit where
+    /// its part is on screen and in the middle where it is not. ? ▸ What's
+    /// New opens it, and so does the first launch after an update.
+    static let whatsNew: [HelpStep] = [
+        HelpStep(spot: nil, icon: "sparkles", title: "What's New",
+                 text: "The newest features, a card each, and how to use them. "
+                     + "Tap Next to go on, or Skip to close; ? ▸ What's New brings this back."),
+        HelpStep(spot: .navigation, icon: "rotate.3d", title: "Rotate View",
+                 text: "Drag the Rotate View button to rotate the view, in every mode. Dragging the axis gizmo rotates it too. "
+                     + "In Sculpt Mode a one-finger drag that starts off the mesh rotates the view; a drag on the mesh sculpts."),
+        HelpStep(spot: .viewport, icon: "hand.tap", title: "Undo and redo with a tap",
+                 text: "In the 3D Viewport a two-finger tap undoes and a three-finger tap redoes."),
+        HelpStep(spot: .properties, icon: "ruler", title: "Units",
+                 text: "Properties ▸ Scene ▸ Units sets the Unit System, the Unit Scale and the Length unit. "
+                     + "Lengths are shown in that unit, and a number you type is read in it: "
+                     + "with Millimeters, typing 5 moves by 5 mm."),
+        HelpStep(spot: .workspaces, icon: "square.grid.3x3", title: "UV Editing",
+                 text: "The UV Editing tab opens the UV Editor beside the 3D Viewport, in Edit Mode. "
+                     + "Select, move and pin UVs there; what you select shows in the 3D Viewport."),
+        HelpStep(spot: .modeMenu, icon: "figure.walk", title: "Armatures",
+                 text: "With an armature active, the Mode menu has Edit Mode for its bones and Pose Mode to pose them."),
+        HelpStep(spot: .fileMenu, icon: "person.crop.square", title: "VRM avatars",
+                 text: "File ▸ Import opens a VRM (.vrm) avatar, and File ▸ Export writes one. "
+                     + "Export writes a model that was imported from a .vrm file."),
+        HelpStep(spot: .more, icon: "rectangle.split.2x2", title: "Toggle Quad View and Quick Favorites",
+                 text: "More has Toggle Quad View, for four views of the scene at once, and Quick Favorites, "
+                     + "for the commands you use most."),
+        HelpStep(spot: nil, icon: "camera", title: "Rendering",
+                 text: "Cancel stops a render at once. A render can go on while the app is in the background, "
+                     + "and the iPad stays awake for it. With Noise Threshold on, the time left is the longest it can take: "
+                     + "the render stops as soon as the image is clean, often well before the last sample."),
+        HelpStep(spot: nil, icon: "pencil.tip", title: "Apple Pencil",
+                 text: "Preferences sets what the Pencil's Double Tap and Squeeze do."),
     ]
 }
 
@@ -100,10 +145,20 @@ struct HelpStep {
     /// nil while the tour is closed.
     var step: Int?
 
+    /// The cards being shown: the tour's, or What's New's.
+    private(set) var deck = HelpStep.all
+    /// What's New keeps a card whose part is not on screen, in the middle;
+    /// the tour leaves it out.
+    private(set) var keepsUnseen = false
+
     /// Set once the tour has been closed, by Skip or Done.
     static let seenKey = "bl_help_tour_seen"
+    /// The version whose What's New has been closed, or covered by the tour.
+    static let whatsNewKey = "bl_whats_new_seen"
 
     func start(at step: Int = 0) {
+        deck = HelpStep.all
+        keepsUnseen = false
         self.step = step
         #if DEBUG
         print("[bk] help-tour open at \(step)")
@@ -111,9 +166,22 @@ struct HelpStep {
         #endif
     }
 
+    func startWhatsNew(at step: Int = 0) {
+        deck = HelpStep.whatsNew
+        keepsUnseen = true
+        self.step = step
+        #if DEBUG
+        print("[bk] whats-new open at \(step)")
+        fflush(stdout)
+        #endif
+    }
+
+    /// Either closes both: the tour a new user has just read covers what is
+    /// new, and What's New is only shown to someone who has seen the tour.
     func close() {
         step = nil
         UserDefaults.standard.set(true, forKey: Self.seenKey)
+        UserDefaults.standard.set(HelpStep.whatsNewVersion, forKey: Self.whatsNewKey)
     }
 
     /// The first launch: the tour has never been closed, and the app was
@@ -122,7 +190,19 @@ struct HelpStep {
     /// over it would cover what the test looks at.
     static var opensAtLaunch: Bool {
         guard !UserDefaults.standard.bool(forKey: seenKey) else { return false }
-        return !ProcessInfo.processInfo.arguments.dropFirst().contains { arg in
+        return launchedByAPerson
+    }
+
+    /// The first launch after an update, by someone who has seen the tour:
+    /// What's New opens once for the version.
+    static var whatsNewOpensAtLaunch: Bool {
+        guard UserDefaults.standard.bool(forKey: seenKey),
+              UserDefaults.standard.string(forKey: whatsNewKey) != HelpStep.whatsNewVersion else { return false }
+        return launchedByAPerson
+    }
+
+    private static var launchedByAPerson: Bool {
+        !ProcessInfo.processInfo.arguments.dropFirst().contains { arg in
             arg.hasPrefix("-") && !arg.hasPrefix("-NS") && !arg.hasPrefix("-Apple")
         }
     }
@@ -163,17 +243,21 @@ private struct HelpTourOverlay: View {
 
     /// The cards whose part is on screen, and the welcome card.
     private var steps: [HelpStep] {
-        HelpStep.all.map { step in
+        tour.deck.map { step in
             guard step.spot == .toolbar, RegionGate.shared.hidesImageTo3D else { return step }
             var step = step
             step.text = HelpStep.toolbarTextWithoutImageTo3D
             return step
         }.filter { step in
-            guard let spot = step.spot else { return true }
-            guard let anchor = anchors[spot] else { return false }
-            let r = proxy[anchor]
-            return r.width > 1 && r.height > 1
+            guard let spot = step.spot, !tour.keepsUnseen else { return true }
+            return onScreen(spot)
         }
+    }
+
+    private func onScreen(_ spot: HelpSpot) -> Bool {
+        guard let anchor = anchors[spot] else { return false }
+        let r = proxy[anchor]
+        return r.width > 1 && r.height > 1
     }
 
     var body: some View {
@@ -182,7 +266,7 @@ private struct HelpTourOverlay: View {
             let i = min(max(index, 0), steps.count - 1)
             let step = steps[i]
             let bounds = CGRect(origin: .zero, size: proxy.size)
-            let lit = step.spot.flatMap { anchors[$0] }.map { proxy[$0].insetBy(dx: -5, dy: -5) }
+            let lit = step.spot.flatMap { onScreen($0) ? anchors[$0] : nil }.map { proxy[$0].insetBy(dx: -5, dy: -5) }
                 .map { $0.intersection(bounds.insetBy(dx: 2, dy: 2)) }
             ZStack(alignment: .topLeading) {
                 // Everything dimmed but the part; a tap anywhere outside the

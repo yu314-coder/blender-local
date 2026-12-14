@@ -18,8 +18,8 @@ enum Feedback {
     private static var version: String {
         let info = Bundle.main.infoDictionary ?? [:]
         let short = info["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info["CFBundleVersion"] as? String ?? "?"
-        return "\(short) (\(build))"
+        // The version only: the build number stays out of the mail.
+        return short
     }
 
     private static var model: String {

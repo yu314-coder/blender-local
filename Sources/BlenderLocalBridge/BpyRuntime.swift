@@ -1,6 +1,7 @@
 import Foundation
 import simd
 import Observation
+import UIKit
 
 /// One line of interpreter output.
 public struct BpyLine: Identifiable, Sendable {
@@ -314,6 +315,7 @@ public final class BpySession {
     public private(set) var isRunning = false {
         didSet {
             guard isRunning != oldValue else { return }
+            KeepAwake.set(isRunning)
             if isRunning {
                 // A run that did not say what it is came from the editor.
                 if runKind == nil { runKind = .script }
@@ -651,6 +653,18 @@ public final class BpySession {
         if consoleMode == .python, ConsoleShell.leavesPython(input) {
             consoleMode = .shell
             console.append(BpyLine(.info, "Back to the shell."))
+            lastConsoleOutput = console.count..<console.count
+            return
+        }
+        // `viewport`: the app's own account of the 3D Viewport beside
+        // Blender's, as text to copy. Answered here, where both can be read.
+        if consoleMode == .shell, ConsoleShell.isViewportReport(input) {
+            let blender = runtime.query("import _blenderkit_debug; print(_blenderkit_debug.viewport())", scene: scene)
+                .map(\.text).joined(separator: "\n")
+            let report = ViewportDebug.report(scene: scene, blender: blender)
+            UIPasteboard.general.string = report.joined(separator: "\n")
+            console += report.map { BpyLine(.output, $0) }
+            console.append(BpyLine(.info, "Copied: paste it wherever it is wanted."))
             lastConsoleOutput = console.count..<console.count
             return
         }
@@ -1388,6 +1402,34 @@ public final class BpySession {
         pushUndo(Self.undoLabel(for: python))
     }
 
+    /// What the console keeps of an interface action's output: everything but
+    /// the echoed source and a traceback's frames. A menu row refused in words
+    /// ("Unwrap: no faces are selected…") raised through the app's own Python,
+    /// and the console showed the whole traceback through its files in red for
+    /// every such tap, which read as the app failing (a tester's screenshots,
+    /// 2026-12-11). The line that says what happened stays; a script's own
+    /// traceback (`runScript`, `submit`) is kept whole.
+    static func forInterface(_ lines: [BpyLine]) -> [BpyLine] {
+        var kept: [BpyLine] = []
+        var inTraceback = false
+        for line in lines where line.kind != .input {
+            if line.kind == .error {
+                if line.text.hasPrefix("Traceback (most recent call last)") {
+                    inTraceback = true
+                    continue
+                }
+                if inTraceback {
+                    if line.text.hasPrefix(" ") || line.text.hasPrefix("\t") || line.text.isEmpty { continue }
+                    inTraceback = false
+                }
+            } else {
+                inTraceback = false
+            }
+            kept.append(line)
+        }
+        return kept
+    }
+
     /// Runs one statement on behalf of the interface.
     ///
     /// Unlike `submit`, this does not echo the source into the console: an
@@ -1397,7 +1439,7 @@ public final class BpySession {
     public func evaluate(_ source: String, scene: BKScene) -> [BpyLine] {
         let output = runtime.evaluate(source, scene: scene)
         lastMirrorDuration = runtime.lastSyncDuration
-        console += output.filter { $0.kind != .input }
+        console += Self.forInterface(output)
         if usesRealBlender { backendRevision &+= 1 }
         return output
     }
@@ -1443,7 +1485,7 @@ public final class BpySession {
         endWork()
         let lines = box.lines
         lastMirrorDuration = runtime.lastSyncDuration
-        console += lines.filter { $0.kind != .input }
+        console += Self.forInterface(lines)
         if usesRealBlender { backendRevision &+= 1 }
         return lines
     }

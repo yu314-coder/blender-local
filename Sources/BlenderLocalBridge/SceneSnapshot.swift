@@ -340,7 +340,15 @@ public extension BpySession {
         ("stl", "wm.stl_export", "STL (.stl)"),
         ("fbx", "export_scene.fbx", "FBX (.fbx)"),
         ("glb", "export_scene.gltf", "glTF 2.0 (.glb/.gltf)"),
+        // The app's own, on Blender's glTF exporter (`_blenderkit_vrm`):
+        // Blender has VRM as an add-on only, and the app has no add-ons.
+        ("vrm", vrmExport, "VRM (.vrm)"),
     ]
+
+    /// VRM's importer and exporter are the app's own Python
+    /// (`_blenderkit_vrm`), not Blender operators: named here as the tables
+    /// name an operator, and run by `importPython` and `exportPython`.
+    static let vrmImport = "vrm.import", vrmExport = "vrm.export"
 
     /// The file endings Blender's USD exporter writes, each its own kind of
     /// file: .usdc binary (what .usd is), .usda text, .usdz one zipped file.
@@ -364,6 +372,7 @@ public extension BpySession {
         ("STL (.stl)", "wm.stl_import", ["stl"], "Import STL"),
         ("FBX (.fbx) (Legacy)", "import_scene.fbx", ["fbx"], "Import FBX"),
         ("glTF 2.0 (.glb/.gltf)", "import_scene.gltf", ["glb", "gltf"], "Import glTF 2.0"),
+        ("VRM (.vrm)", vrmImport, ["vrm"], "Import VRM"),
     ]
 
     /// The importer for a file extension, from `importFormats`.
@@ -382,17 +391,29 @@ public extension BpySession {
     /// fail their poll off the main thread, where Blender has no window to
     /// give them — measured in the app's console on November 4.
     public static func importerRunsOffMainThread(_ op: String) -> Bool {
-        op.hasPrefix("import_scene.")
+        // Not the glTF one, though it is Python: before it makes an
+        // armature's bones it sets `bpy.context.window.scene`, and off the
+        // main thread the context has no window, so every rigged .glb
+        // stopped there (measured in the app on December 13). VRM's is
+        // that importer too.
+        op == "import_scene.fbx"
     }
 
     static func importPython(_ op: String, from path: String) -> String {
-        "bpy.ops.\(op)(filepath=\(Bpy.quote(path)))"
+        if op == vrmImport {
+            return "import _blenderkit_vrm; print(_blenderkit_vrm.import_vrm(\(Bpy.quote(path))))"
+        }
+        return "bpy.ops.\(op)(filepath=\(Bpy.quote(path)))"
     }
 
     /// The line an exporter is run by. `print` is how the outcome comes back:
     /// a Blender operator returns a set, and `{'FINISHED'}` is the only one
     /// that means a file was written.
     static func exportPython(_ op: String, to path: String, selectedOnly: Bool = false) -> String {
+        if op == vrmExport {
+            return "import _blenderkit_vrm; print(_blenderkit_vrm.export_vrm(\(Bpy.quote(path)), "
+                + "selected=\(selectedOnly ? "True" : "False")))"
+        }
         let limit = selectedOnly ? (selectedOnlyOption[op].map { ", \($0)=True" } ?? "") : ""
         return "import bpy; print(bpy.ops.\(op)(filepath=\(Bpy.quote(path))\(limit)))"
     }

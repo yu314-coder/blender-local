@@ -104,7 +104,7 @@ echo "== exporting =="
 rm -rf "$EXPORT"
 xcodebuild -exportArchive -archivePath "$ARCHIVE" \
     -exportOptionsPlist "$ROOT/ExportOptions.plist" \
-    -exportPath "$EXPORT" | tail -3
+    -exportPath "$EXPORT" -allowProvisioningUpdates | tail -3
 IPA="$EXPORT/BlenderLocal.ipa"
 [ -f "$IPA" ] || { echo "no ipa produced"; exit 1; }
 

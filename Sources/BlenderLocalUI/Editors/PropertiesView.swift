@@ -115,6 +115,21 @@ struct PropertiesView: View {
         }
     }
 
+    private typealias Choice = RenderSettings.Choice
+    private static let unitSystems = [Choice("NONE", "None"), Choice("METRIC", "Metric"), Choice("IMPERIAL", "Imperial")]
+    private static let unitRotations = [Choice("DEGREES", "Degrees"), Choice("RADIANS", "Radians")]
+    private static let metricLengths = [Choice("ADAPTIVE", "Adaptive"), Choice("KILOMETERS", "Kilometers"),
+                                        Choice("METERS", "Meters"), Choice("CENTIMETERS", "Centimeters"),
+                                        Choice("MILLIMETERS", "Millimeters"), Choice("MICROMETERS", "Micrometers")]
+    private static let imperialLengths = [Choice("ADAPTIVE", "Adaptive"), Choice("MILES", "Miles"),
+                                          Choice("FEET", "Feet"), Choice("INCHES", "Inches"),
+                                          Choice("THOU", "Thousandth of an Inch")]
+
+    private func writeUnits(_ property: String, _ value: String, _ undo: String) {
+        guard let bridge, !session.isRunning else { return }
+        bridge.run("bpy.context.scene.unit_settings.\(property) = \(value)", undo: undo)
+    }
+
     @ViewBuilder
     private var sceneTab: some View {
         ScrollView {
@@ -128,10 +143,33 @@ struct PropertiesView: View {
                     labelled("Vertices", "\(scene.objects.filter(\.visible).reduce(0) { $0 + $1.mesh.vertices.count })")
                     labelled("Triangles", "\(scene.objects.filter(\.visible).reduce(0) { $0 + $1.mesh.indices.count / 3 })")
                 }
+                // Blender's Units panel, on `scene.unit_settings`. It was
+                // three fixed lines of text, so a scene could not be set to
+                // millimeters (App Store review, 2026-12-08). Mass, Time and
+                // Temperature are not here: nothing in the app prints them.
                 BPanel("Units") {
-                    labelled("Unit System", "Metric")
-                    labelled("Unit Scale", "1.000")
-                    labelled("Length", "Meters")
+                    let units = scene.units
+                    SettingMenu(label: "Unit System", choices: Self.unitSystems, selected: units.system.rawValue) {
+                        writeUnits("system", Bpy.quote($0), "Unit System")
+                    }
+                    SettingNumber(label: "Unit Scale", value: Double(units.scaleLength), step: 0.001, unit: .fine) {
+                        writeUnits("scale_length", String(format: "%.6g", min(max($0, 0.00001), 100000)), "Unit Scale")
+                    }
+                    if units.system != .none {
+                        SettingToggle(label: "Separate Units", on: units.separate) {
+                            writeUnits("use_separate", $0 ? "True" : "False", "Separate Units")
+                        }
+                    }
+                    SettingMenu(label: "Rotation", choices: Self.unitRotations, selected: units.rotation.rawValue) {
+                        writeUnits("system_rotation", Bpy.quote($0), "Rotation")
+                    }
+                    if units.system != .none {
+                        SettingMenu(label: "Length",
+                                    choices: units.system == .imperial ? Self.imperialLengths : Self.metricLengths,
+                                    selected: units.lengthUnit) {
+                            writeUnits("length_unit", Bpy.quote($0), "Length")
+                        }
+                    }
                 }
             }
             .padding(.bottom, 12)

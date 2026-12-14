@@ -249,6 +249,7 @@ struct MetalViewportView: UIViewRepresentable {
         context.coordinator.renderer?.scene = scene
         context.coordinator.renderer?.shading = shading
         context.coordinator.renderer?.options = options
+        Self.recordForReport(view, self, live: context.coordinator.liveCamera ?? camera)
         context.coordinator.renderer?.gizmoMode = Self.gizmoMode(for: tool, scene: scene)
         // Sculpt Mode's Transform: Rotate's rings round Move's arrows.
         context.coordinator.renderer?.gizmoSecondMode = scene.mode == .sculpt && tool == .sculptTransformTool ? .rotate : nil
@@ -2627,4 +2628,25 @@ extension MetalViewportView.Coordinator {
 final class ViewportCameraFeed {
     static let shared = ViewportCameraFeed()
     var live: ViewportCamera?
+}
+
+extension MetalViewportView {
+    /// This viewport's state, for the terminal's `viewport` command.
+    static func recordForReport(_ view: MTKView, _ v: MetalViewportView, live camera: ViewportCamera) {
+        let lines = reportLines(view, v, camera)
+        ViewportDebug.record(view, .init(label: v.onToggleEditing == nil ? "Showcase or preview" : "3D Viewport",
+                                         lines: lines,
+                                         live: { [weak view] in view.map { reportLines($0, v, camera) } }))
+    }
+
+    private static func reportLines(_ view: MTKView, _ v: MetalViewportView, _ camera: ViewportCamera) -> [String] {
+        let n = ViewportDebug.number
+        let degrees = { (r: Float) in n(r * 180 / .pi) }
+        var lines: [String] = []
+        lines.append("size \(Int(view.bounds.width))x\(Int(view.bounds.height)) pt | drawable \(Int(view.drawableSize.width))x\(Int(view.drawableSize.height)) px | scale \(n(Float(view.contentScaleFactor))) | samples \(view.sampleCount) | colour \(view.colorPixelFormat.rawValue) depth \(view.depthStencilPixelFormat.rawValue)")
+        lines.append("draws \(view.isPaused ? "on demand" : "every frame") | up to \(view.preferredFramesPerSecond) fps | in a window \(view.window != nil)")
+        lines.append("shading \(v.shading.rawValue) | overlays \(v.options.showOverlays) | x-ray \(v.options.xray) | gizmos \(v.options.showGizmos) | tool \(v.tool)")
+        lines.append("view \(camera.isOrthographic ? "orthographic" : "perspective") | target \(ViewportDebug.vector(camera.target)) | distance \(n(camera.distance)) | azimuth \(degrees(camera.azimuth)) deg elevation \(degrees(camera.elevation)) deg roll \(degrees(camera.roll)) deg | fov \(degrees(camera.fovY)) deg | clip \(n(camera.near)) to \(n(camera.far))")
+        return lines
+    }
 }

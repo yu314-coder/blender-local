@@ -761,6 +761,11 @@ struct RootView: View {
                     workspace = .layout
                     HelpTour.shared.start()
                 }
+            } else if HelpTour.whatsNewOpensAtLaunch {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                    workspace = .layout
+                    HelpTour.shared.startWhatsNew()
+                }
             }
             #if DEBUG
             // `-help-tour <card>`: the tour open at that card, 3 s in, to be
@@ -790,6 +795,13 @@ struct RootView: View {
                             }
                         }
                     }
+                }
+            }
+            // `-whats-new <card>`: What's New open at that card, the same.
+            if let i = args.firstIndex(of: "-whats-new"), i + 1 < args.count, let card = Int(args[i + 1]) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    workspace = .layout
+                    HelpTour.shared.startWhatsNew(at: card)
                 }
             }
             if let i = args.firstIndex(of: "-help-tour"), i + 1 < args.count {

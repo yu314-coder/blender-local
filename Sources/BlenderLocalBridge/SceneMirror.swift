@@ -659,6 +659,7 @@ public extension SceneMirror {
                 if scene.cursorState != next { scene.cursorState = next }
             case .units(let units, let tool):
                 if scene.units != units { scene.units = units }
+                BlenderUnits.current = units
                 if scene.snapElementsTool != tool { scene.snapElementsTool = tool }
             case .fileLoads(let loads):
                 // Another file is in front of the reader: what the app kept for

@@ -2,7 +2,10 @@
 
 A script that adds a model usually adds it at the origin, on top of whatever
 the scene already holds. `before` notes what is there; `after` moves what the
-run added to a free place beside it, as one group, when the two overlap. The
+run added to a free place beside it, as one group, when the two overlap. A script that
+begins by emptying the scene (select all, delete: most scripts written for a
+new file do) would leave nothing to stand beside, so what was there is held
+through the run and put back (`restore`). The
 other two choices are the scene emptied first (`before('replace')`) and the
 script left as written (neither call is made).
 """
@@ -11,7 +14,57 @@ from mathutils import Vector
 
 _SOLID = {'MESH', 'CURVE', 'SURFACE', 'META', 'FONT', 'VOLUME', 'POINTCLOUD',
           'CURVES', 'GREASEPENCIL', 'LATTICE', 'ARMATURE'}
-_state = {'names': None, 'box': None}
+_state = {'names': None, 'box': None, 'held': None}
+_KEEP = '.blenderlocal_keep'
+
+
+def _hold(scene):
+    """Keeps the scene's objects alive through the run: a collection outside
+    the scene uses each, so `object.delete` takes it out of the scene and no
+    further. (`bpy.data.objects.remove` still removes it.)"""
+    keep = bpy.data.collections.get(_KEEP) or bpy.data.collections.new(_KEEP)
+    held = {}
+    for obj in scene.objects:
+        try:
+            homes = [c.name for c in obj.users_collection if c.name != _KEEP]
+            if obj.name not in keep.objects:
+                keep.objects.link(obj)
+            held[obj.name] = homes
+        except Exception:
+            pass
+    _state['held'] = held
+
+
+def restore():
+    """Puts back what the run took out of the scene, where it was. Called
+    after every run that held the scene, whether or not it failed."""
+    held, _state['held'] = _state['held'], None
+    keep = bpy.data.collections.get(_KEEP)
+    back = 0
+    if held:
+        scene = bpy.context.scene
+        inside = {c.name: c for c in scene.collection.children_recursive}
+        for name, homes in held.items():
+            obj = bpy.data.objects.get(name)
+            if obj is None or obj.name in scene.objects:
+                continue
+            placed = False
+            for home in homes:
+                target = inside.get(home)
+                if target is not None and obj.name not in target.objects:
+                    target.objects.link(obj)
+                    placed = True
+            if not placed:
+                scene.collection.objects.link(obj)
+            back += 1
+    if keep is not None:
+        bpy.data.collections.remove(keep)
+    if back:
+        bpy.context.view_layer.update()
+        print("The scene's %d object%s stayed: the script deleted %s, and New Objects is "
+              "set to Add Beside the Scene (Options > New Objects)."
+              % (back, "" if back == 1 else "s", "it" if back == 1 else "them"))
+    return back
 
 
 def _box(objects):
@@ -30,6 +83,7 @@ def _box(objects):
 
 
 def before(mode='add'):
+    restore()
     scene = bpy.context.scene
     if mode == 'replace':
         for obj in list(scene.objects):
@@ -39,9 +93,11 @@ def before(mode='add'):
     bpy.context.view_layer.update()
     _state['names'] = {o.name for o in scene.objects}
     _state['box'] = _box(scene.objects)
+    _hold(scene)
 
 
 def after():
+    restore()
     names, old = _state['names'], _state['box']
     _state['names'] = None
     if names is None or old is None:

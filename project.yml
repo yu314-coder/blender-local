@@ -36,6 +36,12 @@ targets:
       path: Resources/Info.plist
       properties:
         UIFileSharingEnabled: true
+        # A render goes on when the app is left (iPadOS 26 continued
+        # processing, RenderBreak.swift): the one task it asks for.
+        BGTaskSchedulerPermittedIdentifiers:
+          - euleryu.blenderkit.render
+        UIBackgroundModes:
+          - processing
         # The files the app reads, so Files and other apps' share sheets
         # offer Blender Local for them (FileMenu's onOpenURL receives them).
         CFBundleDocumentTypes:
@@ -51,6 +57,7 @@ targets:
               - com.pixar.universal-scene-description
               - com.pixar.universal-scene-description-mobile
               - org.khronos.glb
+              - net.vrm-c.vrm
               - org.khronos.gltf
               - com.autodesk.fbx
         UTImportedTypeDeclarations:
@@ -62,6 +69,10 @@ targets:
             UTTypeDescription: glTF binary
             UTTypeConformsTo: [public.data, public.3d-content]
             UTTypeTagSpecification: {public.filename-extension: [glb]}
+          - UTTypeIdentifier: net.vrm-c.vrm
+            UTTypeDescription: VRM avatar
+            UTTypeConformsTo: [public.data, public.3d-content]
+            UTTypeTagSpecification: {public.filename-extension: [vrm]}
           - UTTypeIdentifier: org.khronos.gltf
             UTTypeDescription: glTF
             UTTypeConformsTo: [public.json, public.3d-content]
@@ -121,6 +132,9 @@ targets:
         # euleryu.blenderkit. Set the team in Signing & Capabilities once;
         # command-line builds then inherit it.
         CODE_SIGN_STYLE: Automatic
+        # Leave to use the GPU for a render with the app in the background:
+        # the Background GPU Access capability (user, 2026-12-11).
+        CODE_SIGN_ENTITLEMENTS: Config/BlenderLocal.entitlements
         GENERATE_INFOPLIST_FILE: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: Blender Local

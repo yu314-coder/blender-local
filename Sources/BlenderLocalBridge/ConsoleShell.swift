@@ -28,7 +28,13 @@ public enum ConsoleShell {
         "ps", "kill", "watch", "top", "htop", "ncdu",
         "python", "python3", "py",
         "exit", "quit",
+        "viewport",
     ]
+
+    /// `viewport`: the report the session writes itself (`ViewportDebug`).
+    public static func isViewportReport(_ input: String) -> Bool {
+        input.trimmingCharacters(in: .whitespacesAndNewlines) == "viewport"
+    }
 
     /// BenchCode commands that are not here, routed to the module anyway so it
     /// can say why rather than leave Python to report a syntax error.
