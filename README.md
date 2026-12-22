@@ -18,6 +18,10 @@ the viewport draws what Blender evaluated after each change. Modifiers,
 sculpting, rendering and file formats are Blender's, not copies of them.
 Everything runs on the device, offline.
 
+Questions, bugs and things you made: join the
+[Blender Local Discord server](https://discord.gg/cmy5RF3q5U), or open an
+[issue](https://github.com/yu314-coder/blender-local/issues) here.
+
 ## How it works
 
 - **Blender owns the scene.** CPython 3.14 is embedded in the app, and Blender's
