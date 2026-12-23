@@ -562,9 +562,9 @@
 "Checker Deselect" = "De-selecionar alternadamente";
 "Checking and converting part %@ of %@…" = "Verificando e convertendo a parte %@ de %@…";
 "Checks" = "Verificações";
-"Child" = "Criança";
-"Child Of" = "Criança de";
-"Children" = "Crianças";
+"Child" = "Filho";
+"Child Of" = "Filho de";
+"Children" = "Filhos";
 "Children that are not selected stay where they are." = "Os filhos fora da seleção permanecem no lugar.";
 "Chinese (Simplified) - 简体中文" = "Chinês (simplificado) - 简体中文";
 "Chinese (Traditional) - 繁體中文" = "Chinês (tradicional) - 繁體中文";
@@ -597,7 +597,7 @@
 "Clear Origin" = "Limpar origem";
 "Clear Outer" = "Limpar exterior";
 "Clear Parent" = "Limpar parentesco";
-"Clear Parent Inverse" = "Limpar o parente inversamente";
+"Clear Parent Inverse" = "Limpar inversa do pai";
 "Clear Parent needs a selected bone with a parent" = "Selecione um osso com pai para remover o vínculo";
 "Clear Pose Constraints" = "Limpar as restrições de pose";
 "Clear Pose Location" = "Limpar localização da pose";
@@ -1030,8 +1030,8 @@
 "Exporting " = "Exportando ";
 "Exposure" = "Exposição";
 "Extend" = "Estender";
-"Extend Child" = "Estender às crianças";
-"Extend Parent" = "Estender aos parentes";
+"Extend Child" = "Estender aos filhos";
+"Extend Parent" = "Estender aos pais";
 "Extend Selection" = "Estender seleção";
 "Extend Vertices" = "Estender os vértices";
 "External Data" = "Dados externos";
@@ -1300,7 +1300,7 @@
 "Image to 3D Model needs Blender's own module, which runs on an iPad or iPhone." = "Imagem para modelo 3D requer o módulo do Blender, que roda em um iPad ou iPhone.";
 "Image to 3D Model…" = "Imagem para modelo 3D…";
 "Image/Sequence…" = "Imagem/sequência…";
-"Immediate Children" = "Crianças mais imediatas";
+"Immediate Children" = "Filhos imediatos";
 "Import" = "Importar";
 "Import Alembic" = "Importar arquivo Alembic";
 "Import FBX" = "Importar FBX";
@@ -1575,7 +1575,7 @@
 "Make Instance Face" = "Fazer Face de Instância";
 "Make Instances Real" = "Tornar as Instâncias Reais";
 "Make Meta Strip" = "Criar faixa meta";
-"Make Parent" = "Tornar parente";
+"Make Parent" = "Definir pai";
 "Make Parent needs two bones selected, the parent last" = "Para definir um pai, selecione dois ossos, o pai por último";
 "Make Paths Absolute" = "Tornar os Caminhos Absolutos";
 "Make Paths Relative" = "Tornar os Caminhos Relativos";
@@ -2069,7 +2069,7 @@
 "Parameters" = "Parâmetros";
 "Parent" = "Parentesco";
 "Parent Inverse" = "Inversa do pai";
-"Parents" = "Parentes";
+"Parents" = "Pais";
 "Particle Instance" = "Instância de partículas";
 "Particle System" = "Sistema de partículas";
 "Particles" = "Partículas";
@@ -2146,6 +2146,7 @@
 "Polyline Hide" = "Ocultar com polilinha";
 "Polyline Mask" = "Máscara por polilinha";
 "Polyline Trim" = "Recortar com polilinha";
+"Portuguese (Brazil) - Português (Brasil)" = "Português (Brasil) - Português (Brasil)";
 "Pos" = "Posição";
 "Pose Breakdowner" = "Ruptura de poses";
 "Pose Mode" = "Modo de pose";

@@ -1807,5 +1807,15 @@
  "Numpad 0": "Numpad 0",
  "Numpad 1": "Numpad 1",
  "Numpad 3": "Numpad 3",
- "Numpad 7": "Numpad 7"
+ "Numpad 7": "Numpad 7",
+ "Child": "Filho",
+ "Child Of": "Filho de",
+ "Children": "Filhos",
+ "Extend Child": "Estender aos filhos",
+ "Immediate Children": "Filhos imediatos",
+ "Parents": "Pais",
+ "Extend Parent": "Estender aos pais",
+ "Make Parent": "Definir pai",
+ "Clear Parent Inverse": "Limpar inversa do pai",
+ "Portuguese (Brazil) - Português (Brasil)": "Português (Brasil) - Português (Brasil)"
 }
