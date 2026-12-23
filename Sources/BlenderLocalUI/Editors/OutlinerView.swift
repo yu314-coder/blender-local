@@ -27,6 +27,11 @@ struct OutlinerView: View {
     @State private var draftCollectionName = ""
     @FocusState private var collectionNameFocused: Bool
 
+    /// What is being dragged, from the moment its row lifts, and the row it
+    /// is over: an object's or a collection's.
+    @State private var dragged: OutlinerDrag?
+    @State private var over: String?
+
     /// Blender's Display Mode dropdown. Only the two that mean something for a
     /// scene this size are live.
     enum DisplayMode: String, CaseIterable, Identifiable {
@@ -68,6 +73,9 @@ struct OutlinerView: View {
             tree
         }
         .background(BTheme.outliner)
+        #if DEBUG
+        .task(id: bridge == nil) { await dropIfRequested() }
+        #endif
     }
 
     private var header: some View {
@@ -148,8 +156,17 @@ struct OutlinerView: View {
                     switch row.item {
                     case .collection(let entry):
                         collectionRow(entry, excluded: row.excluded, hasChildren: row.hasChildren)
+                            .modifier(OutlinerDragging(drag: entry.isSceneCollection ? nil
+                                                           : .collection(entry.uid, from: entry.parent),
+                                                       key: row.id, dragged: $dragged, over: $over,
+                                                       takes: { takes($0, collection: entry) },
+                                                       drop: { drop($0, collection: entry) }))
                     case .object(let obj):
                         objectRow(obj, depth: row.depth, excluded: row.excluded)
+                            .modifier(OutlinerDragging(drag: dragging(obj, from: row.collection),
+                                                       key: row.id, dragged: $dragged, over: $over,
+                                                       takes: { takes($0, object: obj) },
+                                                       drop: { drop($0, object: obj) }))
                         if expanded.contains(obj.id) {
                             if obj.overlayDisplay == nil {
                                 childRows(of: obj, depth: row.depth)
@@ -185,6 +202,67 @@ struct OutlinerView: View {
         static let toggle: CGFloat = 36
         static let triangle: CGFloat = 30
     }
+
+    // MARK: dragging
+
+    /// The row's object, or every selected one when it is among them, as
+    /// Blender's Outliner drags them.
+    private func dragging(_ obj: BKObject, from collection: Int) -> OutlinerDrag {
+        let together = scene.selection.contains(obj.id) ? scene.objects.filter { scene.selection.contains($0.id) } : [obj]
+        return .objects(together.map(\.name), from: together.map { $0.id == obj.id ? collection : 0 })
+    }
+
+    private func takes(_ drag: OutlinerDrag, collection entry: CollectionTree.Entry) -> Bool {
+        guard bridge != nil, !session.isRunning, scene.collections != nil else { return false }
+        if case .collection(let uid, let parent) = drag { return uid != entry.uid && parent != entry.uid && !entry.path.contains(uid) }
+        return true
+    }
+
+    private func takes(_ drag: OutlinerDrag, object: BKObject) -> Bool {
+        guard bridge != nil, !session.isRunning, case .objects(let names, _) = drag else { return false }
+        return !names.contains(object.name)
+    }
+
+    /// Onto a collection: moved into it. Onto an object: its children.
+    private func drop(_ drag: OutlinerDrag, collection entry: CollectionTree.Entry) {
+        switch drag {
+        case .objects(let names, let sources): bridge?.run(CollectionsBpy.drop(names, from: sources, into: entry.uid))
+        case .collection(let uid, let parent): bridge?.run(CollectionsBpy.drop(collection: uid, from: parent, into: entry.uid))
+        }
+        collapsed.remove(entry.id)
+    }
+
+    private func drop(_ drag: OutlinerDrag, object: BKObject) {
+        guard case .objects(let names, _) = drag else { return }
+        bridge?.run(CollectionsBpy.drop(names, onto: object.name))
+    }
+
+    #if DEBUG
+    /// `-outliner-drop "Cube>@Collection 2;Light>Cube;@A>@B"`: those drops,
+    /// through what a finger's drop calls; `@` names a collection.
+    private func dropIfRequested() async {
+        let args = ProcessInfo.processInfo.arguments
+        guard bridge != nil, let i = args.firstIndex(of: "-outliner-drop"), i + 1 < args.count else { return }
+        try? await Task.sleep(nanoseconds: 9_000_000_000)
+        for step in args[i + 1].split(separator: ";").map(String.init) {
+            let ends = step.split(separator: ">").map(String.init)
+            func entry(_ s: String) -> CollectionTree.Entry? { scene.collections?.entries.first { "@" + $0.name == s } }
+            var drag: OutlinerDrag?
+            if let e = entry(ends[0]) { drag = .collection(e.uid, from: e.parent) }
+            else if let o = scene.objects.first(where: { $0.name == ends[0] }) { drag = dragging(o, from: 0) }
+            var taken = false
+            if let drag {
+                if let e = entry(ends[1]) { taken = takes(drag, collection: e); if taken { drop(drag, collection: e) } }
+                else if let o = scene.objects.first(where: { $0.name == ends[1] }) { taken = takes(drag, object: o); if taken { drop(drag, object: o) } }
+            }
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            print("[bk] outliner-drop \(step): taken \(taken); "
+                  + (scene.collections?.entries.map { "\($0.depth):\($0.name)\($0.objects)" }.joined(separator: " ") ?? "-")
+                  + " parents \(scene.objects.map { "\($0.name)<\($0.parentName ?? "-")" })")
+            fflush(stdout)
+        }
+    }
+    #endif
 
     // MARK: collections
 
@@ -546,11 +624,12 @@ struct OutlinerView: View {
 
     @ViewBuilder
     private func dataRows(of obj: BKObject) -> some View {
-        row(icon: "triangle", name: "\(obj.name) Mesh", depth: 2, selected: false, id: nil) {}
+        let strands = OutlinerStrandData(obj)
+        row(icon: strands?.icon ?? "triangle", name: strands?.name ?? "\(obj.name) Mesh", depth: 2, selected: false, id: nil) {}
         // A hidden object keeps the mesh it was last drawn with, and nothing
         // it changes to while hidden reaches the app: its counts could be
         // ones Blender no longer holds.
-        Text(obj.visible ? "\(obj.mesh.vertices.count) verts · \(obj.mesh.indices.count / 3) tris"
+        Text(obj.visible ? strands?.counts ?? "\(obj.mesh.vertices.count) verts · \(obj.mesh.indices.count / 3) tris"
                          : "hidden · not mirrored until shown")
             .font(BTheme.Font.mono(11))
             .foregroundStyle(BTheme.textDim.opacity(0.7))
@@ -564,7 +643,9 @@ struct OutlinerView: View {
             row(icon: "wrench.and.screwdriver", name: mod.name,
                 depth: 2, selected: false, id: nil) {}
         }
-        row(icon: "circle.fill", name: obj.material.name, depth: 2, selected: false, id: nil) {}
+        ForEach(Array((strands?.materials ?? [obj.material.name]).enumerated()), id: \.offset) { _, name in
+            row(icon: "circle.fill", name: name, depth: 2, selected: false, id: nil) {}
+        }
         if obj.mesh.hasUVs {
             // Blender's name for the map when the mirror carried one; the
             // simulator's projection has none and Blender's default stands in.
@@ -604,5 +685,66 @@ struct OutlinerView: View {
         // back may not be the one asked for — which is why the rename goes
         // through bpy rather than being applied here and echoed.
         bridge?.run(Bpy.rename(obj.name, to: wanted), undo: "Rename")
+    }
+}
+
+/// What the Outliner's rows are dragged as.
+enum OutlinerDrag: Equatable {
+    /// Objects by name, each with the collection it was dragged from.
+    case objects([String], from: [Int])
+    case collection(Int, from: Int)
+}
+
+/// A row that can be dragged and dropped on: held, it lifts; a row that would
+/// take it lights up while it is over it.
+private struct OutlinerDragging: ViewModifier {
+    let drag: OutlinerDrag?
+    let key: String
+    @Binding var dragged: OutlinerDrag?
+    @Binding var over: String?
+    let takes: (OutlinerDrag) -> Bool
+    let drop: (OutlinerDrag) -> Void
+
+    func body(content: Content) -> some View {
+        lifted(content)
+            .overlay {
+                if over == key {
+                    RoundedRectangle(cornerRadius: 4).stroke(BTheme.select, lineWidth: 2).allowsHitTesting(false)
+                }
+            }
+            .onDrop(of: [.text], delegate: Drop(key: key, dragged: $dragged, over: $over, takes: takes, drop: drop))
+    }
+
+    @ViewBuilder private func lifted(_ content: Content) -> some View {
+        if let drag {
+            content.onDrag {
+                dragged = drag
+                return NSItemProvider(object: "" as NSString)
+            }
+        } else {
+            content
+        }
+    }
+
+    private struct Drop: DropDelegate {
+        let key: String
+        @Binding var dragged: OutlinerDrag?
+        @Binding var over: String?
+        let takes: (OutlinerDrag) -> Bool
+        let drop: (OutlinerDrag) -> Void
+
+        func validateDrop(info: DropInfo) -> Bool { dragged.map(takes) ?? false }
+        func dropEntered(info: DropInfo) { if validateDrop(info: info) { over = key } }
+        func dropExited(info: DropInfo) { if over == key { over = nil } }
+        func dropUpdated(info: DropInfo) -> DropProposal? {
+            DropProposal(operation: validateDrop(info: info) ? .move : .forbidden)
+        }
+        func performDrop(info: DropInfo) -> Bool {
+            over = nil
+            guard let drag = dragged, takes(drag) else { return false }
+            dragged = nil
+            drop(drag)
+            return true
+        }
     }
 }

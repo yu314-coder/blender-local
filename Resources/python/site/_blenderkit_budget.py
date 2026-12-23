@@ -138,6 +138,10 @@ BUDGET = 2_500_000
 # Memory a change needs at its peak, per vertex it leaves: Multires Subdivide's
 # measured 560 to 730 bytes in the app, rounded up.
 PEAK_BYTES_PER_VERTEX = 800
+# The same for hair, a point: Quick Fur at High (1,200,156 points) peaked 455
+# MB above Low in desktop 5.2.1, 380 a point, and the app keeps 20 more of
+# each to draw it (`_blenderkit_hair`) with as many again on their way; rounded up.
+HAIR_PEAK_BYTES_PER_POINT = 450
 # Skin is refused on more independent loops of edges than this, for time:
 # a 30 x 30 grid (900 loops) took 18.3 s, Suzanne (499) 7.8 s, on the main
 # thread with the app frozen (round 4, group 8).
@@ -247,12 +251,20 @@ def _finite(mesh):
 
 class Counts:
     """Vertices, edges, faces and corners; `exact` when Blender would make
-    exactly these, else they bound what it makes."""
-    __slots__ = ('v', 'e', 'f', 'c', 'exact')
+    exactly these, else they bound what it makes. `made` is what a Geometry
+    Nodes modifier made of it, its mesh, its points and its instances apart
+    (`_blenderkit_nodecount.Geo`), for the next one to be given: `v` is all of
+    them in one number, and handed on as that it was read as both a mesh and
+    points — measured in desktop 5.2.1, fourteen modifiers that each move a
+    sphere's 482 vertices counted 3,948,544 and were refused — while the
+    instances were lost, so 1,600 instances of a 900-vertex grid realized by
+    a second modifier counted 3,200 for the 1,440,000 it made."""
+    __slots__ = ('v', 'e', 'f', 'c', 'exact', 'made')
 
-    def __init__(self, v, e, f, c, exact=True):
+    def __init__(self, v, e, f, c, exact=True, made=None):
         self.v, self.e, self.f, self.c = int(v), int(e), int(f), int(c)
         self.exact = bool(exact)
+        self.made = made
 
     def tuple(self):
         return (self.v, self.e, self.f, self.c)
@@ -268,6 +280,16 @@ class Counts:
 
     def bound(self):
         return Counts(self.v, self.e, self.f, self.c, False)
+
+    def beside(self, earlier):
+        """These counts of a mesh, with the points and the instances an
+        `earlier` Geometry Nodes modifier made beside it: a modifier of
+        another kind works on the mesh alone and leaves them."""
+        if earlier.made is None or self.made is not None:
+            return self
+        g = earlier.made
+        return Counts(self.v, self.e, self.f, self.c, self.exact,
+                      type(g)(self.v, self.e, self.f, self.c, g.points, g.instances, g.held))
 
     def __repr__(self):
         return "Counts(%d, %d, %d, %d%s)" % (self.v, self.e, self.f, self.c, "" if self.exact else ", bound")
@@ -423,6 +445,10 @@ class Prices:
         self.added = {}
         self.bases = {}
         self.shown = set()
+        # How much a mesh's area would grow by a change that is not laid over
+        # its data (a scale in its Edit Mode), by its pointer: the hair on it
+        # grows with it (`_surface_area`).
+        self.grown = {}
         self.render = render
         self._copies = {}
         self._objects = []
@@ -2008,7 +2034,7 @@ def _object_final(other, x):
     the old cut-off at depth 3 counted the first at 248 where Blender made
     4,194,296 — counted in full, each level would be counted twice per level
     above it, so 2^19 times, without the memo."""
-    if other is None or other == x.walk.obj or other.type not in GEOMETRY_TYPES:
+    if other is None or other == x.walk.obj or other.type not in GEOMETRY_TYPES + ('CURVES',):
         return Counts(0, 0, 0, 0)
     s = x.s
     key = (_pointer(other), s.render, x.walk.sculpt)
@@ -3409,29 +3435,185 @@ def _collection_instance(other, counting, object_counts, seen):
     return counting.Geo(instances=1, held=held)
 
 
+_GIVEN_AREA_ROOM = 4.0
+
+
+def _mesh_area(mesh):
+    """The area of a mesh's faces, times `_GIVEN_AREA_ROOM`; None where it
+    cannot be read."""
+    polygons = getattr(mesh, 'polygons', None)
+    if polygons is None:
+        return None
+    count = len(polygons)
+    if count == 0:
+        return 0.0
+    try:
+        import numpy
+        areas = numpy.empty(count, dtype=numpy.float32)
+        polygons.foreach_get('area', areas)
+        total = float(areas.sum(dtype=numpy.float64))
+    except Exception:                               # noqa: BLE001 - no numpy, or a mesh being edited
+        try:
+            total = float(sum(p.area for p in polygons))
+        except Exception:                           # noqa: BLE001
+            return None
+    return total * _GIVEN_AREA_ROOM if total == total else None
+
+
+def _hair_group(tree, s):
+    """The name of the one of Blender's own hair groups `tree` is and the count
+    knows (`_blenderkit_haircount`), None for any other. A copy that is not what
+    Blender's file has, an earlier Blender's, is taken for it once what Blender
+    holds of the objects it is on is what the count says (`_prove_copies`); one
+    the change being priced edits is not."""
+    if tree is None:
+        return None
+    hair = _sibling('_blenderkit_haircount')
+    if hair.bundled(tree):
+        return tree.name if tree.name in hair.COUNTED else None
+    if hair.carried(tree) is None:
+        return None
+    if s.values:
+        inside = hair.groups_in(tree)
+        for owner in s.owners.values():
+            try:
+                block = owner.id_data
+                if isinstance(block, bpy.types.NodeTree) and block.session_uid in inside:
+                    return None
+            except (AttributeError, ReferenceError):
+                continue
+    name = hair.name_of(tree)
+    if name is None and _prove_copies(hair):
+        name = hair.name_of(tree)
+    return name
+
+
+def _prove_copies(hair):
+    """Takes the copies of Blender's hair groups whose contents are not those of
+    this Blender's (`_blenderkit_haircount.unproven`) for what their names say,
+    where every object they are shown on holds no more than that makes. True when
+    any was taken. Only a copy Blender has evaluated as it is: one edited since
+    did not make what is held."""
+    doubted = {}                # the digest: a copy with it
+    users = []
+    graph = bpy.context.view_layer.depsgraph if bpy.context.view_layer is not None else None
+    if graph is None:
+        return False
+
+    def evaluated(tree, word):
+        try:
+            copy = tree.evaluated_get(graph)
+            return copy != tree and hair.digest(copy) == word
+        except (AttributeError, ReferenceError, RuntimeError):
+            return False
+    for obj in bpy.data.objects:
+        words = set()
+        for m in getattr(obj, 'modifiers', ()):
+            if m.type == 'NODES' and m.show_viewport and m.node_group is not None:
+                word = hair.unproven(m.node_group)
+                if word is not None and (word in doubted or evaluated(m.node_group, word)):
+                    doubted.setdefault(word, m.node_group)
+                    words.add(word)
+        if words:
+            users.append((obj, words))
+    if not doubted:
+        return False
+    for tree in doubted.values():
+        hair.trust(tree)
+    seen, wrong = set(), set()
+    for obj, words in users:
+        held = _held_count(obj)
+        if not held:
+            continue
+        s = Prices()
+        try:
+            agrees = held <= 1.05 * _walk(obj, s).final.v
+        except Unpriceable:
+            agrees = False
+        finally:
+            s.close()
+        (seen if agrees else wrong).update(words)
+    proven = seen - wrong
+    for word, tree in doubted.items():
+        if word not in proven:
+            hair.trust(tree, False)
+    return bool(proven)
+
+
 def _g_nodes(x, c):
     """Geometry Nodes: an upper bound of what its group makes, read node by
     node (`_blenderkit_nodecount`), every setting as the changes leave it. A
     group whose count only Blender running it could say is refused in words
     (Unpriceable), not counted as keeping what it is given — as it was until
     round 4's fix round 2 review measured a Grid of 1,900 × 1,900 built
-    unpriced at 3,610,000 vertices."""
+    unpriced at 3,610,000 vertices. Blender's own hair groups are counted by
+    what each is known to make (`_blenderkit_haircount`)."""
     counting = _sibling('_blenderkit_nodecount')
+    hair = _sibling('_blenderkit_haircount')
+    group = x.s.get(x.modifier, 'node_group')
+    if _hair_group(group, x.s):
+        return _hair_counts(x, c, group, hair)
 
     def object_counts(other, seen=()):
         instanced = _collection_instance(other, counting, object_counts, seen)
         if instanced is not None:
             return instanced
         made = _object_final(other, x)
+        if made.made is not None:
+            # Its own Geometry Nodes' instances and points with it.
+            return made.made.with_area(None)
+        if getattr(other, 'type', None) == 'CURVES':
+            return counting.Geo(points=made.v)
         # A curve's or a text's own geometry is curves, which a node that
         # reads points (Curve to Mesh, Resample Curve) counts by its points.
         points = made.v if getattr(other, 'type', None) in ('CURVE', 'FONT') else 0
         return counting.Geo(made.v, made.e, made.f, made.c, points=points)
 
-    counter = counting.Counter(object_counts, x.s.get)
-    # What the group is given. A curve object's Geometry Nodes take its
-    # curves, not the mesh its bevel builds, and a node that reads curves
-    # (Curve to Mesh, Resample Curve, Curve to Points) counts their points.
+    def hair_group(tree, given, setting):
+        """What a group node inside this group makes when its tree is one of
+        Blender's own hair groups; None where it is walked like any other."""
+        name = _hair_group(tree, x.s)
+        if name is None or name == hair.INTERPOLATE:
+            return None
+        if name in hair.KEEPS:
+            return given
+        try:
+            made = hair.makes(tree, hair.Given(given.points, given.points), setting, _hair_area(x, hair),
+                              render=x.s.render)
+        except hair.Varies as why:
+            raise counting.Unknown(str(why)) from None
+        return counting.Geo(given.v, given.e, given.f, given.l, made.points, given.instances, given.held)
+
+    counter = counting.Counter(object_counts, x.s.get, hair_group)
+    try:
+        made = counter.count(x.modifier, _given(x, c, counting, hair))
+    except counting.Unknown as why:
+        raise Unpriceable(
+            "%s's %s makes what only Blender running its node group can count (%s), and the app "
+            "counts every modifier before Blender builds it; give that a constant value, or use a "
+            "modifier of Blender's own" % (x.walk.obj.name, getattr(x.modifier, 'name', 'Geometry Nodes'),
+                                          why)) from None
+    return Counts(made.total(), made.e, made.f, made.l, False, made)
+
+
+def _given(x, c, counting, hair):
+    """The geometry (`_blenderkit_nodecount.Geo`) a Geometry Nodes modifier is
+    given, counted as `c`."""
+    obj = x.walk.obj
+    earlier = [m for m, _ in x.walk.steps[:-1]]
+    if c.made is not None:
+        # What an earlier one made. Its faces' area holds only while nothing
+        # between the two could have stretched them.
+        return c.made if earlier and earlier[-1].type == 'NODES' else c.made.with_area(None)
+    if obj.type == 'CURVES' and c is x.walk.steps[0][1]:
+        return counting.Geo(points=c.v)        # hair, which has no mesh
+    # Blender's own groups that only mark the mesh (Capture Rest Geometry, on
+    # every mesh with fur) leave it as it was.
+    earlier = [m for m in earlier if not (m.type == 'NODES' and _hair_group(x.s.get(m, 'node_group'), x.s)
+                                          in hair.MARKS)]
+    # A curve object's Geometry Nodes take its curves, not the mesh its bevel
+    # builds, and a node that reads curves (Curve to Mesh, Resample Curve,
+    # Curve to Points) counts their points.
     # Fix round 2's re-check, sandboxed desktop 5.2.1: a Bézier curve at
     # Resolution U 1,024 under Group Input -> Curve to Mesh (a Curve Circle
     # profile of Resolution 3,000) built 3,075,000 vertices from a script
@@ -3440,26 +3622,184 @@ def _g_nodes(x, c):
     # whose curve points read 0. So the points are bounded too: by the
     # curve's control points times its resolutions (`_curve_points`) and by
     # what is given as a mesh (each evaluated point is at least one vertex of
-    # it), for a curve's or a text's first modifiers and for what an earlier
-    # Geometry Nodes modifier made (its curves are in the count it hands on).
+    # it), for a curve's or a text's first modifiers.
     points = 0
-    obj = x.walk.obj
-    earlier = [m for m, _ in x.walk.steps[:-1]]
     if obj.type in ('CURVE', 'FONT', 'CURVES') or any(getattr(m, 'type', None) == 'NODES' for m in earlier):
         points = c.v
         if obj.type == 'CURVE':
             data = x.s.data_of(obj)
             if data is not None and hasattr(data, 'splines'):
                 points = max(points, _curve_points(data))
+    # The area of what it is given, for Distribute Points on Faces: known for a
+    # mesh object's own mesh where this is its first modifier (an earlier one
+    # may have made any faces at all). It is the mesh as it is when counted,
+    # with room for it to be reshaped to twice its size before the next count
+    # (`_GIVEN_AREA_ROOM`): vertices moved in Edit Mode change no count, so
+    # nothing counts again as they move.
+    area = None
+    if obj.type == 'MESH' and not earlier:
+        area = _mesh_area(x.s.data_of(obj))
+    return counting.Geo(c.v, c.e, c.f, c.c, points=points, area=area)
+
+
+def _surface_area(surface, s, resting, hair):
+    """The area Generate and Interpolate Hair Curves spread their hairs over
+    on `surface`, in its own space. With Resting Surface on and the rest
+    shape kept (Capture Rest Geometry, which Empty Hair and Quick Fur add), it
+    is the mesh's own, whatever its modifiers make of it: measured in desktop
+    5.2.1, 1,260 hairs on a sphere, and still 1,260 displaced to twice its
+    area. Without either it is the shape as evaluated (2,818), taken as it is
+    now with room for the change being priced (`_GIVEN_AREA_ROOM`)."""
+    if surface is None or surface.type != 'MESH':
+        return 0.0
+    grown = s.grown.get(_pointer(surface), 1.0)
+    plain = hair.plain_area(s.data_of(surface)) * grown
+    if resting and any(m.type == 'NODES' and s.get(m, 'show_viewport')
+                       and _hair_group(s.get(m, 'node_group'), s) == 'Capture Rest Geometry'
+                       for m in _stack(surface, s)):
+        grown, sure = _grown_before_rest(surface, s, hair)
+        if sure:
+            return plain * grown
+        plain *= grown
+    if not len(surface.modifiers) and getattr(surface.data, 'shape_keys', None) is None:
+        return plain
+    shown = 0.0
     try:
-        made = counter.count(x.modifier, counting.Geo(c.v, c.e, c.f, c.c, points=points))
-    except counting.Unknown as why:
-        raise Unpriceable(
-            "%s's %s makes what only Blender running its node group can count (%s), and the app "
-            "counts every modifier before Blender builds it; give that a constant value, or use a "
-            "modifier of Blender's own" % (x.walk.obj.name, getattr(x.modifier, 'name', 'Geometry Nodes'),
-                                          why)) from None
-    return Counts(made.total(), made.e, made.f, made.l, False)
+        # As Blender evaluated it last, without asking it to now: asked for
+        # inside depsgraph_update_pre, an evaluation takes the change being
+        # priced with it, at its old value, and nothing tags it again. Desktop
+        # 5.2.1, Resting Surface off: no Density reached the hair any more.
+        evaluated = surface.evaluated_get(bpy.context.view_layer.depsgraph)
+        if evaluated != surface:
+            shown = hair.plain_area(evaluated.data)
+    except (AttributeError, ReferenceError, RuntimeError):
+        shown = plain
+    return max(plain, shown * grown) * _GIVEN_AREA_ROOM
+
+
+# What a modifier above Capture Rest Geometry does to the area hairs are spread
+# over. Blender spreads them over the mesh's rest_position, which it stores
+# before the modifiers run: one that copies faces copies it with them, one that
+# only moves points leaves it. Desktop 5.2.1, Low fur on a sphere (1,000
+# expected): Displace, Armature and Subdivision 1,004 to 1,026, Solidify
+# 1,981, Mirror on two axes 3,937, an Array of 10 9,886.
+_COPIES_AREA = {'ARRAY', 'MIRROR', 'SOLIDIFY'}
+_KEEPS_AREA = {'SUBSURF', 'MULTIRES', 'TRIANGULATE', 'DECIMATE', 'EDGE_SPLIT', 'WELD', 'MASK', 'BUILD', 'BEVEL'}
+
+
+def _grown_before_rest(surface, s, hair):
+    """(how many times over the modifiers above Capture Rest Geometry, or all
+    of them where there is none yet, make that area, whether that is known)."""
+    w, grown = _walk(surface, s), 1.0
+    if not s.get(surface, 'add_rest_position_attribute') and any(
+            _hair_group(s.get(m, 'node_group'), s) for m, _ in w.steps if getattr(m, 'type', None) == 'NODES'):
+        return 1.0, not w.steps or getattr(w.steps[0][0], 'type', None) == 'NODES'
+    counts = [c for _, c in w.steps] + [w.final]
+    for i, (m, given) in enumerate(w.steps):
+        kind = getattr(m, 'type', None)
+        name = _hair_group(s.get(m, 'node_group'), s) if kind == 'NODES' else None
+        if name == 'Capture Rest Geometry':
+            break
+        if name is not None:
+            continue
+        if kind in _COPIES_AREA:
+            grown *= max(1.0, counts[i + 1].f / max(1, given.f))
+        elif kind not in _KEEPS_AREA and kind not in _KEEPS_TOPOLOGY:
+            return grown, False
+    return grown, True
+
+
+def _hair_area(x, hair):
+    """`area(resting, source, surface)` for `_blenderkit_haircount.makes`:
+    Generate's Surface Source — the hair object's own surface (Attached), the
+    geometry the modifier is given (Input), or a picked object (Object), whose
+    area is as the hair object sees it: a sphere at half the hair object's
+    scale gave 319 hairs for 1,261."""
+    def area(resting, source, surface):
+        obj, s = x.walk.obj, x.s
+        if source == 'Input':
+            if obj.type == 'CURVES':
+                return 0.0
+            earlier = [m for m, _ in x.walk.steps[:-1]
+                       if not (m.type == 'NODES' and _hair_group(s.get(m, 'node_group'), s) in hair.MARKS)]
+            if obj.type != 'MESH' or any(m.type not in _KEEPS_TOPOLOGY for m in earlier):
+                raise hair.Varies("%s's %s spreads its hairs over what the modifiers above it make"
+                                  % (obj.name, getattr(x.modifier, 'name', 'Generate Hair Curves')),
+                                  "move it to the top of the modifiers")
+            plain = hair.plain_area(s.data_of(obj)) * s.grown.get(_pointer(obj), 1.0)
+            return plain * (_GIVEN_AREA_ROOM if earlier else 1.0)
+        if source != 'Object':
+            data = s.get(obj, 'data')
+            return _surface_area(s.get(data, 'surface') if hasattr(data, 'surface') else None, s, resting, hair)
+        if not isinstance(surface, bpy.types.Object):
+            return 0.0
+        import numpy as np
+        try:
+            seen = np.linalg.inv(np.array(_matrix(obj, s), dtype=np.float64)) @ np.array(_matrix(surface, s),
+                                                                                       dtype=np.float64)
+            sizes = np.linalg.svd(seen[:3, :3], compute_uv=False)
+        except np.linalg.LinAlgError:
+            raise hair.Varies("%s is scaled to nothing" % obj.name) from None
+        return _surface_area(surface, s, resting, hair) * float(sizes[0] * sizes[1])
+    return area
+
+
+def _hair_setting(m, tree, s, hair):
+    """`setting(identifier)` for `_blenderkit_haircount.makes`: a modifier's
+    input as the price's changes leave it."""
+    input_of = _sibling('_blenderkit_nodecount').input_of
+
+    def setting(identifier):
+        return hair.setting_of(m, tree, identifier, s.get, input_of)
+
+    def most(identifier):
+        data = s.get(m.id_data, 'data')
+        surface = s.get(data, 'surface') if hasattr(data, 'surface') else None
+        mesh = s.data_of(surface) if surface is not None and surface.type == 'MESH' else None
+        attribute = mesh.attributes.get(s.get(input_of(m, identifier), 'attribute_name')) if mesh is not None else None
+        if attribute is None:
+            return 1.0                     # a vertex group's weights, or nothing
+        values = _gate()._attribute_array(attribute)
+        return max(0.0, float(values.max())) if len(values) else 0.0
+    setting.most = most
+    return setting
+
+
+def _longest_curve(x, hair):
+    """The points of the longest curve the walk's last modifier is given: an
+    Interpolate gives each hair it makes its guides' points."""
+    obj, s = x.walk.obj, x.s
+    longest = hair.longest_curve(s.get(obj, 'data')) if obj.type == 'CURVES' else 0
+    steps = x.walk.steps
+    for i in range(len(steps) - 1):
+        m, given = steps[i]
+        if getattr(m, 'type', None) != 'NODES':
+            continue
+        tree = s.get(m, 'node_group')
+        if _hair_group(tree, s):
+            longest = hair.makes(tree, hair.Given(given.v, longest), _hair_setting(m, tree, s, hair),
+                                 lambda *_: 0.0, render=s.render).longest
+        elif tree is not None:
+            # A group of anyone's own may join every point into one curve.
+            longest = steps[i + 1][1].v
+    return longest
+
+
+def _hair_counts(x, c, tree, hair):
+    """What one of Blender's own hair groups makes of `c`."""
+    if hair.name_of(tree) in hair.KEEPS:
+        return c
+    counting = _sibling('_blenderkit_nodecount')
+    given = _given(x, c, counting, hair)
+    try:
+        made = hair.makes(tree, hair.Given(given.points, _longest_curve(x, hair)),
+                          _hair_setting(x.modifier, tree, x.s, hair), _hair_area(x, hair), render=x.s.render)
+    except hair.Varies as why:
+        raise Unpriceable("%s, and the app counts every hair before Blender makes it; %s"
+                          % (why, why.instead)) from None
+    # The mesh and the instances it was given stay beside its hairs.
+    out = counting.Geo(given.v, given.e, given.f, given.l, made.points, given.instances, given.held)
+    return Counts(out.total(), out.e, out.f, out.l, False, out)
 
 
 def _reduce(x, c):
@@ -3651,7 +3991,8 @@ def _walk_once(obj, s, sculpt, refine):
             # Blender is asked for a mesh: never for a Grease Pencil's or hair
             # curves' points (fix round 3: a Line Art's bound refined this way
             # raised "Object does not have geometry data").
-            made = Counts(*_evaluate(obj, s, w.stack, i + 1, w.sculpt).counts.tuple())
+            made = Counts(*_evaluate(obj, s, w.stack, i + 1, w.sculpt).counts.tuple()).beside(made)
+        made = made.beside(counts)
         if not made.exact and m.type not in _TIGHT:
             w.tight = False
         counts = made
@@ -4071,8 +4412,11 @@ def _references(obj, s):
             # Line Art drawing the whole scene reads every object of it.
             found.update(o for o in bpy.context.scene.objects if o.type in GEOMETRY_TYPES and o != obj)
     data = s.get(obj, 'data')
-    for ref in ('bevel_object', 'taper_object', 'follow_curve'):
-        other = getattr(data, ref, None) if data is not None else None
+    # And a hair object's surface: its hairs are spread by the surface's area
+    # (Low fur on a sphere scaled 6, then Apply Scale, made 12,036 points
+    # 432,096 with no price, desktop 5.2.1).
+    for ref in ('bevel_object', 'taper_object', 'follow_curve', 'surface'):
+        other = s.get(data, ref) if data is not None and hasattr(data, ref) else None
         if other is not None:
             found.add(other)
     return found
@@ -4208,26 +4552,58 @@ def refuse_count(obj, count, change, instead, note=""):
     more memory than this process has left. `change` says what would make
     them ("Level 4", "Subdivision level 5"), `instead` what to do, and `note`
     follows the count."""
+    what = "hair points" if getattr(obj, 'type', None) == 'CURVES' else "vertices"
     if count > BUDGET:
         raise RuntimeError(
-            "%s would give %s %s vertices%s, and this app stops at %s so it does not run "
-            "out of memory. %s" % (change, obj.name, format(count, ','), note, format(BUDGET, ','),
+            "%s would give %s %s %s%s, and this app stops at %s so it does not run "
+            "out of memory. %s" % (change, obj.name, format(count, ','), what, note, format(BUDGET, ','),
                                    instead))
     free = available_memory()
-    need = count * PEAK_BYTES_PER_VERTEX
+    need = count * _peak_bytes(obj)
     if free is not None and need > free:
         raise RuntimeError(
-            "%s would give %s %s vertices%s, which needs about %.1f GB of memory, and %.1f GB "
-            "is free. Close other apps, or %s" % (change, obj.name, format(count, ','), note, need / 1e9,
-                                                  free / 1e9, instead[0].lower() + instead[1:]))
+            "%s would give %s %s %s%s, which needs about %s GB of memory, and %s GB "
+            "is free. Close other apps, or %s" % (change, obj.name, format(count, ','), what, note, _gigabytes(need),
+                                                  _gigabytes(free), instead[0].lower() + instead[1:]))
     return count
 
 
-def _over(count):
+def _peak_bytes(obj):
+    """What a vertex of `obj` needs at the peak of making it: a hair's point
+    needs less than a mesh's vertex."""
+    return _hair_bytes() if getattr(obj, 'type', None) == 'CURVES' else PEAK_BYTES_PER_VERTEX
+
+
+# What the Rendered view takes to show a point of hair, beside the hair itself:
+# the footprint of desktop 5.2.1 at 512 x 512 with 0 / 120,060 / 1,199,952
+# points already made was EEVEE 974 / 1,073 / 2,460 MB and Workbench 206 / 312
+# / 953. Cycles, which desktop Blender does not draw offscreen, is given what
+# it takes in a render.
+_HAIR_VIEW_BYTES = {'BLENDER_EEVEE': 1240, 'BLENDER_WORKBENCH': 620, 'CYCLES': 510}
+
+
+def _hair_bytes():
+    """What a point of hair needs at the peak of making it, with what an open
+    Rendered view then takes to show it."""
+    rendered = sys.modules.get('_blenderkit_rendered')
+    if rendered is None or not rendered._views:
+        return HAIR_PEAK_BYTES_PER_POINT
+    return HAIR_PEAK_BYTES_PER_POINT + _HAIR_VIEW_BYTES.get(rendered.engine(), 1240)
+
+
+def rendered_view_hair():
+    """What the Rendered view takes for the hair the view layer shows."""
+    layer = bpy.context.view_layer
+    points = sum(_held_count(o) for o in (layer.objects if layer is not None else ())
+                 if o.type == 'CURVES' and o.visible_get())
+    return points * _HAIR_VIEW_BYTES.get(bpy.context.scene.render.engine, 1240)
+
+
+def _over(count, obj=None):
     if count > BUDGET:
         return True
     free = available_memory()
-    return free is not None and count * PEAK_BYTES_PER_VERTEX > free
+    return free is not None and count * _peak_bytes(obj) > free
 
 
 def _skin_refusal(obj, loops):
@@ -4346,15 +4722,16 @@ def _judge(objects, s, change, instead, sculpt=None):
     vertex past float's reach. An object already past the budget (opened from
     a file) can still be changed in ways that do not make it heavier — 'now'
     being what Blender holds when the count of now is close (`_TIGHT`)."""
+    hairs = []
     for obj in objects:
         try:
             after = _final(obj, s, sculpt, light=True)
-            if after.refined == 'light' and (_over(after.final.v) or (
+            if after.refined == 'light' and (_over(after.final.v, obj) or (
                     obj.type == 'META' and meta_seconds(obj, s, after.final.v) > METABALL_SECONDS)):
                 # The bound is past a limit: the count is made exact before it
                 # is judged (`_final`), and everything below reads that.
                 after = _final(obj, s, sculpt)
-            if (s.huge or _could_overflow(obj, s)) and not _over(after.final.v) \
+            if (s.huge or _could_overflow(obj, s)) and not _over(after.final.v, obj) \
                     and obj.type not in ('VOLUME', 'GREASEPENCIL'):
                 _finite_after(obj, s)
         except Unpriceable as why:
@@ -4375,7 +4752,9 @@ def _judge(objects, s, change, instead, sculpt=None):
             loops, skin = _skin_loops(after)
         samples = _ocean_samples(after)
         count = after.final.v + after.extra
-        heavy = _over(count)
+        if obj.type == 'CURVES':
+            hairs.append((obj, count))
+        heavy = _over(count, obj)
         try:
             seconds, subdivision = _subdivision_seconds(after)
         except Unpriceable as why:
@@ -4494,6 +4873,62 @@ def _judge(objects, s, change, instead, sculpt=None):
                     "memory, and %.1f GB is free. Close other apps, or use a lower Resolution."
                     % (change, obj.name, format(samples, ','), samples * OCEAN_BYTES_PER_SAMPLE / 1e9,
                        free / 1e9))
+    if len(hairs) > 1:
+        _judge_hairs(hairs, s, change, instead)
+
+
+def _judge_hairs(hairs, s, change, instead):
+    """Refuses, in words, a change that leaves each of several hair objects
+    inside the memory left, and all of them together past it and heavier than
+    they are. `hairs`: each one and its points after. Desktop 5.2.1 with 60 MB
+    free: one line that raised six Low furs' Density eightfold made 576,732
+    points, each fur priced by itself and let through."""
+    free = available_memory()
+    if free is None:
+        return
+    need = _hairs_need(hairs, s)
+    if need <= free:
+        return
+    now, were = Prices(render=s.render), 0
+    try:
+        for obj, _ in hairs:
+            try:
+                were += s.was[_pointer(obj)] if _pointer(obj) in s.was else _final(obj, now).final.v
+            except Unpriceable:
+                were += _held_count(obj)
+    finally:
+        now.close()
+    total = sum(count for _, count in hairs)
+    if total > were:
+        raise RuntimeError(
+            "%s would give %s %s hair points in all, which needs about %s GB of memory, and %s GB is free. Close "
+            "other apps, or %s" % (change, _named(sorted((obj for obj, _ in hairs), key=lambda o: o.name)),
+                                   format(total, ','), _gigabytes(need), _gigabytes(free),
+                                   instead[0].lower() + instead[1:]))
+
+
+def _hairs_need(hairs, s):
+    """The memory Blender needs to make `hairs` (each object and its points
+    after): what they grow by, and the largest again beside the one it holds."""
+    grown = again = 0
+    for obj, count in hairs:
+        held = s.was[_pointer(obj)] if _pointer(obj) in s.was else _held_count(obj)
+        grown += max(0, count - held)
+        again = max(again, min(count, held))
+    return (grown + again) * _hair_bytes()
+
+
+def _named(objects, most=3):
+    """Their names for a sentence: the first few, and how many more."""
+    names = [o.name for o in objects]
+    if len(names) > most:
+        return "%s and %d more" % (", ".join(names[:most]), len(names) - most)
+    return " and ".join(part for part in (", ".join(names[:-1]), names[-1]) if part)
+
+
+def _gigabytes(size):
+    """0.3 for 0.3 GB, and 0.04 where one decimal would read nothing."""
+    return "%.1f" % (size / 1e9) if size >= 5e7 else "%.2f" % (size / 1e9)
 
 
 # --------------------------------------------------------------------------
@@ -4667,13 +5102,20 @@ def _finite_after(obj, s):
     stack = _stack(obj, s)
     copy = _materialize(obj, s, stack, len(stack), obj.mode == 'SCULPT')
     evaluated = copy.evaluated_get(_depsgraph())
-    mesh = evaluated.to_mesh()
+    curves = evaluated.data if obj.type == 'CURVES' else None      # hair makes no mesh
+    mesh = evaluated.to_mesh() if curves is None else None
     try:
-        n = len(mesh.vertices) if mesh is not None else 0
+        if curves is not None:
+            n = len(curves.points)
+        else:
+            n = len(mesh.vertices) if mesh is not None else 0
         if not n:
             return
         co = np.empty(3 * n, dtype=np.float32)
-        mesh.vertices.foreach_get('co', co)
+        if curves is not None:
+            curves.position_data.foreach_get('vector', co)
+        else:
+            mesh.vertices.foreach_get('co', co)
         if not np.isfinite(co).all():
             raise NonFinite(obj.name)
         # And within reach of the app's own float arithmetic, which squares
@@ -4684,7 +5126,8 @@ def _finite_after(obj, s):
         if not math.isfinite(reach) or reach > REACH:
             raise NonFinite(obj.name)
     finally:
-        evaluated.to_mesh_clear()
+        if curves is None:
+            evaluated.to_mesh_clear()
 
 
 def _magnitude(value):
@@ -5045,7 +5488,7 @@ def price_state(changes, stuck, structs, hidden, disabled, title=None, animated=
                 base = Counts(BUDGET * 1000, 0, 0, 0, False)
             finally:
                 bound.close()
-            if _over(base.v):
+            if _over(base.v, o):
                 stand_over.append(o)
     label = title
     if label is None and changes:
@@ -5083,10 +5526,9 @@ def price_state(changes, stuck, structs, hidden, disabled, title=None, animated=
             if o.name in collection.objects:
                 collection.objects.unlink(o)
         notes.append("%s was taken out of the scene (it is still in bpy.data.objects)" % o.name)
-    names = sorted({m.id_data.name for m in kept})
-    if names:
-        notes.append("the modifiers of %s are hidden in the viewport until it is lighter"
-                     % ", ".join(names))
+    left = sorted({m.id_data for m in kept}, key=lambda o: o.name)
+    if left:
+        notes.append("the modifiers of %s are hidden in the viewport until it is lighter" % _named(left, 8))
     for s in structs:
         if s.kind == 'modifier_added':
             notes.append("the new %s stays hidden" % s.item.name)
@@ -5149,6 +5591,8 @@ def _gate_label(c):
             words = c.owner.bl_rna.properties[path].name or path.replace('_', ' ')
         except (AttributeError, KeyError, TypeError):
             words = path.replace('_', ' ')
+        if path == 'data':
+            return "Changing the values of %s" % what          # an attribute's
         return "Moving %s's %s" % (what, words)
     value = c.new
     try:
@@ -6248,12 +6692,88 @@ def _record_places(changes):
             record[1][key] = value
 
 
+def _hair_on(surfaces):
+    """The scene's hair objects that grow on any of `surfaces`."""
+    return [o for o in bpy.context.scene.objects
+            if o.type == 'CURVES' and getattr(o.data, 'surface', None) in surfaces]
+
+
+def _price_fur_on_edited(keywords):
+    """A scale in a mesh's Edit Mode, for the hair on that mesh: its hairs are
+    spread by the mesh's area, so they grow with it (449,000 points became
+    971,952 at 1.5, desktop 5.2.1). Counted as if all of the mesh were
+    selected."""
+    edited = [o for o in getattr(bpy.context, 'objects_in_mode', None) or () if o.type == 'MESH']
+    hairs = _hair_on(edited)
+    if not hairs:
+        return
+    sizes = sorted((abs(float(v)) for v in keywords.get('value', (1.0, 1.0, 1.0))), reverse=True)
+    factor = sizes[0] * sizes[1] if len(sizes) > 1 else 1.0
+    if not factor > 1.0:
+        return
+    s = Prices()
+    try:
+        for o in edited:
+            s.grown[_pointer(o)] = factor
+        _judge(hairs, s, "Scale", "Scale it less, or lower the Density of its hair's modifiers.")
+    finally:
+        s.close()
+
+
+def _times_over(obj, hair):
+    """How many times Quick Fur's own number of hairs `obj` gets: its Density
+    divides by the mesh's polygons, before the modifiers."""
+    own = sum(p.area for p in obj.data.polygons)
+    if not own > 0.0:
+        return 1.0
+    s = Prices()
+    try:
+        grown, sure = _grown_before_rest(obj, s, hair)
+    finally:
+        s.close()
+    area = hair.plain_area(obj.data) * grown
+    if not sure:
+        area = max(area, hair.plain_area(obj.evaluated_get(bpy.context.view_layer.depsgraph).data))
+    return area / own
+
+
+def price_quick_fur(**keywords):
+    """Object ▸ Quick Effects ▸ Quick Fur, before it makes anything: its hairs
+    on each selected mesh it can grow on (one with a UV map; Blender leaves
+    the others out with a warning). Refused inside, part of the fur stays:
+    measured with 300 MB free, High returned FINISHED without a word and left
+    its modifiers hidden."""
+    hair = _sibling('_blenderkit_haircount')
+    meshes = [o for o in getattr(bpy.context, 'selected_objects', None) or ()
+              if o.type == 'MESH' and len(o.data.uv_layers)]
+    if not meshes:
+        return
+    keywords = {key: value for key, value in keywords.items() if key in ('density', 'view_percentage')}
+    plain = hair.quick_fur_points(**keywords)
+    # Quick Fur's Density is for the mesh's own faces, and Capture Rest Geometry
+    # goes below its modifiers: an Array of 10 makes ten times the hairs.
+    each = max(int(plain * _times_over(o, hair)) for o in meshes)
+    change = "Quick Fur (Density %s)" % str(keywords.get('density', 'MEDIUM')).title()
+    instead = "Choose a lower Density, or lower its View Percentage."
+    free = available_memory()
+    need = each * len(meshes) * _hair_bytes()
+    if each > BUDGET or (free is not None and need > free):
+        raise RuntimeError(
+            "%s would make about %s hair points%s, which needs about %s GB of memory%s. %s"
+            % (change, format(each * len(meshes), ','), "" if len(meshes) == 1 else " on %d meshes" % len(meshes),
+               _gigabytes(need), "" if free is None else ", and %s GB is free" % _gigabytes(free), instead))
+
+
 def price_object_moves(path, keywords):
     """An Object Mode move (`transform.translate`, `resize`, `rotate`,
     `mirror`, the snaps, the clears, Clear Parent, Set Origin) priced as the
     new places of what it moves (`price_all` of their world matrices)."""
     priced_places.clear()
-    if not _is_real_blender() or getattr(bpy.context, 'mode', 'OBJECT') != 'OBJECT':
+    if not _is_real_blender():
+        return
+    if getattr(bpy.context, 'mode', 'OBJECT') != 'OBJECT':
+        if path == 'transform.resize' and bpy.context.mode == 'EDIT_MESH':
+            _price_fur_on_edited(keywords)
         return
     from mathutils import Matrix, Vector
     moved = _moved_objects()
@@ -6497,14 +7017,15 @@ def _rendered_scenes(scene):
     return found
 
 
-def price_render(scene=None, doing="Rendering"):
+def price_render(scene=None, doing="Rendering", animation=False):
     """A render (`render.render`, the app's F12 and Render menu, the search, a
     script line), priced before Blender renders: every object the render
     shows evaluated at its render settings — a new Subdivision Surface's
     Render level is 2 where its viewport's is 1, and a modifier hidden from
     renders is left out — refused, in words, past the budget or for its
     limit surface's time. `scene`: the one the call names (the context's when
-    None), with every scene it renders too (`_rendered_scenes`). Fix round 3
+    None), with every scene it renders too (`_rendered_scenes`); `animation`:
+    all of its frames, for the hair that has the most on one of them. Fix round 3
     (October 29), desktop 5.2.1 with the app's context, the budget lowered
     to 100,000: `render.render(scene='S2')`, S2 holding X at 196,612
     vertices by its Render levels, rendered in Cycles with no refusal (the
@@ -6515,6 +7036,7 @@ def price_render(scene=None, doing="Rendering"):
         return
     scene = scene or bpy.context.scene
     seen = set()
+    hairs = []
     for other in _rendered_scenes(scene):
         shown = [o for o in other.objects if o is not None and not o.hide_render]
         gate = _gate()
@@ -6532,13 +7054,243 @@ def price_render(scene=None, doing="Rendering"):
                     raise RuntimeError("%s: %s." % (doing, str(why))) from None
                 instead = ("Lower its Render levels, or what its modifiers make in renders (their "
                            "camera toggles).")
-                if _over(w.final.v):
+                if obj.type == 'CURVES':
+                    hairs.append((w.final.v, obj))
+                    instead = ("Lower the Density of its hair's modifiers: a render makes all of their hairs, "
+                               "whatever their Viewport Amount.")
+                if _over(w.final.v, obj):
                     refuse_count(obj, w.final.v, doing, instead, " at its render settings")
                 seconds, name = _subdivision_seconds(w)
                 if seconds > SUBDIVISION_SECONDS:
                     raise RuntimeError("%s: %s" % (doing, _subdivision_refusal(obj, name, seconds)))
             finally:
                 s.close()
+    if hairs:
+        if animation and scene == bpy.context.scene and available_memory() is not None:
+            hairs = _most_hair(scene, hairs)
+        _refuse_hair_render(scene, hairs, doing)
+
+
+def _most_hair(scene, hairs):
+    """`hairs` ((points, object) of each) at the frame of an animation that has
+    the most of them: its first, its last and those with a key, which is where a
+    keyed Density has its extremes. A frame that cannot be told is left to its
+    own price."""
+    plan = frame_plan()
+    if not plan.live:
+        return hairs
+    times = {scene.frame_start, scene.frame_end}
+    for block, entries in plan.curves:
+        for curve in _bag_of(block).fcurves:
+            if any(e.path == curve.data_path for e in entries):
+                times.update(min(max(int(round(k.co.x)), scene.frame_start), scene.frame_end)
+                             for k in curve.keyframe_points)
+    most = hairs
+    for t in sorted(times)[:100]:
+        s = Prices(render=True)
+        try:
+            for owner, key, value in _frame_changes(float(t))[0]:
+                s.change(owner, key, value)
+            found = [(_final(obj, s).final.v, obj) for _, obj in hairs]
+        except (RuntimeError, AttributeError, ReferenceError):
+            continue
+        finally:
+            s.close()
+        most = max(most, found, key=lambda each: sum(count for count, _ in each))
+    return most
+
+
+# What an engine takes for a render, and for each of hair's own points, a
+# Mac's footprint in desktop 5.2.1 (256 x 256, none / 1,012 / 10,009 / 100,004
+# hairs of 12 points): EEVEE 862 / 941 / 1,034 / 1,954 MB, Workbench 173 / 205
+# / 241 / 712, Cycles 5 / 27 / 28 / 42 (whose own is what `_refuse_for_memory`
+# measured). The render evaluates the hair a second time (340 bytes a point).
+_HAIR_RENDER_BYTES = {'BLENDER_EEVEE': 910, 'BLENDER_WORKBENCH': 450, 'CYCLES': 510}
+# Less hair than this does not decide whether a render fits: the same scene
+# without any is not asked.
+_HAIR_RENDER_LEAST = 64 << 20
+
+
+def _engine_bytes(scene):
+    """What `scene`'s engine takes for a render of its size, hair aside."""
+    r = scene.render
+    pixels = r.resolution_x * r.resolution_y * r.resolution_percentage ** 2 // 10000
+    if r.engine == 'CYCLES':
+        return (550 << 20) + pixels * 40
+    if r.engine != 'BLENDER_EEVEE':
+        return (170 << 20) + pixels * 40
+    try:
+        pool = int(scene.eevee.shadow_pool_size) if scene.eevee.use_shadows else 0
+    except (AttributeError, TypeError, ValueError):
+        pool = 512
+    return ((600 + pool) << 20) + pixels * 90
+
+
+def _refuse_hair_render(scene, hairs, doing):
+    """Refuses a render whose hair and engine need more memory than is free.
+    `hairs`: (points at render settings, object) of each."""
+    free = available_memory()
+    points = sum(count for count, _ in hairs)
+    own = points * _HAIR_RENDER_BYTES.get(scene.render.engine, 910)
+    if free is None or own < _HAIR_RENDER_LEAST:
+        return
+    need = _engine_bytes(scene) + own
+    if need > free:
+        cycles = "" if scene.render.engine == 'CYCLES' else " render in Cycles,"
+        raise RuntimeError(
+            "%s would need about %.1f GB of memory, %.1f GB of it for %s hair points, and %.1f GB is free. Lower "
+            "the Density of %s's hair,%s or close other apps."
+            % (doing, need / 1e9, own / 1e9, format(points, ','), free / 1e9,
+               max(hairs, key=lambda each: each[0])[1].name, cycles))
+
+
+# --------------------------------------------------------------------------
+# Hair that no price reads: the frames a simulation keeps, and what an undo or
+# a file brings back
+#
+# Blender keeps each frame a Simulation zone makes, to go back to (Cache, in its
+# Simulation Nodes panel). Hair Dynamics keeps none in its Animation mode; in
+# Physics (Experimental) desktop 5.2.1 kept 217 bytes a point a frame, 26 MB
+# for Quick Fur at Medium and 6.5 GB over 250 frames. Played forward without
+# them the hair moves the same, and nothing grows.
+
+_SIMULATED_BYTES = 217
+# A bake keeps the frames and what it packs of them until it ends: 267 measured.
+_BAKED_BYTES = 270
+_BAKES = {'object.simulation_nodes_cache_bake': "Bake Simulation",
+          'object.geometry_node_bake_single': "Bake Geometry Node"}
+_most_free = 0                  # the most memory a frame found free since the start frame
+_weighed = {}                   # session_uid: (points, frames) of the simulations let keep their frames
+
+
+def _simulates(m):
+    """Whether modifier `m` keeps something of each frame."""
+    if m.type != 'NODES' or not m.show_viewport or m.node_group is None or not any(
+            b.node is not None and b.node.bl_idname == 'GeometryNodeSimulationOutput' for b in m.bakes):
+        return False
+    if _sibling('_blenderkit_haircount').name_of(m.node_group) != 'Hair Dynamics':
+        return True
+    try:
+        return m.properties.inputs.Socket_44.value != 'Animation'
+    except (AttributeError, KeyError, TypeError):
+        return True
+
+
+def bound_simulations(scene):
+    """Before each frame Blender evaluates: a simulation whose frames would take
+    more than half of the memory left keeps none of them, and the app says so.
+    At the scene's first frame from what Hair Dynamics keeps; later when half
+    of what was free then has gone, where a simulation starts over."""
+    global _most_free
+    free = available_memory()
+    if free is None:
+        return
+    starts = scene.frame_current <= scene.frame_start
+    _most_free = free if starts else max(_most_free, free)
+    low = 2 * free < _most_free
+    if not (starts or low) or not any(t.type == 'GEOMETRY' for t in bpy.data.node_groups):
+        return
+    frames = max(1, scene.frame_end - scene.frame_start)
+    kept, spent = [], 0
+    for obj in scene.objects:
+        if not obj.use_simulation_cache or not any(_simulates(m) for m in obj.modifiers):
+            continue
+        points = _held_count(obj) if obj.type == 'CURVES' else 0
+        need = points * _SIMULATED_BYTES * frames
+        if low or _weighed.get(obj.session_uid) != (points, frames):
+            kept.append((need, obj.name, obj))
+            spent += need
+            _weighed[obj.session_uid] = (points, frames)
+    if low:
+        _most_free = free                           # what else took it is not looked for on every frame
+    stopped = []
+    for need, name, obj in sorted(kept, reverse=True, key=lambda item: item[:2]):
+        if not low and 2 * spent <= free:
+            break
+        obj.use_simulation_cache = False
+        _weighed.pop(obj.session_uid, None)
+        stopped.append(obj)
+        spent -= need
+    if not stopped:
+        return
+    scene.render.fps = scene.render.fps             # Blender lets go of the frames it holds
+    notice = getattr(sys.modules.get('_blenderkit'), 'anim_notice', None)
+    if notice is not None:
+        notice("The frames of %s's simulation do not fit in memory, so its Cache is off. Play from frame %d to see it "
+               "move." % (_named(stopped), scene.frame_start))
+
+
+def price_simulation(path, keywords):
+    """Bake Simulation and Bake Geometry Node, which keep every frame until they
+    end, before Blender starts one."""
+    free = available_memory()
+    if free is None or not _is_real_blender():
+        return
+    keywords = keywords or {}
+    scene = bpy.context.scene
+    if 'session_uid' in keywords:
+        objects = [o for o in scene.objects if o.session_uid == keywords['session_uid']]
+    elif keywords.get('selected'):
+        objects = list(getattr(bpy.context, 'selected_objects', None) or ())
+    else:
+        objects = [o for o in [bpy.context.view_layer.objects.active] if o is not None]
+    objects = [o for o in objects if any(_simulates(m) for m in o.modifiers)]
+    first, last = ((scene.simulation_frame_start, scene.simulation_frame_end) if scene.use_custom_simulation_range
+                   else (scene.frame_start, scene.frame_end))
+    frames = max(1, last - first + 1)
+    need = frames * sum(_held_count(o) for o in objects) * _BAKED_BYTES
+    if need > free:
+        raise RuntimeError(
+            "%s would keep %s frames of %s, which needs about %s GB of memory, and %s GB is free. Lower the Density "
+            "of its hair, or choose fewer frames."
+            % (_BAKES[path], format(frames, ','), _named(objects), _gigabytes(need), _gigabytes(free)))
+
+
+def hold_hair(layer, loaded):
+    """What an undo, a redo or a file (`loaded`) brings back is Blender's to
+    evaluate as it was saved, and no price reads it: the groups that make its
+    hair hidden, heaviest first, while the hair needs more memory than is free.
+    The sentence that says so, or None. Desktop 5.2.1 with 30 MB free: an Undo
+    from 12,060 points to 119,976 went through."""
+    free = available_memory()
+    if free is None:
+        return None
+    hair = _sibling('_blenderkit_haircount')
+    grown, total = [], 0
+    for obj in layer.id_data.collection.all_objects if loaded else layer.objects:
+        if obj.type != 'CURVES' or obj.hide_viewport or not (loaded or obj.visible_get(view_layer=layer)):
+            continue
+        s = Prices()
+        try:
+            count = _final(obj, s).final.v
+        except Unpriceable:
+            continue
+        finally:
+            s.close()
+        # What it is already holds, within what the count is above it: nothing to make.
+        more = count if loaded else count - 1.2 * _held_count(obj)
+        if more > 0:
+            grown.append((count, obj.name, obj))
+            total += count
+    held = []
+    need = total * _hair_bytes()
+    for count, _, obj in sorted(grown, reverse=True, key=lambda item: item[:2]):
+        if total * _hair_bytes() <= free:
+            break
+        nodes = [m for m in obj.modifiers if m.type == 'NODES' and m.show_viewport]
+        making = [m for m in nodes if hair.name_of(m.node_group) in (hair.GENERATE, hair.INTERPOLATE, hair.DUPLICATE)]
+        for m in making or nodes:
+            m.show_viewport = False
+        if nodes:
+            held.append((obj, count))
+            total -= count
+    if not held:
+        return None
+    several = len(held) > 1
+    return ("The hair of %s has about %s points, which needs about %s GB of memory, and %s GB is free, so the modifiers "
+            "that make it are hidden in the viewport. Lower %s Density or close other apps, then turn them on again."
+            % (_named([obj for obj, _ in held]), format(sum(count for _, count in held), ','), _gigabytes(need),
+               _gigabytes(free), "their" if several else "its"))
 
 
 # Operators that evaluate the scene at its render settings besides a render:
@@ -6599,6 +7351,24 @@ def price_metaball_duplicates():
             _judge([basis], s, "Duplicate Objects", "Duplicate fewer metaballs, or use a larger Resolution.")
         finally:
             s.close()
+
+
+def price_hair_duplicates():
+    """Duplicate and Duplicate Linked of hair, before Blender copies it: a
+    copy's modifiers make its hairs once more, and a refusal after that would
+    leave the copies there with their modifiers hidden."""
+    if not _is_real_blender():
+        return
+    free = available_memory()
+    if free is None:
+        return
+    points = sum(_held_count(o) for o in getattr(bpy.context, 'selected_objects', None) or () if o.type == 'CURVES')
+    need = points * _hair_bytes()
+    if need > free:
+        raise RuntimeError(
+            "Duplicate Objects would make %s more hair points, which needs about %s GB of memory, and %s GB is free. "
+            "Lower the Density of that hair first, or close other apps."
+            % (format(points, ','), _gigabytes(need), _gigabytes(free)))
 
 
 def edit_price_before(obj):
@@ -9348,6 +10118,10 @@ def price_operator(path, keywords):
             check_move_to(keywords.get('modifier', ''), keywords.get('index', 0), obj)
     elif path == 'object.transform_apply':
         price_transform_apply(**keywords)
+    elif path == 'object.quick_fur':
+        price_quick_fur(**keywords)
+    elif path == 'object.convert':
+        _sibling('_blenderkit_objectops').price_convert(**keywords)
     elif path == 'mesh.subdivide':
         price_mesh_subdivide(**keywords)
     elif path == 'curve.subdivide':
@@ -9370,6 +10144,7 @@ def price_operator(path, keywords):
         _sibling('_blenderkit_loopcut').check_edgering(int(keywords.get('number_cuts', 10)))
     elif path in ('object.duplicate', 'object.duplicate_move', 'object.duplicate_move_linked'):
         price_metaball_duplicates()
+        price_hair_duplicates()
     elif path in ('mball.duplicate_move', 'mball.duplicate_metaelems'):
         price_metaball_edit_duplicate()
     elif path in ('curve.duplicate_move', 'curve.duplicate'):
@@ -9378,7 +10153,7 @@ def price_operator(path, keywords):
         price_curve_primitive(path, **keywords)
     elif path == 'render.render':
         named = keywords.get('scene') or ''
-        price_render(bpy.data.scenes.get(named) if named else None)
+        price_render(bpy.data.scenes.get(named) if named else None, animation=bool(keywords.get('animation')))
     elif path in _RENDER_EVALUATIONS:
         rule, doing = _RENDER_EVALUATIONS[path]
         if rule is None or _keyword(path, keywords, rule[0]) == rule[1]:

@@ -2,11 +2,14 @@ import SwiftUI
 import UIKit
 
 /// Where feedback goes: an email to the developer (the Mail app, or Gmail
-/// when it is installed) or an issue on the app's GitHub repository. These
-/// are the only links Blender Local opens, and only when the user picks one.
+/// when it is installed), an issue on the app's GitHub repository, or the
+/// app's Discord server. These are the only links Blender Local opens, and
+/// only when the user picks one.
 enum Feedback {
     static let address = "euler.yu@gmail.com"
     static let issues = URL(string: "https://github.com/yu314-coder/blender-local/issues/new")!
+    /// The app's Discord server: an invite that does not expire.
+    static let discord = URL(string: "https://discord.gg/cmy5RF3q5U")!
 
     static var subject: String { "Blender Local feedback (\(version))" }
 
@@ -68,5 +71,6 @@ struct FeedbackMenuItems: View {
             Button("Copy Email Address") { UIPasteboard.general.string = Feedback.address }
         }
         Button("Report a Bug") { UIApplication.shared.open(Feedback.issues) }
+        Button("Join the Discord Server") { UIApplication.shared.open(Feedback.discord) }
     }
 }

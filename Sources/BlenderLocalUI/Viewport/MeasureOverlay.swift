@@ -22,6 +22,8 @@ struct MeasureOverlay: View {
     var overlays: MeasureOverlays
     /// A mesh is being edited in Blender, which the labels are about.
     var editingMesh: Bool
+    /// The Overlays toggle, which hides the motion paths' numbers.
+    var overlaysShown = true
 
     var body: some View {
         Canvas { context, size in
@@ -59,6 +61,18 @@ struct MeasureOverlay: View {
                           CGFloat(p.x) <= size.width, CGFloat(p.y) <= size.height else { continue }
                     context.draw(Text(name).font(.system(size: 11)).foregroundColor(.white),
                                  at: CGPoint(x: CGFloat(p.x) + 4, y: CGFloat(p.y)), anchor: .leading)
+                }
+            }
+            // Motion Paths' Frame Numbers and Keyframe Numbers.
+            if overlaysShown {
+                for path in scene.motionPaths {
+                    for label in path.labels(at: scene.frameCurrent) {
+                        guard let p = view.project(path.point(label.frame)), p.x >= 0, p.y >= 0,
+                              CGFloat(p.x) <= size.width, CGFloat(p.y) <= size.height else { continue }
+                        context.draw(Text(verbatim: "\(label.frame)").font(.system(size: 11))
+                                        .foregroundColor(label.key ? Color(hex: 0xFF7A00) : .white),
+                                     at: CGPoint(x: CGFloat(p.x) + 5, y: CGFloat(p.y)), anchor: .leading)
+                    }
                 }
             }
             if showsRulers {

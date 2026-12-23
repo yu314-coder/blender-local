@@ -5,6 +5,7 @@ panels under it) is run against a layout that writes down what it is asked to
 draw instead of drawing it. The rows the app shows for a brush are then the
 rows Blender shows for that brush, in Blender's order, under Blender's labels,
 greyed where Blender greys them: nothing here lists a brush's settings by hand.
+It is done for mesh Sculpt Mode's brushes and for those of a hair object's.
 
 `panels()` answers the list; `set_value()` writes one setting back, to the
 same RNA property the row was drawn for.
@@ -28,6 +29,38 @@ PANELS = (
     ('frontface', 'VIEW3D_PT_tools_brush_falloff_frontface', 'Front-Face Falloff', 'falloff'),
     ('normal', 'VIEW3D_PT_tools_brush_falloff_normal', 'Normal Falloff', 'falloff'),
 )
+# Those of a hair object's Sculpt Mode, and the popovers of its tool header.
+CURVES_PANELS = (
+    ('settings', 'VIEW3D_PT_tools_brush_settings', 'Brush Settings', None),
+    ('stroke', 'VIEW3D_PT_tools_brush_stroke', 'Stroke', 'settings'),
+    ('smooth_stroke', 'VIEW3D_PT_tools_brush_stroke_smooth_stroke', 'Stabilize Stroke', 'stroke'),
+    ('falloff', 'VIEW3D_PT_tools_brush_falloff', 'Falloff', 'settings'),
+    ('cursor', 'VIEW3D_PT_tools_brush_display', 'Cursor', 'settings'),
+    ('symmetry', 'VIEW3D_PT_curves_sculpt_symmetry', 'Symmetry', None),
+    ('curve_shape', 'VIEW3D_PT_curves_sculpt_add_shape', 'Curve Shape', None),
+    ('curve_falloff', 'VIEW3D_PT_curves_sculpt_parameter_falloff', 'Curve Falloff', None),
+    ('scaling', 'VIEW3D_PT_curves_sculpt_grow_shrink_scaling', 'Scaling', None),
+)
+# The popovers have no poll and a label nobody sees: the kinds of brush whose
+# header has the button, whose words are the title above.
+POPOVERS = {'curve_shape': ('ADD', 'DENSITY'), 'curve_falloff': ('COMB',), 'scaling': ('GROW_SHRINK',)}
+# The falloff Blender draws inside its own brush cursor. The app's cursor is
+# the circle alone, so what sets it is greyed.
+CURSOR_OVERLAY = ('cursor_overlay_alpha', 'use_cursor_overlay', 'use_cursor_overlay_override')
+
+# The presets under a brush's curve (`BKE_curvemap_reset`), falling from the
+# brush's middle to its rim. Curves that rise have them the other way round.
+CURVE_PRESETS = {
+    'SMOOTH': ((0, 1), (0.12, 0.96), (0.25, 0.84), (0.42, 0.62), (0.58, 0.38), (0.75, 0.16), (0.88, 0.04), (1, 0)),
+    'ROUND': ((0, 1), (0.5, 0.866), (0.6765, 0.7364), (0.8582, 0.5133), (0.967, 0.2547), (1, 0)),
+    'ROOT': ((0, 1), (0.25, 0.866), (0.5, 0.707), (0.75, 0.5), (0.9375, 0.25), (1, 0)),
+    'SHARP': ((0, 1), (0.25, 0.5625), (0.5, 0.25), (0.75, 0.0625), (1, 0)),
+    'LINE': ((0, 1), (1, 0)),
+    'MAX': ((0, 1), (1, 1)),
+}
+# The curves Blender draws with `use_negative_slope`: the brushes' falloff.
+FALLING_CURVES = ('curve_distance_falloff',)
+CURVE_SAMPLES = 48
 
 
 DEBUG = False
@@ -128,8 +161,14 @@ class _Layout:
         pass
 
     def _template(self, name, a, k):
-        if name == 'template_curve_mapping':
-            self.rows.append(dict(kind='label', label='Custom curve'))
+        if name == 'template_curve_mapping' and len(a) > 1 and a[0] is not None:
+            data, prop = a[:2]
+            rna, mapping = data.bl_rna.properties.get(prop), getattr(data, prop, None)
+            if rna is not None and mapping is not None and len(mapping.curves):
+                owner = _owner_key(data)
+                self.rows.append(dict(kind='curve', owner=owner, name=prop, label=rna.name,
+                                      enabled=bool(self._live() and owner is not None), heading='',
+                                      curves=_curve(mapping)))
         return _Dummy()
 
     def prop(self, data, name, *a, text=None, icon='NONE', expand=False, slider=False, **k):
@@ -170,7 +209,7 @@ class _Layout:
             row['value'] = rgb
         elif kind == 'ENUM' and not rna.is_enum_flag:
             row['value'] = value
-            row['items'] = [[item.identifier, item.name] for item in rna.enum_items]
+            row['items'] = _items(data, name, rna)
             row['expand'] = bool(expand)
         elif kind == 'POINTER':
             row['kind'] = 'label'
@@ -208,19 +247,84 @@ class _Layout:
         pass
 
 
+def _hair():
+    """The active object while it is hair in Sculpt Mode, whose panels are then
+    the ones asked for; None in mesh Sculpt Mode."""
+    obj = bpy.context.view_layer.objects.active
+    return obj if obj is not None and obj.type == 'CURVES' and obj.mode == 'SCULPT_CURVES' else None
+
+
+def _brush():
+    settings = bpy.context.scene.tool_settings
+    paint = settings.sculpt if _hair() is None else settings.curves_sculpt
+    return paint.brush if paint is not None else None
+
+
+def _items(data, name, rna):
+    """[identifier, name] for each choice of an enum. RNA lists every Stroke
+    Method and Direction there is; what Blender's own menu has for hair's
+    brushes is what it has a name for in this mode."""
+    items = [[item.identifier, item.name] for item in rna.enum_items]
+    if _hair() is None:
+        return items
+    named = [[key, bpy.types.UILayout.enum_item_name(data, name, key)] for key, _ in items]
+    return [item for item in named if item[1]] or items
+
+
+def _curve(mapping):
+    """A brush's curve in the shape the node editor's curves have
+    (`_blenderkit_nodes._curves`): its points, and the curve itself across its
+    range as Blender evaluates it."""
+    mapping.initialize()
+    curve, low, high = mapping.curves[0], mapping.clip_min_x, mapping.clip_max_x
+    return dict(labels=[''], clip=[low, mapping.clip_min_y, high, mapping.clip_max_y],
+                curves=[dict(points=[[round(p.location[0], 5), round(p.location[1], 5), p.handle_type]
+                                     for p in curve.points],
+                             samples=[round(mapping.evaluate(curve, low + (high - low) * i / (CURVE_SAMPLES - 1)), 5)
+                                      for i in range(CURVE_SAMPLES)])])
+
+
+def _write_curve(mapping, name, value):
+    """A curve's new points, (x, y, handle type) each, or the name of one of
+    Blender's presets."""
+    if isinstance(value, str):
+        if value not in CURVE_PRESETS:
+            raise ValueError(repr(value) + " is not one of Blender's curve presets")
+        points = [(x, y, 'AUTO') for x, y in CURVE_PRESETS[value]]
+        if name not in FALLING_CURVES:
+            points = [(1 - x, y, handle) for x, y, handle in reversed(points)]
+        mapping.extend = 'HORIZONTAL'
+    else:
+        points = sorted((float(x), float(y), str(handle)) for x, y, handle in value)
+    if len(points) < 2:
+        raise ValueError("A curve keeps two of its points")
+    curve = mapping.curves[0]
+    while len(curve.points) > len(points):
+        curve.points.remove(curve.points[-1])
+    while len(curve.points) < len(points):
+        curve.points.new(0.5, 0.5)
+    for point, (x, y, handle) in zip(curve.points, points):
+        point.location = (x, y)
+        point.handle_type = handle
+    mapping.update()
+
+
 def _owner_key(data):
     """Where a row's data lives, as a path `_resolve` can follow back:
-    'brush', 'brush.texture_slot', 'scene.tool_settings.sculpt', ..."""
+    'brush', 'brush.texture_slot', 'scene.tool_settings.sculpt', 'data' (the
+    hair's own settings)..."""
     try:
         owner = data.id_data
         path = data.path_from_id() if data != owner else ''
     except Exception:                               # noqa: BLE001 - not reachable: drawn, not editable
         return None
-    brush = bpy.context.scene.tool_settings.sculpt.brush
+    brush, hair = _brush(), _hair()
     if brush is not None and owner == brush:
         root = 'brush'
     elif owner == bpy.context.scene:
         root = 'scene'
+    elif hair is not None and owner == hair.data:
+        root = 'data'
     else:
         return None
     return root + ('.' + path if path else '')
@@ -229,9 +333,11 @@ def _owner_key(data):
 def _resolve(key):
     root, _, path = key.partition('.')
     if root == 'brush':
-        owner = bpy.context.scene.tool_settings.sculpt.brush
+        owner = _brush()
     elif root == 'scene':
         owner = bpy.context.scene
+    elif root == 'data' and _hair() is not None:
+        owner = _hair().data
     else:
         owner = None
     if owner is None:
@@ -285,9 +391,11 @@ def panels():
 def _panels():
     answer = []
     shown = set()
-    for key, name, title, parent in PANELS:
+    brush = _brush()
+    kind = brush.curves_sculpt_brush_type if brush is not None else None
+    for key, name, title, parent in PANELS if _hair() is None else CURVES_PANELS:
         cls = getattr(bpy.types, name, None)
-        if cls is None or (parent is not None and parent not in shown):
+        if cls is None or (parent is not None and parent not in shown) or kind not in POPOVERS.get(key, (kind,)):
             continue
         try:
             if hasattr(cls, 'poll') and not cls.poll(bpy.context):
@@ -296,16 +404,24 @@ def _panels():
             continue
         shown.add(key)
         header = [row for row in _draw(cls, 'draw_header') if row['kind'] == 'boolean']
-        answer.append(dict(key=key, title=getattr(cls, 'bl_label', '') or title, parent=parent,
-                           header=header[0] if header else None, rows=_draw(cls, 'draw')))
-    brush = bpy.context.scene.tool_settings.sculpt.brush
+        rows = _draw(cls, 'draw')
+        for row in rows if key == 'cursor' else ():
+            row['enabled'] = row.get('enabled') and row.get('name') not in CURSOR_OVERLAY
+        answer.append(dict(key=key, title=title if key in POPOVERS else getattr(cls, 'bl_label', '') or title,
+                           parent=parent, header=header[0] if header else None, rows=rows))
     return dict(brush=brush.name if brush is not None else None, panels=answer)
 
 
 def set_value(owner, name, value):
     """Write one row back. Returns the panels, as they are drawn afterwards."""
+    if _hair() is not None:
+        import _blenderkit_curvesculpt
+        _blenderkit_curvesculpt._refuse_during_stroke("The brush")
     data = _resolve(owner)
     rna = data.bl_rna.properties[name]
+    if isinstance(getattr(data, name), bpy.types.CurveMapping):
+        _write_curve(getattr(data, name), name, value)
+        return panels()
     if rna.is_readonly:
         raise ValueError(name + ' cannot be changed')
     if rna.type == 'BOOLEAN':
@@ -322,7 +438,7 @@ def set_value(owner, name, value):
             value = list(Color(value).from_srgb_to_scene_linear())
         value = value + [1.0] * (rna.array_length - len(value))
     elif rna.type == 'ENUM':
-        if value not in [item.identifier for item in rna.enum_items]:
+        if value not in [identifier for identifier, _ in _items(data, name, rna)]:
             raise ValueError(repr(value) + ' is not one of the choices of ' + name)
     setattr(data, name, value)
     return panels()

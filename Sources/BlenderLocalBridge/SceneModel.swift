@@ -153,6 +153,7 @@ public final class BKObject: Identifiable {
         case "ARMATURE": return "figure.stand"
         case "LATTICE": return "grid"
         case "GREASEPENCIL": return "pencil.and.scribble"
+        case "CURVES": return "comb"
         default: return kind.icon
         }
     }
@@ -374,6 +375,15 @@ public final class BKObject: Identifiable {
     /// compared with byte for byte (`installGreasePencil`).
     @ObservationIgnored public var greasePencilSource: (record: String, blob: Data)?
 
+    /// The strands of its hair as the 3D View draws them (HairCurves.swift),
+    /// for a Curves object and for a mesh whose Geometry Nodes grow some: read
+    /// by the renderer, not observed, with `hairVersion` bumped when they
+    /// change. What the panels say of them is `hairInfo`. Written only by the
+    /// mirror (`installHair`).
+    @ObservationIgnored public var hair: HairStrands?
+    @ObservationIgnored public var hairVersion = 0
+    public var hairInfo: HairInfo?
+
     /// A mesh's vertex groups and shape keys, as the Data tab shows them
     /// (MeshGroups.swift). Written only by the mirror; nil in the simulator,
     /// whose stand-in has neither, and for anything that is not a mesh.
@@ -404,7 +414,9 @@ public final class BKObject: Identifiable {
     /// Whether Edit Mode edits this object by its control points: a curve or
     /// a lattice. Their Edit Mode is Blender's, and the mesh tools are not
     /// theirs (`hasEditMode` stays the mesh's).
-    public var editsPoints: Bool { blenderType == "CURVE" || blenderType == "LATTICE" || isArmature }
+    public var editsPoints: Bool {
+        blenderType == "CURVE" || blenderType == "LATTICE" || isArmature || blenderType == "GREASEPENCIL"
+    }
     public var isArmature: Bool { blenderType == "ARMATURE" }
 
     /// Whether the object has an Edit Mode here at all.
@@ -504,6 +516,28 @@ public final class BKObject: Identifiable {
         // `sameTopology`: only how the mesh is shaded changed
         // (`SceneMirror.installShading`), not its triangles or edges.
         if !sameTopology { topologyVersion &+= 1 }
+    }
+
+    /// What Blender's modifiers make of this mesh while it is edited, when
+    /// that has other vertices than the mesh being edited (a Bevel, a
+    /// Subdivision Surface, a Mirror): `mesh` is then the cage, which Edit
+    /// Mode selects and moves, and this is the surface drawn under it. Nil
+    /// out of Edit Mode and for a stack that keeps the vertices.
+    public private(set) var editResult: MeshData?
+    /// Counts the results, for the renderer's buffers.
+    @ObservationIgnored public private(set) var editResultVersion = 0
+    nonisolated(unsafe) private static var editResultSerial = 0
+
+    /// `version` carries a result over from the object it was on last pass.
+    public func setEditResult(_ data: MeshData?, version: Int? = nil) {
+        if data == nil && editResult == nil { return }
+        editResult = data
+        if let version {
+            editResultVersion = version
+        } else {
+            Self.editResultSerial &+= 1
+            editResultVersion = Self.editResultSerial
+        }
     }
 
     /// True while `mesh` is the evaluator's output rather than a base the
@@ -824,10 +858,19 @@ public final class BKObject: Identifiable {
     /// are larger than its local ones, and box select needs the extent that is
     /// actually on screen.
     public var worldBounds: (min: SIMD3<Float>, max: SIMD3<Float>) {
-        guard !mesh.vertices.isEmpty else { return (location, location) }
+        guard !mesh.vertices.isEmpty || hair != nil else { return (location, location) }
         let m = modelMatrix
         var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
         var hi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+        if let hair {
+            // Its strands' bounds, taken before any were left out.
+            for corner in hair.corners {
+                let w = (m * SIMD4(corner, 1)).xyz
+                lo = min(lo, w); hi = max(hi, w)
+            }
+            // A Curves object's one vertex is its origin, not its geometry.
+            if mesh.vertices.count <= 1 { return (lo, hi) }
+        }
         for v in mesh.vertices {
             let w = (m * SIMD4(v.position, 1)).xyz
             lo = min(lo, w); hi = max(hi, w)
@@ -995,6 +1038,12 @@ public final class BKScene {
     /// nil where Blender has none to read (the simulator's stand-in).
     public var collections: CollectionTree?
 
+    /// The objects' motion paths (Object Properties ▸ Motion Paths), read
+    /// back when they change.
+    public var motionPaths: [MotionPath] = []
+    /// File ▸ External Data ▸ Automatically Pack Resources.
+    public var packsAutomatically = false
+
     /// The borrowed 3D View's Local View, or nil outside it. Read back every
     /// pass: the objects outside it arrive not drawn.
     public var localView: LocalViewState?
@@ -1019,6 +1068,8 @@ public final class BKScene {
     /// Blender's annotations as the 3D View shows them, and the Annotate
     /// stroke being drawn (the view's points).
     public var annotations: [AnnotationStroke] = []
+    /// The smoke of gas Fluid domains, as the 3D View draws it (`_blenderkit_smoke`).
+    public var smokeVolumes: [SmokeVolume] = []
     public var annotationDraft: [CGPoint] = []
     /// The last sculpt stroke reached this few vertices of this object: the
     /// brush is wider than the mesh is fine there (`SculptStrokeEnd.under`).
@@ -1029,6 +1080,10 @@ public final class BKScene {
     /// (`PaintModeHeader`). Nil outside them and on the simulator's stand-in,
     /// whose Swift brushes use `paint` instead.
     public var paintBlender: PaintModeState?
+    /// Sample Color, Sample Weight or Sample Group is waiting for its tap in
+    /// the 3D View: the next touch there samples instead of painting.
+    public var paintSample: PaintSample?
+    public enum PaintSample: Sendable { case value, group }
     /// Texture-paint brush settings.
     public var paint = PaintSettings()
     /// The most recent render, shown in the Image Editor.
@@ -1063,6 +1118,12 @@ public final class BKScene {
     /// Draw Mode's settings and brush as Blender holds them, read when the
     /// mode is entered and whenever the history moves (GreasePencilHeader).
     public var greasePencilDraw: GPDrawState?
+    /// A Grease Pencil object's Sculpt Mode as Blender holds it: the brush,
+    /// its Size and Strength (GreasePencilSculptHeader).
+    public var greasePencilSculpt: GPSculptState?
+    /// A Curves (hair) object's Sculpt Mode as Blender holds it: the tool, the
+    /// brush and its settings, Mirror, the selection's domain.
+    public var curvesSculpt: CurvesSculptState?
     /// Draw Mode's Erase tool: the eraser's Mode, Size (in points) and
     /// Active Layer, the app's own while the tool is in hand.
     public var greasePencilEraser = GPEraserSettings()
@@ -1535,4 +1596,17 @@ public extension MeshData {
         }
         return indices.elementsEqual(triangles)
     }
+}
+
+/// A gas Fluid domain's density, for the 3D View: the grid's bytes in a
+/// file, and the box (in the object's space, with its matrix) they fill.
+public struct SmokeVolume: Decodable, Equatable, Sendable {
+    public var name: String
+    public var file: String
+    public var res: [Int]
+    public var lo: [Float]
+    public var hi: [Float]
+    public var matrix: [Float]
+    public var stamp: String
+    public var thickness: Float
 }

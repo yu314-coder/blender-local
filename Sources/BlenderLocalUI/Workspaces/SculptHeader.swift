@@ -562,6 +562,9 @@ struct SculptHeader: View {
 /// draws there, under Blender's label, greyed where Blender greys it.
 struct SculptBrushPanelsView: View {
     let panels: [SculptBrushPanels.Panel]
+    /// False in a popover whose button says what it is: Blender draws the
+    /// panel there without its own title.
+    var titled = true
     /// A row and its new value, as Python.
     let set: (SculptBrushPanels.Row, String) -> Void
 
@@ -595,7 +598,7 @@ struct SculptBrushPanelsView: View {
                     Toggle(isOn: Binding(get: { on }, set: { set(header, $0 ? "True" : "False") })) {
                         Text(verbatim: Translation.iface(panel.title)).font(BTheme.Font.ui(13, weight: .semibold))
                     }
-                } else {
+                } else if titled || panel.id != panels.first?.id {
                     Text(verbatim: Translation.iface(panel.title)).font(BTheme.Font.ui(13, weight: .semibold))
                 }
                 ForEach(lines(panel.rows)) { line in
@@ -618,17 +621,27 @@ struct SculptBrushPanelsView: View {
         return Translation.iface(heading) + ": " + label
     }
 
+    /// The unit Blender writes behind a number of this row, by its subtype.
+    private func unit(_ row: SculptBrushPanels.Row) -> NumberFieldUnit {
+        switch row.subtype {
+        case "PIXEL", "PIXEL_DIAMETER": return .pixels
+        case "ANGLE":                   return .degrees
+        case "DISTANCE", "DISTANCE_DIAMETER": return .meters
+        default:                        return row.whole == true ? .count : .none
+        }
+    }
+
     @ViewBuilder
     private func rowView(_ row: SculptBrushPanels.Row) -> some View {
         switch row.value {
+        case _ where row.curves != nil:
+            if let curves = row.curves { BrushCurveRow(curves: curves) { set(row, $0) } }
         case .flag(let on)?:
             Toggle(title(row), isOn: Binding(get: { on }, set: { set(row, $0 ? "True" : "False") }))
         case .number(let number)?:
             let low = Float(row.min ?? 0), high = Float(row.max ?? 1)
             BrushSettingField(label: title(row), value: Float(number), range: low...Swift.max(high, low + 0.001),
-                              whole: row.whole == true,
-                              unit: row.subtype == "PIXEL" ? .pixels : row.subtype == "ANGLE" ? .degrees
-                                  : row.whole == true ? .count : .none) { new in
+                              whole: row.whole == true, unit: unit(row)) { new in
                 set(row, String(format: "%.5f", new))
             }
         case .choice(let chosen)?:
@@ -708,6 +721,89 @@ private struct BrushColourRow: View {
     }
 }
 
+/// One of a brush's curves, on the widget the node editors draw theirs with,
+/// and under it the presets Blender has for a brush's.
+private struct BrushCurveRow: View {
+    let curves: NodeTreeState.Curves
+    /// The curve's new value, as Python.
+    let write: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            NodeCurveEditor(curves: curves, resets: false, edit: apply)
+            HStack(spacing: 4) {
+                ForEach(SculptBrushPanels.CurvePreset.allCases) { preset in
+                    Button { write(preset.python) } label: {
+                        BrushCurveShape(preset: preset)
+                            .stroke(BTheme.text, style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                            .frame(width: 20, height: 14)
+                            .frame(maxWidth: .infinity).frame(height: 32)
+                            .background(BTheme.field)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Translation.iface(preset.label))
+                    .help(Translation.iface(preset.label))
+                }
+            }
+        }
+    }
+
+    /// An edit of one point, sent as the whole curve it makes.
+    private func apply(_ edit: NodeCurveEditor.Edit) {
+        guard var points = curves.curves.first?.points, let first = points.first else { return }
+        switch edit {
+        case .move(let index, _, let x, let y):
+            guard points.indices.contains(index) else { return }
+            points[index].x = x
+            points[index].y = y
+        case .add(_, let x, let y):
+            var point = first
+            point.x = x
+            point.y = y
+            point.handle = "AUTO"
+            points.append(point)
+        case .remove(let index, _):
+            guard points.indices.contains(index), points.count > 2 else { return }
+            points.remove(at: index)
+        case .handle(let index, _, let handle):
+            guard points.indices.contains(index) else { return }
+            points[index].handle = handle
+        case .reset:
+            return
+        }
+        write(SculptBrushPanels.python(points: points))
+    }
+}
+
+/// The picture on a preset's button: the curve it makes, full at the brush's
+/// middle on the left and nothing at its rim.
+private struct BrushCurveShape: Shape {
+    let preset: SculptBrushPanels.CurvePreset
+
+    private func height(_ x: CGFloat) -> CGFloat {
+        switch preset {
+        case .smooth:   return 1 - x * x * (3 - 2 * x)
+        case .round:    return (1 - x * x).squareRoot()
+        case .root:     return (1 - x).squareRoot()
+        case .sharp:    return (1 - x) * (1 - x)
+        case .linear:   return 1 - x
+        case .constant: return 1
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        for i in 0...16 {
+            let x = CGFloat(i) / 16
+            let point = CGPoint(x: rect.minX + x * rect.width, y: rect.maxY - height(x) * rect.height)
+            if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+        }
+        return path
+    }
+}
+
 /// One number of the Brush panel: dragged or typed, written when let go.
 private struct BrushSettingField: View {
     let label: String
@@ -721,7 +817,7 @@ private struct BrushSettingField: View {
     var body: some View {
         BNumberField(label, value: Binding(get: { draft ?? value },
                                            set: { draft = min(max($0, range.lowerBound), range.upperBound) }),
-                     step: whole ? 1 : 0.005, unit: unit,
+                     step: whole ? 1 : unit == .meters ? 0.001 : 0.005, unit: unit,
                      commit: { new in
                          commit(whole ? new.rounded() : new)
                          draft = nil
@@ -849,30 +945,41 @@ struct SculptMenus: View {
     }
 }
 
+/// Whose Essentials brushes: a mesh's Sculpt Mode's or hair's. Both have a
+/// Smooth and a Density, which are different brushes with different pictures.
+/// The raw value is the folder they are in.
+enum BrushSet: String {
+    case mesh = "BrushPreviews", curves = "BrushPreviews/curves"
+}
+
 /// Blender's pictures of its Essentials sculpt brushes and the catalogs its
 /// asset shelf files them under (`Resources/BrushPreviews`, taken from
-/// Blender 5.2.1's essentials_brushes-mesh_sculpt.blend, CC0).
+/// Blender 5.2.1's essentials_brushes-mesh_sculpt.blend and
+/// essentials_brushes-curve_sculpt.blend, CC0).
 enum BrushPreviews {
     private struct Entry: Decodable { let catalog: String; let file: String }
 
-    private static let entries: [String: Entry] = {
-        guard let url = Bundle.main.url(forResource: "brushes", withExtension: "json", subdirectory: "BrushPreviews"),
+    private static let entries: [BrushSet: [String: Entry]] = [.mesh: load(.mesh), .curves: load(.curves)]
+
+    private static func load(_ set: BrushSet) -> [String: Entry] {
+        guard let url = Bundle.main.url(forResource: "brushes", withExtension: "json", subdirectory: set.rawValue),
               let data = try? Data(contentsOf: url),
               let table = try? JSONDecoder().decode([String: Entry].self, from: data) else { return [:] }
         return table
-    }()
+    }
     private static var images: [String: UIImage] = [:]
 
     /// "General/Contrast", "Simulation", "Paint"; "" for a brush Blender's
     /// Essentials do not file.
-    static func catalog(_ brush: String) -> String { entries[brush]?.catalog ?? "" }
+    static func catalog(_ brush: String) -> String { entries[.mesh]?[brush]?.catalog ?? "" }
 
-    @MainActor static func image(_ brush: String) -> UIImage? {
-        if let cached = images[brush] { return cached }
-        guard let file = entries[brush]?.file,
-              let url = Bundle.main.url(forResource: file, withExtension: "png", subdirectory: "BrushPreviews"),
+    @MainActor static func image(_ brush: String, in set: BrushSet = .mesh) -> UIImage? {
+        let key = set.rawValue + "/" + brush
+        if let cached = images[key] { return cached }
+        guard let file = entries[set]?[brush]?.file,
+              let url = Bundle.main.url(forResource: file, withExtension: "png", subdirectory: set.rawValue),
               let image = UIImage(contentsOfFile: url.path) else { return nil }
-        images[brush] = image
+        images[key] = image
         return image
     }
 
@@ -892,11 +999,12 @@ enum BrushPreviews {
 
 struct BrushThumbnail: View {
     let name: String
+    var set = BrushSet.mesh
     var side: CGFloat = 56
 
     var body: some View {
         Group {
-            if let image = BrushPreviews.image(name) {
+            if let image = BrushPreviews.image(name, in: set) {
                 Image(uiImage: image).resizable().interpolation(.high).scaledToFill()
             } else {
                 Image(systemName: "paintbrush.pointed").font(.system(size: side * 0.4))
@@ -923,14 +1031,35 @@ struct SculptBrushShelf: View {
     var picked: () -> Void
 
     @State private var brushes: [String] = []
+
+    var body: some View {
+        BrushShelf(set: .mesh, tabs: ["General", "Paint", "Simulation"],
+                   brushes: BrushPreviews.shelfOrder(brushes).map { ($0, BrushPreviews.catalog($0)) },
+                   inHand: scene.sculptBlender?.brush) { name in
+            guard let bridge, !session.isRunning, !session.sculptStrokeOpen else { return }
+            bridge.run(SculptBpy.activate(name))
+            scene.sculptBlender = bridge.sculptState()
+            picked()
+        }
+        .task { brushes = bridge?.sculptBrushes() ?? [] }
+    }
+}
+
+/// A Sculpt Mode's asset shelf: the tabs, the search and the row of pictures.
+struct BrushShelf: View {
+    let set: BrushSet
+    /// Blender's catalogs of these brushes, a tab each after All.
+    let tabs: [String]
+    /// The brushes in the shelf's order, each with the catalog it is filed in.
+    let brushes: [(name: String, catalog: String)]
+    let inHand: String?
+    let pick: (String) -> Void
+
     @State private var tab = "All"
     @State private var search = ""
 
-    private static let tabs = ["All", "General", "Paint", "Simulation"]
-
     private var shown: [String] {
-        let all = BrushPreviews.shelfOrder(brushes)
-        let filed = tab == "All" ? all : all.filter { BrushPreviews.catalog($0).hasPrefix(tab) }
+        let filed = (tab == "All" ? brushes : brushes.filter { $0.catalog.hasPrefix(tab) }).map(\.name)
         let words = search.trimmingCharacters(in: .whitespaces)
         // Blender's shelf search: the brushes whose name holds the text.
         return words.isEmpty ? filed : filed.filter {
@@ -941,7 +1070,7 @@ struct SculptBrushShelf: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 2) {
-                ForEach(Self.tabs, id: \.self) { name in
+                ForEach(["All"] + tabs, id: \.self) { name in
                     Button { tab = name } label: {
                         Text(verbatim: Translation.iface(name))
                             .font(BTheme.Font.ui(12, weight: tab == name ? .semibold : .regular))
@@ -977,15 +1106,10 @@ struct SculptBrushShelf: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     LazyHStack(spacing: 4) {
                         ForEach(shown, id: \.self) { name in
-                            let active = scene.sculptBlender?.brush == name
-                            Button {
-                                guard let bridge, !session.isRunning, !session.sculptStrokeOpen else { return }
-                                bridge.run(SculptBpy.activate(name))
-                                scene.sculptBlender = bridge.sculptState()
-                                picked()
-                            } label: {
+                            let active = inHand == name
+                            Button { pick(name) } label: {
                                 VStack(spacing: 2) {
-                                    BrushThumbnail(name: name, side: 56)
+                                    BrushThumbnail(name: name, set: set, side: 56)
                                         .background(RoundedRectangle(cornerRadius: 8)
                                             .fill(active ? BTheme.field : Color.clear))
                                         .overlay(RoundedRectangle(cornerRadius: 8)
@@ -1009,11 +1133,10 @@ struct SculptBrushShelf: View {
                 }
                 .frame(height: 80)
                 .background(BTheme.header)
-                .onChange(of: scene.sculptBlender?.brush) { _, name in
+                .onChange(of: inHand) { _, name in
                     if let name { withAnimation { proxy.scrollTo(name, anchor: .center) } }
                 }
             }
         }
-        .task { brushes = bridge?.sculptBrushes() ?? [] }
     }
 }

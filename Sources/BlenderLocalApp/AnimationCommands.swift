@@ -18,7 +18,9 @@ import SwiftUI
 struct AnimationKeyActions {
     var isRunning: Bool
     var isPlaying: Bool
-    /// I and Alt I are Object Mode keys. While editing, I is Inset Faces.
+    /// I and Alt I are Object Mode keys. While editing, I is Inset Faces, and
+    /// in a Grease Pencil object's modes they open its Animation and Delete
+    /// menus (ViewportKeymap.swift).
     var editing: Bool
     var autoKey: Bool
     var timelineShown: Bool
@@ -62,8 +64,8 @@ struct AnimationCommands: Commands {
     @ViewBuilder private var items: some View {
         if let a = live {
             if a.editing {
-                // Present, so the menu keeps its shape, but without I: in
-                // edit mode I belongs to Inset Faces.
+                // Present, so the menu keeps its shape, but without I, which
+                // means something else in these modes.
                 Button("Insert Keyframe") {}.disabled(true)
                 Button("Delete Keyframes…") {}.disabled(true)
             } else {

@@ -31,6 +31,9 @@ struct AdjustLastOperation: View {
     /// A value waiting for a re-run still in Blender should write its undo
     /// step when it runs (`rerun`).
     @State private var waitingRecord = false
+    /// A dragged value waiting for the finger to lift, for an operator that
+    /// runs again only then (`LastOperator.rerunsOnRelease`).
+    @State private var waitingRelease = false
 
     /// Re-runs a second while a field is being dragged, at most.
     ///
@@ -69,6 +72,7 @@ struct AdjustLastOperation: View {
             trailing?.cancel()
             trailing = nil
             unrecorded = false
+            waitingRelease = false
             draft = bridge?.adjustable
         }
         .onDisappear { finishDrag() }
@@ -250,6 +254,10 @@ struct AdjustLastOperation: View {
         change(&op)
         guard op != previous else { return }
         draft = op
+        if op.rerunsOnRelease {
+            waitingRelease = true
+            return
+        }
         let wait = 1 / Self.runsPerSecond - Date().timeIntervalSince(lastRun)
         if wait <= 0 {
             trailing?.cancel()
@@ -273,6 +281,7 @@ struct AdjustLastOperation: View {
         guard op != previous else { return }
         trailing?.cancel()
         trailing = nil
+        waitingRelease = false
         draft = op
         rerun(record: true)
     }
@@ -280,7 +289,8 @@ struct AdjustLastOperation: View {
     /// The drag is over: a value still waiting runs now, and the undo step is
     /// written once for the whole drag.
     private func finishDrag() {
-        if trailing != nil {
+        if trailing != nil || waitingRelease {
+            waitingRelease = false
             trailing?.cancel()
             trailing = nil
             rerun(record: true)

@@ -422,6 +422,18 @@ public struct LastOperator: Sendable, Equatable {
     /// used to add the same way. Re-run with the call by the redo panel.
     public var afterward: String?
 
+    /// Statements of the app's own run before the call, and before the lead,
+    /// and kept out of the Info log's line, like `refusal`: what the operator
+    /// needs of the scene, checked and refused in words
+    /// (`_blenderkit_objectops`). `@arg:<key>@` stands for a parameter's
+    /// value, as in a lead.
+    public var beforehand: String?
+
+    /// Whether the redo panel runs the operator again only as a drag ends,
+    /// not at each value under the finger: Quick Fur grows its hair anew, 3.5
+    /// seconds of it at Density High on a desktop Mac.
+    public var rerunsOnRelease = false
+
     /// A context manager of `_blenderkit_select` the call runs inside that
     /// is the app's guard and not part of the action — the Object Mode
     /// Select rows' `object_select`, which refuses first what needs an active
@@ -532,6 +544,7 @@ public struct LastOperator: Sendable, Equatable {
                 + line.split(separator: "\n").map { "    " + $0 }.joined(separator: "\n")
         }
         if let lead { line = filled(lead) + "\n" + line }
+        if refusing, let beforehand { line = filled(beforehand) + "\n" + line }
         if refusing, let afterward { line += "\n" + afterward }
         guard let followUp else { return line }
         return line + "\n" + followUp
@@ -628,8 +641,12 @@ public struct LastOperator: Sendable, Equatable {
     /// different but still wrong, adding the primitive into the mesh being
     /// edited rather than into the scene.
     public var requiredBlenderMode: String {
-        needsPoseMode ? "POSE" : needsEditMode ? "EDIT" : "OBJECT"
+        modeOverride ?? (needsPoseMode ? "POSE" : needsEditMode ? "EDIT" : "OBJECT")
     }
+
+    /// A mode other than Object, Edit or Pose the operator runs in: Vertex
+    /// Paint's Paint menu rows poll for `VERTEX_PAINT` (`vertex_paint_mode_poll`).
+    public var modeOverride: String?
 
     /// A Pose menu operator: it runs in the armature's Pose Mode, which the
     /// Object Mode every other non-mesh operator is given would take it out of

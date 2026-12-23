@@ -84,16 +84,23 @@ PATCH
 done
 
 # Blender's Essentials brushes for Sculpt Mode, Vertex Paint and Weight Paint
-# (CC0, from Blender 5.2.1; see Resources/BlenderAssets/README.md). The bpy
-# above has no datafiles/assets, so those modes had no brush to stroke with:
-# brush.asset_activate and the default brushes all load from these files. The
-# rsync above removes them on every build, so they are copied on every build.
+# (CC0, from Blender 5.2.1; see Resources/BlenderAssets/README.md):
+# brush.asset_activate and the default brushes all load from these files, and
+# those modes have no brush to stroke with where they are missing. A bpy may
+# come without a datafiles/assets of its own, and the rsync above leaves only
+# what it has, so they are copied on every build. A file that is missing here
+# ends the build.
 ESSENTIALS_SRC="$SRCROOT/Resources/BlenderAssets"
 for version in "$SITE"/bpy/[0-9]*.[0-9]*; do
     [ -d "$version/datafiles" ] || continue
     mkdir -p "$version/datafiles/assets/brushes"
     for kind in sculpt vertex weight; do
         cp -f "$ESSENTIALS_SRC/brushes/essentials_brushes-mesh_$kind.blend" "$version/datafiles/assets/brushes/"
+    done
+    # A Grease Pencil object's Sculpt Mode brushes (Smooth, Thickness, Grab…),
+    # and a hair object's (Comb, Add, Density…).
+    for kind in gp_sculpt curve_sculpt; do
+        cp -f "$ESSENTIALS_SRC/brushes/essentials_brushes-$kind.blend" "$version/datafiles/assets/brushes/"
     done
     cp -f "$ESSENTIALS_SRC/blender_assets.cats.txt" "$ESSENTIALS_SRC/LICENSE" "$version/datafiles/assets/"
     echo "  Essentials sculpt, vertex and weight brushes staged into $(basename "$version")/datafiles/assets"

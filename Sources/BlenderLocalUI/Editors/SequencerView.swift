@@ -160,7 +160,7 @@ struct SequencerView: View {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let manager = FileManager.default
-        guard let documents = manager.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+        let documents = SceneDocument.documentsURL
         let folder = documents.appendingPathComponent("Sequencer", isDirectory: true)
         try? manager.createDirectory(at: folder, withIntermediateDirectories: true)
         var target = folder.appendingPathComponent(url.lastPathComponent)

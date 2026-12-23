@@ -59,7 +59,7 @@ def _edited_mesh(what):
     if obj is None:
         raise RuntimeError(what + " selects on the mesh being edited, and no object is active.")
     if obj.type != 'MESH':
-        raise RuntimeError(what + " selects on a mesh, and %s is a %s." % (obj.name, obj.type.lower()))
+        raise RuntimeError(what + " selects on a mesh, and %s is not one." % obj.name)
     if obj.mode != 'EDIT':
         raise RuntimeError(what + " selects on the mesh being edited. Go into Edit Mode first.")
     return obj

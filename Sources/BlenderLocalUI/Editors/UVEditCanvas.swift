@@ -18,11 +18,14 @@ struct UVEditCanvas: View {
 
     /// The toolbar's tools, by Blender's names.
     enum Tool: String, CaseIterable, Identifiable {
-        case selectBox = "Select Box", move = "Move", rotate = "Rotate", scale = "Scale"
+        case selectBox = "Select Box", selectCircle = "Select Circle", selectLasso = "Select Lasso"
+        case move = "Move", rotate = "Rotate", scale = "Scale"
         var id: String { rawValue }
         var icon: String {
             switch self {
             case .selectBox: return "rectangle.dashed"
+            case .selectCircle: return "circle.dashed"
+            case .selectLasso: return "lasso"
             case .move: return ActiveTool.move.icon
             case .rotate: return ActiveTool.rotate.icon
             case .scale: return ActiveTool.scale.icon
@@ -44,6 +47,10 @@ struct UVEditCanvas: View {
     @State private var preview: UVTransform?
     @State private var dragStart: CGPoint?
     @State private var boxEnd: CGPoint?
+    /// Where a Select Circle or Select Lasso drag has been, in view points.
+    @State private var path: [CGPoint] = []
+    /// Select Circle's radius in points: Blender's default 25 pixels.
+    private static let circleRadius: CGFloat = 25
     @State private var readout: String?
     #if DEBUG
     @State private var testOpsStarted = false
@@ -56,6 +63,9 @@ struct UVEditCanvas: View {
                 UVMetalView(state: state, stamp: stamp, square: square(size), preview: preview)
                 if tool == .selectBox, let a = dragStart, let b = boxEnd {
                     Canvas { context, _ in drawBox(&context, a, b) }.allowsHitTesting(false)
+                }
+                if tool == .selectCircle || tool == .selectLasso, !path.isEmpty {
+                    Canvas { context, _ in drawPath(&context) }.allowsHitTesting(false)
                 }
                 UVTouchLayer(drag: drag, tap: tap, panned: { by in pan.width += by.x; pan.height += by.y },
                              zoomed: zoom(by:about:))
@@ -139,6 +149,17 @@ struct UVEditCanvas: View {
                     drag(.changed, CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2), keys)
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { drag(.ended, b, keys) }
                 }
+            case "path" where parts.count >= 5:
+                // path:u:v:u:v:... — one drag through every point.
+                let nums = parts.dropFirst().filter { Float($0) != nil }
+                let pts = Swift.stride(from: 0, to: nums.count - 1, by: 2).map { at(nums[nums.startIndex + $0], nums[nums.startIndex + $0 + 1]) }
+                drag(.began, pts[0], keys)
+                for q in pts.dropFirst() { drag(.changed, q, keys) }
+                drag(.ended, pts[pts.count - 1], keys)
+            case "island" where parts.count >= 2:
+                bridge?.run(UVEditBpy.setIsland(parts[1] == "on")); read()
+            case "mode" where parts.count >= 2:
+                if let m = MeshSelectMode(rawValue: parts[1]) { bridge?.run(Bpy.setSelectMode(m)); scene.selectMode = m; read() }
             case "mirror" where parts.count >= 2: mirror(parts[1] == "x" ? SIMD2(-1, 1) : SIMD2(1, -1))
             case "frame": frameAll()
             case "undo": session.performUndo(); read()
@@ -183,6 +204,9 @@ struct UVEditCanvas: View {
         BHeader {
             Image(systemName: "grid").font(.system(size: 11)).foregroundStyle(BTheme.textDim)
             Text("UV Editor").font(BTheme.Font.ui(12)).foregroundStyle(BTheme.text)
+            if state?.editing == true {
+                selectModes
+            }
             Menu("View") {
                 Button("Frame All") { frameAll() }
             }.menuStyle(BlenderMenuStyle())
@@ -193,6 +217,10 @@ struct UVEditCanvas: View {
                 Divider()
                 Button("More") { runSelect(UVEditBpy.more(less: false), "Select More") }
                 Button("Less") { runSelect(UVEditBpy.more(less: true), "Select Less") }
+                Divider()
+                Button("Box Select") { tool = .selectBox }
+                Button("Circle Select") { tool = .selectCircle }
+                Button("Lasso Select") { tool = .selectLasso }
                 Divider()
                 Button("Linked") { runSelect("bpy.ops.uv.select_linked()", "Select Linked") }
                 Button("Pinned") { runSelect("bpy.ops.uv.select_pinned()", "Selected Pinned") }
@@ -282,6 +310,43 @@ struct UVEditCanvas: View {
         }
     }
 
+    /// Blender's UV select mode buttons — Vertex, Edge, Face, which with UV
+    /// Sync Selection on are the mesh's own — and Island selection beside
+    /// them (`IMAGE_HT_header`).
+    private var selectModes: some View {
+        HStack(spacing: 1) {
+            ForEach(MeshSelectMode.allCases) { mode in
+                modeButton(mode.label, icon: mode.icon, on: scene.selectMode == mode) {
+                    guard mode != scene.selectMode else { return }
+                    if session.usesRealBlender { bridge?.run(Bpy.setSelectMode(mode)) }
+                    scene.selectMode = mode
+                    read()
+                }
+            }
+            modeButton("Island", icon: "square.on.square.dashed", on: state?.island == true) {
+                let on = !(state?.island ?? false)
+                bridge?.run(UVEditBpy.setIsland(on))
+                state?.island = on
+                read()
+            }
+            .padding(.leading, 4)
+        }
+    }
+
+    private func modeButton(_ name: String, icon: String, on: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 11))
+                .foregroundStyle(on ? Color.white : BTheme.text)
+                .frame(width: 26, height: 22)
+                .background(on ? BTheme.select : Color.white.opacity(0.06),
+                            in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .help(name)
+    }
+
     private var toolbar: some View {
         VStack(spacing: 4) {
             ForEach(Tool.allCases) { item in
@@ -358,6 +423,35 @@ struct UVEditCanvas: View {
                        style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
     }
 
+    /// Select Circle's brush where it has been, or Select Lasso's outline.
+    private func drawPath(_ context: inout GraphicsContext) {
+        var line = Path()
+        line.addLines(path)
+        if tool == .selectLasso {
+            line.closeSubpath()
+            context.fill(line, with: .color(.white.opacity(0.06)))
+            context.stroke(line, with: .color(.white.opacity(0.8)), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            return
+        }
+        let r = Self.circleRadius
+        context.stroke(line, with: .color(.white.opacity(0.10)),
+                       style: StrokeStyle(lineWidth: 2 * r, lineCap: .round, lineJoin: .round))
+        if let p = path.last {
+            context.stroke(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)),
+                           with: .color(.white.opacity(0.8)), lineWidth: 1)
+        }
+    }
+
+    /// The drag's points in UV space, thinned to what the outline needs.
+    private func pathUVs(limit: Int = 240) -> [SIMD2<Float>] {
+        let stride = max(1, path.count / limit)
+        var kept = Swift.stride(from: 0, to: path.count, by: stride).map { path[$0] }
+        if let last = path.last, kept.last != last { kept.append(last) }
+        return kept.map { uv(at: $0) }
+    }
+
+    private var selectsRegion: Bool { tool == .selectBox || tool == .selectCircle || tool == .selectLasso }
+
     // MARK: Input
 
     private func tap(_ p: CGPoint, _ keys: UIKeyModifierFlags) {
@@ -386,14 +480,34 @@ struct UVEditCanvas: View {
             guard !session.isRunning else { return }
             dragStart = p
             boxEnd = p
+            path = [p]
             dragBounds = state.selectionBounds
         case .changed:
             guard let start = dragStart else { return }
             if tool == .selectBox { boxEnd = p; return }
+            if selectsRegion {
+                if let last = path.last, hypot(p.x - last.x, p.y - last.y) >= 2 { path.append(p) }
+                return
+            }
             preview = matrix(from: start, to: p, state)
         case .ended:
             guard let start = dragStart else { return }
-            defer { dragStart = nil; boxEnd = nil; preview = nil; readout = nil }
+            defer { dragStart = nil; boxEnd = nil; preview = nil; readout = nil; path = [] }
+            if tool == .selectCircle || tool == .selectLasso {
+                // Shift adds and Ctrl takes away, as in Blender's two tools.
+                let keys = ScreenModifiers.shared.merged(keys)
+                if path.last != p { path.append(p) }
+                let points = pathUVs()
+                if tool == .selectCircle {
+                    let radius = Float(Self.circleRadius / max(square(size).width, 1))
+                    runSelect(UVEditBpy.circle(points, radius: radius, extend: keys.contains(.shift),
+                                               deselect: keys.contains(.control)), "Circle Select")
+                } else if points.count >= 3 {
+                    runSelect(UVEditBpy.lasso(points, extend: keys.contains(.shift),
+                                              deselect: keys.contains(.control)), "Lasso Select")
+                }
+                return
+            }
             if tool == .selectBox {
                 let keys = ScreenModifiers.shared.merged(keys)
                 runSelect(UVEditBpy.box(uv(at: start), uv(at: p), extend: keys.contains(.shift)), "Box Select")
@@ -403,7 +517,7 @@ struct UVEditCanvas: View {
             let label = tool == .move ? UndoStep.move : tool == .rotate ? UndoStep.rotate : UndoStep.resize
             run(UVEditBpy.transform(m), label)
         case .cancelled:
-            dragStart = nil; boxEnd = nil; preview = nil; readout = nil
+            dragStart = nil; boxEnd = nil; preview = nil; readout = nil; path = []
         }
     }
 
@@ -417,7 +531,7 @@ struct UVEditCanvas: View {
         let pivot = (bounds.min + bounds.max) / 2
         let a = uv(at: start), b = uv(at: p)
         switch tool {
-        case .selectBox:
+        case .selectBox, .selectCircle, .selectLasso:
             return nil
         case .move:
             let by = b - a

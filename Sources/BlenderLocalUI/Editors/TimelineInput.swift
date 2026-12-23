@@ -928,7 +928,7 @@ final class TimelineInputView: UIView, UIGestureRecognizerDelegate {
         if isFirstResponder { resignFirstResponder() }
     }
 
-    private static func find<T: UIView>(_ type: T.Type, in view: UIView) -> T? {
+    static func find<T: UIView>(_ type: T.Type, in view: UIView) -> T? {
         if let match = view as? T { return match }
         for sub in view.subviews {
             if let found = find(type, in: sub) { return found }

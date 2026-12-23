@@ -1,0 +1,46 @@
+{
+"Add": {
+"catalog": "Density",
+"file": "Add"
+},
+"Comb": {
+"catalog": "Deform",
+"file": "Comb"
+},
+"Delete": {
+"catalog": "Density",
+"file": "Delete"
+},
+"Density": {
+"catalog": "Density",
+"file": "Density"
+},
+"Grow/Shrink": {
+"catalog": "Deform",
+"file": "Grow_Shrink"
+},
+"Pinch": {
+"catalog": "Deform",
+"file": "Pinch"
+},
+"Puff": {
+"catalog": "Deform",
+"file": "Puff"
+},
+"Pull Tips": {
+"catalog": "Deform",
+"file": "Pull Tips"
+},
+"Select": {
+"catalog": "General",
+"file": "Select"
+},
+"Slide": {
+"catalog": "Deform",
+"file": "Slide"
+},
+"Smooth": {
+"catalog": "Deform",
+"file": "Smooth"
+}
+}

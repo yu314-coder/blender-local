@@ -245,30 +245,32 @@ static float3 workbench_wrapped(float nl, float w)
     return float3(saturate((nl + w) / ((w + 1.0) * (w + 1.0))));
 }
 
+// The four lights: where each is, its colours, and how far it wraps round.
+constant float3 studio_dir[4] = { float3(-0.352546, 0.170931, -0.920051), float3(-0.408163, 0.346939, 0.844415),
+                                  float3( 0.521739, 0.826087,  0.212999), float3( 0.624519, -0.562067, -0.542269) };
+constant float3 studio_diff[4] = { float3(0.033103, 0.033103, 0.033103), float3(0.521083, 0.538226, 0.538226),
+                                   float3(0.038403, 0.034357, 0.049530), float3(0.090838, 0.082080, 0.072255) };
+constant float3 studio_spec[4] = { float3(0.266761, 0.266761, 0.266761), float3(0.599030, 0.599030, 0.599030),
+                                   float3(0.106102, 0.125981, 0.158523), float3(0.106535, 0.084771, 0.066080) };
+constant float studio_wrap[4] = { 0.526620, 0.0, 0.478261, 0.2 };
+
 static float3 workbench_studio(float3 base, float3 N)
 {
-    const float3 dir[4] = { float3(-0.352546, 0.170931, -0.920051), float3(-0.408163, 0.346939, 0.844415),
-                            float3( 0.521739, 0.826087,  0.212999), float3( 0.624519, -0.562067, -0.542269) };
-    const float3 diff[4] = { float3(0.033103, 0.033103, 0.033103), float3(0.521083, 0.538226, 0.538226),
-                             float3(0.038403, 0.034357, 0.049530), float3(0.090838, 0.082080, 0.072255) };
-    const float3 spec[4] = { float3(0.266761, 0.266761, 0.266761), float3(0.599030, 0.599030, 0.599030),
-                             float3(0.106102, 0.125981, 0.158523), float3(0.106535, 0.084771, 0.066080) };
-    const float wrap[4] = { 0.526620, 0.0, 0.478261, 0.2 };
     const float roughness = 0.4;
     const float3 I = float3(0.0, 0.0, 1.0);
     float3 R = -reflect(I, N);
     float3 specular = float3(0.0), diffuse = float3(0.0);
     for (int i = 0; i < 4; i++) {
-        float3 L = dir[i];
-        float w = wrap[i];
+        float3 L = studio_dir[i];
+        float w = studio_wrap[i];
         float nl = saturate(dot(L, N));
         float angle = saturate(dot(normalize(L + I), N));
         float gloss = (1.0 - roughness) * (1.0 - w);
         float shininess = exp2(10.0 * gloss + 1.0);
         float blinn = pow(angle, shininess) * nl * (shininess * 0.125 + 1.0);
         float env = workbench_wrapped(dot(L, R), mix(w, 1.0, roughness)).x;
-        specular += mix(blinn, env, w * w) * spec[i];
-        diffuse += workbench_wrapped(dot(L, N), w) * diff[i];
+        specular += mix(blinn, env, w * w) * studio_spec[i];
+        diffuse += workbench_wrapped(dot(L, N), w) * studio_diff[i];
     }
     float nv = saturate(dot(N, I));
     float3 specularColour = mix(float3(0.05), float3(1.0), exp2(-8.35 * nv) * (1.0 - roughness));
@@ -375,13 +377,32 @@ struct VolumeUniforms {
     float4   invSize;
 };
 
+// The World's Environment Texture, when Material Preview lights with it
+// (WorldEnvironment.swift).
+struct EnvironmentUniforms {
+    float4 params;            // x on, y Strength, z last mip level
+};
+
+// Where a direction falls in an equirectangular image, as Blender's
+// Environment Texture maps it (`direction_to_equirectangular`): -Y at the
+// middle, +Z at the top.
+static inline float2 equirect_uv(float3 d)
+{
+    float u = atan2(d.y, -d.x) / (2.0 * 3.14159265) + 0.5;
+    float v = atan2(d.z, length(d.xy)) / 3.14159265 + 0.5;
+    return float2(u, 1.0 - v);
+}
+
 fragment float4 pbr_fragment(MeshOut in [[stage_in]],
                              bool front [[front_facing]],
                              constant PBRUniforms &u [[buffer(1)]],
                              constant VolumeUniforms &vol [[buffer(2)]],
                              texture2d<float> albedoMap [[texture(0)]],
                              texture3d<float> albedoVolume [[texture(1)]],
-                             sampler albedoSampler [[sampler(0)]])
+                             texture2d<float> environment [[texture(2)]],
+                             constant EnvironmentUniforms &env [[buffer(8)]],
+                             sampler albedoSampler [[sampler(0)]],
+                             sampler environmentSampler [[sampler(1)]])
 {
     float3 n = facing_normal(in.worldNormal, front);
     float3 v = normalize(u.cameraPos.xyz - in.worldPos);
@@ -420,7 +441,21 @@ fragment float4 pbr_fragment(MeshOut in [[stage_in]],
     };
 
     float3 lit = float3(0.0);
-    for (int i = 0; i < 3; i++) {
+    bool world = env.params.x > 0.5 && !is_null_texture(environment);
+    if (world) {
+        // The image lights the surface: its blurred levels for the diffuse
+        // part, and for the reflection the level the roughness asks for.
+        float last = env.params.z;
+        float nv = max(dot(n, v), 0.0);
+        float3 irradiance = environment.sample(environmentSampler, equirect_uv(n), level(max(last - 2.0, 0.0))).rgb;
+        float3 r = reflect(-v, n);
+        float3 reflected = environment.sample(environmentSampler, equirect_uv(r),
+                                              level(roughness * max(last - 2.0, 0.0))).rgb;
+        float3 f = f0 + (max(float3(1.0 - roughness), f0) - f0) * pow(1.0 - nv, 5.0);
+        float3 kd = (1.0 - f) * (1.0 - metallic);
+        lit = (kd * albedo * irradiance + f * reflected) * env.params.y;
+    }
+    for (int i = 0; i < 3 && !world; i++) {
         float3 l = dirs[i];
         float3 h = normalize(v + l);
         float ndotl = max(dot(n, l), 0.0);
@@ -437,12 +472,321 @@ fragment float4 pbr_fragment(MeshOut in [[stage_in]],
 
     // A little ambient so unlit sides are not pure black, standing in for the
     // world lighting a render engine would provide.
-    lit += albedo * (1.0 - metallic) * 0.06;
+    if (!world) lit += albedo * (1.0 - metallic) * 0.06;
     lit += u.emission.rgb * u.emission.a;
 
     // Reinhard, then gamma, so bright speculars roll off instead of clipping.
     lit = lit / (lit + 1.0);
     return float4(pow(lit, 1.0 / 2.2), u.baseColor.a);
+}
+
+// ------------------------------------------------------------------- hair
+//
+// The strands of a Curves object (HairPass.swift), read straight from the
+// tables they are kept in (HairCurves.swift): an instance is a strand, and its
+// vertices are places along it, so nothing is made per strand on the CPU. The
+// curve, the frame and the light are Blender's, so that a furred ball looks
+// here as it does in its Solid view (`draw_curves_lib.glsl`,
+// `workbench_prepass.bsl.hh`, `workbench_world_light_lib.glsl`; the numbers
+// tests/shaders holds them to are desktop 5.2.1's pixels).
+
+struct HairStrand {
+    uint first;               // its first point
+    ushort points;            // 2 or more
+    ushort noise;             // Blender's random number of the curve, 0 to 2, in 1/32768ths
+};
+
+struct HairUniforms {
+    float4x4 viewProjection;
+    float4x4 model;
+    float4   right;           // the view's axes in world space
+    float4   up;
+    float4   back;            // towards the viewer
+    float4   eye;             // w 0: where the eye is. w 1, no perspective: the way to it
+    float4   colour;          // scene-linear; the screen's own where flat. a: the alpha written
+    float4   size;            // x the radius's scale; y the least half width and z what an outline adds,
+                              // in world units for each unit of clip w; w how much nearer to draw, likewise
+    float4   surface;         // x roughness, y metallic, z the depth's scale (In Front)
+    float4   sculpt;          // x how dark what is not selected is, y how white the cage is
+    uint4    drawn;           // x places along a strand, y the flags below
+};
+
+constant uint hair_straight = 1;      // from point to point, no curve
+constant uint hair_flat = 2;          // one colour, no light
+constant uint hair_picks = 4;         // a selection is bound; without one all of it is selected
+constant uint hair_seethrough = 8;    // X-Ray, which keeps roughness and metallic unrounded
+constant uint hair_cylinder = 16;     // rounded across; without it a strip
+constant uint hair_veil = 32;         // only the darkness of what is not selected
+constant uint hair_cage = 64;         // only the cage
+
+struct HairPoint { float3 position; float3 along; float radius; float noise; float selected; };
+struct HairFrame { float3 world; float3 T; float3 B; float3 N; float3 V; float w; };
+
+// Place `k` of a strand: Blender's Catmull-Rom with the end points doubled, or
+// straight from point to point.
+static HairPoint hair_point(uint k, HairStrand s, const device float4 *points,
+                            const device uchar *selection, constant HairUniforms &u)
+{
+    uint last = max(uint(s.points), 2u) - 1, places = max(u.drawn.x, 2u);
+    bool straight = (u.drawn.y & hair_straight) != 0;
+    // Points of their own: the corners of a straight strand are kept, and what
+    // is left over lies on its tip.
+    float x = straight && last < places ? float(min(k, last)) : float(k) * float(last) / float(places - 1);
+    uint i = min(uint(x), last - 1);
+    float t = x - float(i), r = 1.0 - t;
+    const device float4 *p = points + s.first;
+    float4 a = p[i == 0 ? 0 : i - 1], b = p[i], c = p[i + 1], d = p[min(i + 2, last)];
+    HairPoint out;
+    float4 at;
+    if (straight) {
+        at = mix(b, c, t);
+        out.along = t > 0.0 || i == 0 ? c.xyz - b.xyz : b.xyz - a.xyz;
+    } else {
+        at = 0.5 * (a * (-t * r * r) + b * (2.0 + t * t * (3.0 * t - 5.0))
+                    + c * (2.0 + r * r * (3.0 * r - 5.0)) + d * (-r * t * t));
+        out.along = a.xyz * (r * (2.0 * t - r)) + b.xyz * (t * (9.0 * t - 10.0))
+                  + c.xyz * (r * (10.0 - 9.0 * r)) + d.xyz * (t * (t - 2.0 * r));
+    }
+    out.position = at.xyz;
+    out.radius = max(at.w, 0.0);
+    out.noise = float(s.noise) / 32768.0;
+    out.selected = 1.0;
+    if ((u.drawn.y & hair_picks) != 0) {
+        const device uchar *picked = selection + s.first;
+        out.selected = mix(float(picked[i]), float(picked[i + 1]), t) / 255.0;
+    }
+    return out;
+}
+
+// Where it is in the world, and the frame Blender shades and widens it in: T
+// from root to tip, B across the view, N towards the viewer.
+static HairFrame hair_frame(HairPoint p, constant HairUniforms &u)
+{
+    HairFrame f;
+    f.world = (u.model * float4(p.position, 1.0)).xyz;
+    f.w = (u.viewProjection * float4(f.world, 1.0)).w;
+    f.V = u.eye.w > 0.5 ? u.eye.xyz : normalize(u.eye.xyz - f.world);
+    float3 along = (u.model * float4(p.along, 0.0)).xyz;
+    float far = dot(along, along);
+    f.T = far > 1e-24 ? along * rsqrt(far) : u.up.xyz;
+    float3 side = cross(f.T, f.V);
+    // Seen end on, any way across will do.
+    if (dot(side, side) < 1e-10) side = cross(f.T, u.right.xyz + u.up.xyz);
+    f.B = normalize(side);
+    f.N = cross(f.B, f.T);
+    return f;
+}
+
+static float4 hair_clip(float3 world, HairFrame f, constant HairUniforms &u)
+{
+    float4 clip = u.viewProjection * float4(world + f.V * (u.size.w * f.w), 1.0);
+    clip.z *= u.surface.z;
+    return clip;
+}
+
+static float hair_half_width(HairPoint p, HairFrame f, constant HairUniforms &u)
+{
+    return max(p.radius * u.size.x, u.size.y * f.w) + u.size.z * f.w;
+}
+
+// Blender's quick stand-in for 1 / v, which its Solid light keeps: exact, the
+// light comes out 3 to 4 levels brighter.
+static float workbench_reciprocal(float v) { return as_type<float>(0x7eef370b - as_type<int>(v)); }
+
+static float workbench_wrap(float nl, float w)
+{
+    return saturate((nl + w) * workbench_reciprocal((w + 1.0) * (w + 1.0)));
+}
+
+// `get_world_lighting` whole: any roughness and metallic, and `I`, the way to
+// the eye. N and I are in the view's axes.
+static float3 workbench_light(float3 base, float3 N, float3 I, float roughness, float metallic)
+{
+    float3 R = -reflect(I, N);
+    float3 specular = float3(0.0), diffuse = float3(0.0);
+    for (int i = 0; i < 4; i++) {
+        float3 L = studio_dir[i];
+        float w = studio_wrap[i];
+        float nl = saturate(dot(L, N));
+        float angle = saturate(dot(normalize(L + I), N));
+        float shininess = exp2(10.0 * (1.0 - roughness) * (1.0 - w) + 1.0);
+        float blinn = pow(angle, shininess) * nl * (shininess * 0.125 + 1.0);
+        float env = workbench_wrap(dot(L, R), mix(w, 1.0, roughness));
+        specular += mix(blinn, env, w * w) * studio_spec[i];
+        diffuse += workbench_wrap(dot(L, N), w) * studio_diff[i];
+    }
+    float edge = exp2(-8.35 * saturate(dot(N, I))) * (1.0 - roughness);
+    float3 shine = mix(mix(float3(0.05), base, metallic), float3(1.0), edge);
+    return diffuse * base * (1.0 - metallic) * (1.0 - dot(shine, float3(0.33333))) + specular * shine;
+}
+
+// What the Sculpt Mode overlay leaves of the light where a strand is not
+// selected (`overlay_sculpt_curves_selection`: black over the linear picture).
+static float hair_darkness(float selected, constant HairUniforms &u)
+{
+    return 1.0 - u.sculpt.x * (1.0 - selected);
+}
+
+// The strand's own colour, a little off the material's by its random number,
+// under Solid's light, as the screen shows it. `n` and `v` in world space.
+static float3 hair_studio(float3 n, float3 v, float noise, float selected, constant HairUniforms &u)
+{
+    float k = (noise - 0.5) * 0.1;
+    float3 base = saturate(u.colour.rgb + k * (u.colour.rgb + 0.05));
+    float roughness = saturate(u.surface.x + k), metallic = saturate(u.surface.y + k);
+    // The opaque picture keeps them in 5 and 3 bits.
+    if ((u.drawn.y & hair_seethrough) == 0) {
+        roughness = floor(roughness * 31.0) / 31.0;
+        metallic = floor(metallic * 7.0) / 7.0;
+    }
+    float3 N = float3(dot(n, u.right.xyz), dot(n, u.up.xyz), dot(n, u.back.xyz));
+    float3 I = u.eye.w > 0.5 ? float3(0.0, 0.0, 1.0)
+                             : float3(dot(v, u.right.xyz), dot(v, u.up.xyz), dot(v, u.back.xyz));
+    float3 lit = workbench_light(base, normalize(N), normalize(I), roughness, metallic);
+    return srgb_from_linear(lit * hair_darkness(selected, u));
+}
+
+struct HairOut {
+    float4 position [[position]];
+    half4 colour;
+};
+
+// Shape: Strand. A line strip, one pixel wide at any distance, lit at its
+// places with the normal Workbench gives a strand: towards the viewer, leaning
+// to the tip and to a side by the strand's random number.
+vertex HairOut hair_strand_vertex(uint k [[vertex_id]], uint i [[instance_id]],
+                                  const device float4 *points [[buffer(0)]],
+                                  constant HairUniforms &u [[buffer(1)]],
+                                  const device HairStrand *strands [[buffer(2)]],
+                                  const device uchar *selection [[buffer(3)]])
+{
+    HairPoint p = hair_point(k, strands[i], points, selection, u);
+    HairFrame f = hair_frame(p, u);
+    HairOut out;
+    out.position = hair_clip(f.world, f, u);
+    // The Curves Cage overlay: white where selected, half see-through, over
+    // the picture as the screen shows it (`overlay_sculpt_curves_cage`).
+    float cage = p.selected * u.sculpt.y;
+    if ((u.drawn.y & hair_cage) != 0) {
+        out.colour = half4(half3(p.selected), half(cage));
+        return out;
+    }
+    if ((u.drawn.y & hair_flat) != 0) {
+        out.colour = half4(u.colour);
+        return out;
+    }
+    float lean = (p.noise * 2.0 - 1.0) * 0.2;
+    float3 n = normalize(mix(f.N, f.T, p.noise * 0.1)) * sqrt(1.0 - lean * lean) + f.B * lean;
+    float3 lit = hair_studio(n, f.V, p.noise, p.selected, u);
+    out.colour = half4(half3(mix(lit, float3(p.selected), cage)), half(u.colour.a));
+    return out;
+}
+
+fragment half4 hair_strand_fragment(HairOut in [[stage_in]]) { return in.colour; }
+
+// A share of a strand over what is drawn already. Blender mixes its linear
+// picture, where more of a light strand is left over a dark ground than on the
+// screen's scale; squares are near enough to that.
+static half3 hair_over(half3 under, half3 strand, half share)
+{
+    return sqrt(mix(under * under, strand * strand, share));
+}
+
+// X-Ray. The alpha under it stays as it is.
+fragment half4 hair_strand_xray_fragment(HairOut in [[stage_in]], half4 under [[color(0)]])
+{
+    return half4(hair_over(under.rgb, in.colour.rgb, in.colour.a), under.a);
+}
+
+struct HairRibbonOut {
+    float4 position [[position]];
+    float3 normal;
+    float3 side;
+    float3 toEye;
+    float across;             // -1 to 1
+    float selected;
+    float cover;              // how much of the width it is drawn at is its own
+    float noise [[flat]];
+};
+
+// Shapes Strip and Cylinder, and the outline: a triangle strip that faces the
+// viewer, as wide as the strand.
+vertex HairRibbonOut hair_ribbon_vertex(uint vid [[vertex_id]], uint i [[instance_id]],
+                                        const device float4 *points [[buffer(0)]],
+                                        constant HairUniforms &u [[buffer(1)]],
+                                        const device HairStrand *strands [[buffer(2)]],
+                                        const device uchar *selection [[buffer(3)]])
+{
+    HairPoint p = hair_point(vid >> 1, strands[i], points, selection, u);
+    HairFrame f = hair_frame(p, u);
+    HairRibbonOut out;
+    out.across = (vid & 1) != 0 ? 1.0 : -1.0;
+    out.position = hair_clip(f.world + f.B * (out.across * hair_half_width(p, f, u)), f, u);
+    out.cover = saturate(p.radius * u.size.x / max(u.size.y * f.w, 1e-12));
+    out.normal = f.N;
+    out.side = f.B;
+    out.toEye = f.V;
+    out.selected = p.selected;
+    out.noise = p.noise;
+    return out;
+}
+
+// Lit. A strand thinner than a pixel is drawn a pixel wide and lets through
+// what it does not cover: Blender's view is smoothed, and without that such a
+// strand would be a row of dots.
+fragment half4 hair_ribbon_fragment(HairRibbonOut in [[stage_in]], constant HairUniforms &u [[buffer(1)]],
+                                    half4 under [[color(0)]])
+{
+    float round = (u.drawn.y & hair_cylinder) != 0 ? sqrt(saturate(1.0 - in.across * in.across)) : 1.0;
+    float3 n = in.side * in.across + in.normal * round;
+    half3 lit = half3(hair_studio(n, normalize(in.toEye), in.noise, in.selected, u));
+    bool through = (u.drawn.y & hair_seethrough) != 0;
+    half share = half(in.cover * (through ? u.colour.a : 1.0));
+    return half4(hair_over(under.rgb, lit, share), through ? under.a : half(u.colour.a));
+}
+
+// One colour; or, over a picture that is already the screen's, the darkness of
+// what is not selected.
+fragment half4 hair_ribbon_flat_fragment(HairRibbonOut in [[stage_in]], constant HairUniforms &u [[buffer(1)]])
+{
+    if ((u.drawn.y & hair_veil) == 0) return half4(u.colour);
+    return half4(0.0h, 0.0h, 0.0h, half(1.0 - pow(hair_darkness(in.selected, u), 1.0 / 2.2)));
+}
+
+// The outline: the ribbon a little wider than the strand, in the selection's
+// colour, only where no strand of a selected object is drawn. Those leave
+// alpha 0 behind them, and so does this, so that no rim is drawn twice.
+fragment half4 hair_rim_fragment(HairRibbonOut in [[stage_in]], constant HairUniforms &u [[buffer(1)]],
+                                 half4 under [[color(0)]])
+{
+    if (under.a < 0.02h) return under;
+    return half4(mix(under.rgb, half3(u.colour.rgb), half(u.colour.a)), 0.0h);
+}
+
+// The picture's alpha, back to 1 all over once the outlines are drawn.
+vertex float4 hair_restore_vertex(uint vid [[vertex_id]])
+{
+    return float4(vid == 1 ? 3.0 : -1.0, vid == 2 ? 3.0 : -1.0, 0.5, 1.0);
+}
+
+fragment half4 hair_restore_fragment() { return half4(0.0h, 0.0h, 0.0h, 1.0h); }
+
+// Material Preview: the ribbon as a surface, into pbr_fragment.
+vertex MeshOut hair_preview_vertex(uint vid [[vertex_id]], uint i [[instance_id]],
+                                   const device float4 *points [[buffer(0)]],
+                                   constant HairUniforms &u [[buffer(1)]],
+                                   const device HairStrand *strands [[buffer(2)]],
+                                   const device uchar *selection [[buffer(3)]])
+{
+    HairPoint p = hair_point(vid >> 1, strands[i], points, selection, u);
+    HairFrame f = hair_frame(p, u);
+    float side = (vid & 1) != 0 ? 1.0 : -1.0;
+    MeshOut out;
+    out.worldPos = f.world + f.B * (side * hair_half_width(p, f, u));
+    out.position = hair_clip(out.worldPos, f, u);
+    out.worldNormal = f.N + f.B * side;
+    out.uv = float2(0.0);
+    return out;
 }
 
 // ------------------------------------------------------------- outline pass
@@ -466,8 +810,13 @@ vertex float4 outline_vertex(uint vid [[vertex_id]],
     float lengthSquared = dot(n, n);
     if (u.params.x != 0.0 && lengthSquared > 1e-12) {
         // Scale the extrusion with camera distance so the outline keeps a
-        // roughly constant on-screen width as the user dollies in and out.
-        world.xyz += n * rsqrt(lengthSquared) * u.params.x * max(u.params.y, 0.5);
+        // roughly constant on-screen width as the user dollies in and out,
+        // and with the vertex's own depth where that is more: zoomed in to a
+        // point inside a large object, a hull a hair's breadth off its far
+        // side fought with it for the depth buffer and showed through.
+        float4x4 vp = u.viewProjection;
+        float depth = any(float3(vp[0].w, vp[1].w, vp[2].w) != 0.0) ? (vp * world).w : 0.0;
+        world.xyz += n * rsqrt(lengthSquared) * u.params.x * max(u.params.y, depth);
     }
     return u.viewProjection * world;
 }

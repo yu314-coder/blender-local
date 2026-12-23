@@ -116,14 +116,7 @@ public struct OverlayView {
         guard size.width > 0, size.height > 0 else { return nil }
         let ndc = SIMD2<Float>(Float(point.x / size.width) * 2 - 1,
                                1 - Float(point.y / size.height) * 2)
-        let inverse = viewProjection.inverse
-        let near = inverse * SIMD4(ndc.x, ndc.y, 0, 1)
-        let far = inverse * SIMD4(ndc.x, ndc.y, 1, 1)
-        guard abs(near.w) > 1e-12, abs(far.w) > 1e-12 else { return nil }
-        let o = near.xyz / near.w
-        let d = far.xyz / far.w - o
-        guard simd_length_squared(d) > 0 else { return nil }
-        return (o, normalize(d))
+        return viewProjection.sightLine(atNDC: ndc)
     }
 }
 
@@ -133,6 +126,8 @@ public struct OverlayGeometry {
         public var a: SIMD3<Float>
         public var b: SIMD3<Float>
         public var color: SIMD4<Float>
+        /// In points; 0 for the pass's own (Blender's `U.pixelsize`).
+        public var width: Float = 0
     }
 
     public struct Triangle: Equatable {

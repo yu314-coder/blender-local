@@ -1,5 +1,7 @@
 import MetricKit
+#if canImport(UIKit)
 import UIKit
+#endif
 import Foundation
 import Metal
 import os
@@ -80,6 +82,11 @@ public enum CyclesMemory {
         let gb: UInt64 = 1 << 30
         if budget >= 15 * gb / 2 { return 1536 << 20 }
         if budget >= 6 * gb { return 768 << 20 }
+        // A 3 GB iPad (budget under 2 GB): the default cube at 1920×1080
+        // peaked 1,780 MB with the 384 MB of states and 1,578 MB with 180 MB
+        // (2026-12-20, `-memory-limit-mb 1800`), in 26 s and 21 s. A tenth
+        // of the budget, and never under 128 MB.
+        if budget < 3 * gb { return max(128 << 20, budget / 10) }
         return leanBytes
     }
 
@@ -196,8 +203,7 @@ public final class CrashReports: NSObject, MXMetricManagerSubscriber, @unchecked
     }
 
     static var folder: URL {
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
+        let documents = SceneDocument.documentsURL
         return documents.appendingPathComponent("Diagnostics", isDirectory: true)
     }
 
@@ -249,8 +255,10 @@ public final class CrashReports: NSObject, MXMetricManagerSubscriber, @unchecked
 /// minutes on purpose; the moment it is done the iPad may sleep again.
 public enum KeepAwake {
     public static func set(_ working: Bool) {
+        #if canImport(UIKit)
         DispatchQueue.main.async {
             UIApplication.shared.isIdleTimerDisabled = working
         }
+        #endif
     }
 }

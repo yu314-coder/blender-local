@@ -8,6 +8,14 @@ public enum InteractionMode: String, CaseIterable, Identifiable, Sendable {
     /// A Grease Pencil object's Draw Mode (`PAINT_GREASE_PENCIL`): its strokes
     /// drawn with a finger or the Pencil (GreasePencilStroke.swift).
     case drawGreasePencil
+    /// A Grease Pencil object's Sculpt Mode (`SCULPT_GREASE_PENCIL`): its
+    /// strokes pushed, smoothed, thickened and faded with Blender's own
+    /// brushes (`_blenderkit_gpsculpt`). A mesh's Sculpt Mode is `sculpt`.
+    case sculptGreasePencil
+    /// A Curves (hair) object's Sculpt Mode (`SCULPT_CURVES`): its strands
+    /// combed, cut, grown and added with Blender's hair brushes
+    /// (`_blenderkit_curvesculpt`).
+    case sculptCurves
 
     public var id: String { rawValue }
 
@@ -20,6 +28,7 @@ public enum InteractionMode: String, CaseIterable, Identifiable, Sendable {
         case .weightPaint:  return "Weight Paint"
         case .texturePaint: return "Texture Paint"
         case .drawGreasePencil: return "Draw Mode"
+        case .sculptGreasePencil, .sculptCurves: return "Sculpt Mode"
         }
     }
 
@@ -32,6 +41,7 @@ public enum InteractionMode: String, CaseIterable, Identifiable, Sendable {
         case .weightPaint:  return "scalemass"
         case .texturePaint: return "paintbrush"
         case .drawGreasePencil: return "pencil.tip"
+        case .sculptGreasePencil, .sculptCurves: return "hand.draw"
         }
     }
 
@@ -52,7 +62,7 @@ public enum InteractionMode: String, CaseIterable, Identifiable, Sendable {
         // Weight Paint since 1.4 (the user, 2026-12-08: "enable weight
         // paint"): a rigged mesh's automatic weights are touched up there.
         return self == .object || self == .edit || self == .drawGreasePencil || self == .sculpt
-            || self == .weightPaint
+            || self == .weightPaint || self == .sculptGreasePencil || self == .sculptCurves
         #endif
     }
 
@@ -66,6 +76,8 @@ public enum InteractionMode: String, CaseIterable, Identifiable, Sendable {
         case .weightPaint:  return "WEIGHT_PAINT"
         case .texturePaint: return "TEXTURE_PAINT"
         case .drawGreasePencil: return "PAINT_GREASE_PENCIL"
+        case .sculptGreasePencil: return "SCULPT_GREASE_PENCIL"
+        case .sculptCurves: return "SCULPT_CURVES"
         }
     }
 

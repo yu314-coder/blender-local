@@ -98,7 +98,9 @@ struct PropertiesView: View {
                     .font(.system(size: 11)).foregroundStyle(tab.accent)
                 // The scene's tabs are the scene's, as Blender's context
                 // path shows: not the active object's.
-                Text(tab.isSceneTab ? "Scene" : (scene.active?.name ?? "Properties"))
+                // A name is shown as its owner wrote it, in any language.
+                Text(verbatim: tab.isSceneTab ? Translation.iface("Scene")
+                     : (scene.active?.name ?? Translation.iface("Properties")))
                     .font(BTheme.Font.ui(12)).foregroundStyle(BTheme.text)
                 Text(tab.label)
                     .font(BTheme.Font.ui(13)).foregroundStyle(BTheme.textDim)
@@ -106,7 +108,7 @@ struct PropertiesView: View {
             }
 
             switch tab {
-            case .object, .modifiers, .constraints, .data, .bone, .boneConstraints, .material: objectTabs
+            case .object, .modifiers, .constraints, .physics, .data, .bone, .boneConstraints, .material: objectTabs
             case .scene:                                sceneTab
             case .render, .output, .world:
                 SceneRenderTabs(tab: tab, scene: scene, session: session, bridge: bridge)
@@ -135,13 +137,12 @@ struct PropertiesView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 BPanel("Statistics") {
+                    let counts = SceneStatistics(scene.objects)
                     labelled("Objects", "\(scene.objects.count)")
                     labelled("Selected", "\(scene.selection.count)")
-                    // What is drawn, as Blender's statistics and the status
-                    // bar count it: a hidden object keeps the mesh it was last
-                    // drawn with (SceneMirror.merge), and it is not counted.
-                    labelled("Vertices", "\(scene.objects.filter(\.visible).reduce(0) { $0 + $1.mesh.vertices.count })")
-                    labelled("Triangles", "\(scene.objects.filter(\.visible).reduce(0) { $0 + $1.mesh.indices.count / 3 })")
+                    labelled("Vertices", "\(counts.vertices)")
+                    labelled("Triangles", "\(counts.triangles)")
+                    if counts.hairPoints > 0 { labelled("Points", "\(counts.hairPoints)") }
                 }
                 // Blender's Units panel, on `scene.unit_settings`. It was
                 // three fixed lines of text, so a scene could not be set to
@@ -201,12 +202,12 @@ struct PropertiesView: View {
                             // The collections Blender has the object in
                             // (`users_collection`, from the mirror's tree):
                             // this read "Collection" whatever the scene held.
-                            labelled("Collection", collectionNames(of: obj))
+                            labelled("Collection", name: collectionNames(of: obj))
                             // Blender's `parent`, as the mirror read it after
                             // the last command — the Outliner's tree reads the
                             // same value. It said "None" whatever Object ▸
                             // Parent had done.
-                            labelled("Parent", obj.parentName ?? "None")
+                            labelled("Parent", name: obj.parentName ?? Translation.iface("None"))
                         }
 
                         // Blender's Object ▸ Visibility ▸ Show In ▸ Viewports
@@ -239,15 +240,20 @@ struct PropertiesView: View {
                             }
                         }
 
-                        // Blender's other Object-tab panels are not here.
-                        // Delta Transform, Instancing, Motion Paths, Line Art
-                        // and Custom Properties each held one line explaining
-                        // what they could not do. Visibility holds the one
-                        // switch the app writes (Viewports).
+                        ObjectPanels(scene: scene, session: session, bridge: bridge, object: obj)
+                            .id("object-panels")
+
+                        // Blender's Delta Transform, Instancing, Line Art and
+                        // Custom Properties panels are not here. Visibility
+                        // holds the one switch the app writes (Viewports).
                         }
 
                         if tab == .constraints {
                             ConstraintsPanel(scene: scene, session: session, bridge: bridge, object: obj)
+                        }
+
+                        if tab == .physics {
+                            PhysicsPanel(scene: scene, session: session, bridge: bridge, object: obj)
                         }
 
                         // Blender's Bone Constraints tab: the active bone's
@@ -266,36 +272,7 @@ struct PropertiesView: View {
 
                         if tab == .modifiers {
                         BPanel("Modifiers") {
-                            Menu {
-                                // Blender's Add Modifier, by its categories,
-                                // with every row it lists on this type of
-                                // object (`ModifierCatalog`, round 4 group 8).
-                                // Each add is priced by the vertex budget
-                                // first (`Bpy.addModifierRow`).
-                                ForEach(ModifierCatalog.menu(for: obj.blenderType), id: \.name) { category in
-                                    Menu(category.name) {
-                                        ForEach(category.rows, id: \.self) { row in
-                                            addModifierButton(obj, row)
-                                        }
-                                    }
-                                }
-                                if let nodes = ModifierCatalog.geometryNodes(on: obj.blenderType) {
-                                    Divider()
-                                    addModifierButton(obj, nodes)
-                                }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: "wrench.and.screwdriver").font(.system(size: 11))
-                                    Text("Add Modifier").font(BTheme.Font.ui(12))
-                                    Spacer()
-                                }
-                                .foregroundStyle(BTheme.text)
-                                .padding(.horizontal, 9)
-                                .frame(height: BTheme.Metric.rowHeight)
-                                .frame(maxWidth: .infinity)
-                                .background(BTheme.widget)
-                                .clipShape(RoundedRectangle(cornerRadius: BTheme.Metric.corner))
-                            }
+                            AddModifierMenu(session: session, bridge: bridge, object: obj)
 
                             // Every modifier Blender has on the object, in its
                             // order: the mirror sends them all, and a kind with
@@ -344,9 +321,14 @@ struct PropertiesView: View {
                         GreasePencilDataPanels(scene: scene, session: session, bridge: bridge, object: obj)
                         }
 
-                        if tab == .data, obj.overlayDisplay == nil, obj.dataSettings == nil, !obj.isGreasePencil {
+                        if tab == .data, obj.isHairCurves {
+                        HairDataPanels(scene: scene, session: session, bridge: bridge, object: obj)
+                        }
+
+                        if tab == .data, obj.overlayDisplay == nil, obj.dataSettings == nil, !obj.isGreasePencil,
+                           !obj.isHairCurves {
                         BPanel("Mesh") {
-                            labelled("Name", obj.name)
+                            labelled("Name", name: obj.name)
                             labelled("Source", obj.kind.displayName)
                             if !obj.visible {
                                 // A hidden object keeps the mesh it was last
@@ -515,7 +497,7 @@ struct PropertiesView: View {
                                dim: false)
                 }
                 labelled("Bones", "\(armature.bones)")
-                if !armature.activeBone.isEmpty { labelled("Active Bone", armature.activeBone) }
+                if !armature.activeBone.isEmpty { labelled("Active Bone", name: armature.activeBone) }
             }
             BoneCollectionsPanel(session: session, bridge: bridge, object: obj, armature: armature)
             BPanel("Viewport Display") {
@@ -599,7 +581,7 @@ struct PropertiesView: View {
                 })
             }
             BPanel("Transform") {
-                labelled("Bone", armature.activeBone)
+                labelled("Bone", name: armature.activeBone)
                 if bone.editing {
                     vector("Head", bone.head, "head", 0.01, .meters)
                     vector("Tail", bone.tail, "tail", 0.01, .meters)
@@ -780,18 +762,29 @@ struct PropertiesView: View {
             HStack(spacing: 5) {
                 Image(systemName: modifier.kind.icon)
                     .font(.system(size: 10)).foregroundStyle(BTheme.textDim)
-                Text(verbatim: modifier.name)
+                let name = Text(verbatim: modifier.name)
                     .font(BTheme.Font.ui(11, weight: .medium)).foregroundStyle(BTheme.text)
-                    .lineLimit(1)
                 if modifier.kind == .other || modifier.name != modifier.kind.displayName {
-                    // The type, when the name does not say it — always for a
-                    // kind this panel has no settings for, which is what the
-                    // row is named by then.
-                    Text(modifier.typeLabel)
-                        .font(BTheme.Font.ui(12)).foregroundStyle(BTheme.textDim)
-                        .lineLimit(1)
+                    // The type, when the name does not say it and both fit:
+                    // hair's stack is six node groups, told apart by name.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 5) {
+                            name.lineLimit(1)
+                            Text(modifier.typeLabel)
+                                .font(BTheme.Font.ui(12)).foregroundStyle(BTheme.textDim)
+                                .lineLimit(1)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        name.lineLimit(2)
+                    }
+                } else {
+                    name.lineLimit(2)
                 }
-                Spacer()
+                Spacer(minLength: 0)
+                // Blender's order: Edit Mode, Viewport, Render.
+                headerSwitch("squareshape.controlhandles.on.squareshape.controlhandles",
+                             on: modifier.showInEditMode, obj: obj, modifier: modifier,
+                             action: .toggleEditMode)
                 headerSwitch("display", on: modifier.showInViewport, obj: obj, modifier: modifier,
                              action: .toggleViewport)
                 headerSwitch("camera", on: modifier.showInRender, obj: obj, modifier: modifier,
@@ -1048,16 +1041,10 @@ struct PropertiesView: View {
                     flag("Ignore Sharpness", on: modifier.ignoreSharpness) { on in
                         update(obj, modifier) { $0.ignoreSharpness = on }
                     }
-                } else if modifier.nodeGroup.isEmpty {
-                    // An empty Geometry Nodes modifier passes the mesh through.
-                    Text("Geometry Nodes with no node group — this modifier does nothing")
-                        .font(BTheme.Font.ui(12)).foregroundStyle(BTheme.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    labelled("Node Group", modifier.nodeGroup)
-                    Text("Geometry Nodes: its inputs are edited in Blender's node editor, which this app does not have")
-                        .font(BTheme.Font.ui(12)).foregroundStyle(BTheme.textDim)
-                        .fixedSize(horizontal: false, vertical: true)
+                    // The node group, and the group's inputs as this
+                    // modifier holds them, as Blender's panel draws them.
+                    GeometryNodesInputs(object: obj.name, modifier: modifier.name, session: session, bridge: bridge)
                 }
             case .weightedNormal:
                 Picker("", selection: Binding(
@@ -1227,30 +1214,6 @@ struct PropertiesView: View {
         .opacity(modifier.showInViewport ? 1 : 0.7)
     }
 
-    /// One Add Modifier row. An Essentials node group row (Array, Curve to
-    /// Tube, Scatter on Surface) stays greyed out even now that the app's
-    /// bpy carries the library (build 59): the budget cannot count what
-    /// those groups build ahead of Blender running them (Compare nodes, menu
-    /// switches, a Repeat zone — measured in the app, each was refused after
-    /// Blender had already added it), and a row that fails every time is
-    /// worse than one that says so. The simulator's stand-in adds only the
-    /// kinds it models.
-    @ViewBuilder
-    private func addModifierButton(_ obj: BKObject, _ row: ModifierCatalog.Row) -> some View {
-        let unavailable = row.asset ? true
-            : !session.usesRealBlender && !row.simulatorCanAdd
-        Button {
-            bridge?.run(Bpy.addModifierRow(row, on: obj.mesh), undo: UndoStep.addModifier)
-        } label: {
-            if let kind = row.kind {
-                Label(row.label, systemImage: kind.icon)
-            } else {
-                Text(unavailable && row.asset ? row.label + " (not supported yet)" : row.label)
-            }
-        }
-        .disabled(unavailable)
-    }
-
     /// Multiresolution: its three levels, what Subdivide has made, and the
     /// four operators its panel in Blender has. The levels are clamped to the
     /// total, as Blender clamps them (measured: 5 on a Multires of 2 reads
@@ -1311,7 +1274,8 @@ struct PropertiesView: View {
         }
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
-        .accessibilityLabel(action == .toggleViewport ? "Show in Viewport" : "Show in Render")
+        .accessibilityLabel(action == .toggleViewport ? "Show in Viewport"
+                            : action == .toggleEditMode ? "Show in Edit Mode" : "Show in Render")
         .accessibilityValue(on ? "On" : "Off")
     }
 
@@ -1531,10 +1495,15 @@ struct PropertiesView: View {
 
     @ViewBuilder
     private func labelled(_ label: String, _ value: String) -> some View {
+        labelled(label, name: Translation.iface(value))
+    }
+
+    /// With a value that is a name: shown as its owner wrote it.
+    private func labelled(_ label: String, name: String) -> some View {
         HStack {
             Text(label).font(BTheme.Font.ui(13)).foregroundStyle(BTheme.textDim)
             Spacer()
-            Text(value).font(BTheme.Font.mono(13)).foregroundStyle(BTheme.text)
+            Text(verbatim: name).font(BTheme.Font.mono(13)).foregroundStyle(BTheme.text)
         }
         .frame(height: BTheme.Metric.touchField)
     }

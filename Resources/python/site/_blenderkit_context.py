@@ -138,6 +138,9 @@ PRICED_OPERATORS = ('object.join', 'object.make_links_data', 'object.modifiers_c
                     'object.rotation_clear', 'object.scale_clear', 'view3d.snap_selected_to_cursor',
                     'view3d.snap_selected_to_active', 'view3d.snap_selected_to_grid', 'object.parent_clear',
                     'object.origin_set',
+                    # Quick Fur's hairs, before it makes any, and the mesh or
+                    # the strokes Convert makes of hair.
+                    'object.quick_fur', 'object.convert',
                     # A metaball's copy joins its family's polygonization, and so
                     # does an element's copy in its Edit Mode; a curve's copied
                     # points, and a primitive added in its Edit Mode, take its

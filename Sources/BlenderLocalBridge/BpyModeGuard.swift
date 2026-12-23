@@ -31,12 +31,26 @@ public enum BpyModeGuard {
 
         if first.hasPrefix("bpy.ops.mesh.primitive_") { return "OBJECT" }
         if first.hasPrefix("bpy.ops.mesh.") || first.hasPrefix("bpy.ops.uv.") { return "EDIT" }
-        if first.hasPrefix("bpy.ops.object.") { return "OBJECT" }
+        if first.hasPrefix("bpy.ops.object.") || first.hasPrefix("bpy.ops.curves.surface_set") { return "OBJECT" }
+        if first.hasPrefix("bpy.ops.curves."),
+           hairEditOperators.contains(String(first.dropFirst("bpy.ops.curves.".count).prefix { $0 != "(" })) {
+            return "EDIT"
+        }
         // transform.*, view3d.* and the rest work in whichever mode they are
         // given, and mean something different in each — Move on an object
         // versus Move on a vertex. Forcing a mode there would be wrong.
         return nil
     }
+
+    /// Hair's operators (`bpy.ops.curves.*`) that run in its Edit Mode only;
+    /// the others run in Object, Edit and Sculpt Mode alike.
+    /// `_blenderkit_sync._HAIR_EDIT_OPS` is the same list, for the operator
+    /// search.
+    public static let hairEditOperators: Set<String> = [
+        "add_bezier", "add_circle", "attribute_set", "curve_type_set", "cyclic_toggle", "delete", "duplicate",
+        "duplicate_move", "extrude", "extrude_move", "handle_type_set", "separate", "subdivide",
+        "switch_direction", "tilt_clear",
+    ]
 
     /// `python`, bracketed so it runs in its required mode and restores the
     /// previous one afterwards — including when the operator raises, which

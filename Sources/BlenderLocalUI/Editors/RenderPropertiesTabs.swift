@@ -16,6 +16,9 @@ struct SceneRenderTabs: View {
     var bridge: BpyBridge?
 
     @State private var settings: RenderSettings?
+    /// World ▸ Surface ▸ Environment Texture ▸ Open: the Files picker.
+    @State private var choosingEnvironment = false
+    @State private var environmentProblem: String?
     /// Custom picked from the Frame Rate menu: Blender then shows FPS and Base
     /// whatever the rate (`show_framerate` when the preset label is Custom).
     @State private var customRate = false
@@ -47,14 +50,35 @@ struct SceneRenderTabs: View {
         }
         .background(KeyedRefresh(key: { ReadKey(revision: session.backendRevision, running: session.isRunning, tab: tab) },
                                  refresh: read))
+        .fileImporter(isPresented: $choosingEnvironment, allowedContentTypes: LibraryFiles.imageTypes) { result in
+            guard case .success(let url) = result else { return }
+            openEnvironment(url)
+        }
+        .alert("Environment Texture", isPresented: Binding(get: { environmentProblem != nil },
+                                                           set: { if !$0 { environmentProblem = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(environmentProblem ?? "") }
         #if DEBUG
         .task(id: bridge == nil) { await debugOps() }
         #endif
     }
 
+    /// The picked image is kept in the user's folder (HDRIs), where the
+    /// scene finds it again the next time it is opened, and lights the World.
+    private func openEnvironment(_ url: URL) {
+        guard let bridge, !session.isRunning else { return }
+        guard let kept = LibraryFiles.keep(url, in: "HDRIs") else {
+            environmentProblem = "\(url.lastPathComponent) could not be copied into Blender Local ▸ HDRIs."
+            return
+        }
+        let outcome = bridge.run(RenderSettingsBpy.worldEnvironment(kept.path), undo: "Open Image")
+        if !outcome.succeeded { environmentProblem = outcome.error ?? "Blender could not open \(kept.lastPathComponent)." }
+        read()
+    }
+
     #if DEBUG
     /// `-render-tab-ops start=5,end=40,step=2,rate=25,format=FFMPEG,engine=CYCLES,
-    /// strength=2.5,color=0.2;0.4;0.8,newworld,undo`: the tabs' own writes,
+    /// curves=STRIP,strength=2.5,color=0.2;0.4;0.8,newworld,undo`: the tabs' own writes,
     /// in order, once a `-eval64` script has finished, each printed with the
     /// range the Timeline draws and Blender's undo history after it
     /// (`[bk-tab]`).
@@ -77,11 +101,14 @@ struct SceneRenderTabs: View {
                 }
             case "format": write(RenderSettingsBpy.fileFormat(value), undo: "File Format")
             case "engine": write(RenderSettingsBpy.engine(value), undo: "Render Engine")
+            case "curves": write(RenderSettingsBpy.set("render.hair_type", choice: value), undo: "Curves Shape Type")
             case "strength": write(RenderSettingsBpy.worldStrength(Double(value) ?? 1), undo: "Strength")
             case "color":
                 let c = value.split(separator: ";").compactMap { Double($0) }
                 if c.count == 3 { write(RenderSettingsBpy.worldColor(SIMD3(c[0], c[1], c[2])), undo: "Color") }
             case "newworld": write(RenderSettingsBpy.newWorld, undo: RenderSettingsBpy.newWorldUndo)
+            case "environment": openEnvironment(URL(fileURLWithPath: value))
+            case "noenvironment": write(RenderSettingsBpy.worldEnvironmentClear, undo: "Remove")
             case "undo": session.performUndo(); read()
             default: break
             }
@@ -134,7 +161,12 @@ struct SceneRenderTabs: View {
         .padding(.horizontal, 14).padding(.vertical, 8)
 
         switch s.engine {
-        case "CYCLES": if let c = s.cycles { cyclesPanels(s, c) }
+        case "CYCLES":
+            // Blender's order: Bake after the engine's own panels. (A check
+            // of the panel draws it first, where a capture shows it.)
+            if BakePanel.checking { BakePanel(scene: scene, session: session, bridge: bridge) }
+            if let c = s.cycles { cyclesPanels(s, c) }
+            if !BakePanel.checking { BakePanel(scene: scene, session: session, bridge: bridge) }
         case "BLENDER_EEVEE": if let e = s.eevee { eeveePanels(s, e) }
         case "BLENDER_WORKBENCH": workbenchPanels(s)
         default: EmptyView()
@@ -192,6 +224,7 @@ struct SceneRenderTabs: View {
                 write(RenderSettingsBpy.set("cycles.max_bounces", int: Int(min(max($0, 0), 1024))), undo: "Total")
             }
         }
+        HairCurvesRenderPanel(session: session, engine: s.engine, bridge: bridge) { write($0, undo: $1) }
         BPanel("Film") {
             SettingToggle(label: "Transparent", on: s.filmTransparent) {
                 write(RenderSettingsBpy.set("render.film_transparent", bool: $0), undo: "Transparent")
@@ -227,6 +260,7 @@ struct SceneRenderTabs: View {
                 write(RenderSettingsBpy.set("eevee.use_raytracing", bool: $0), undo: "Raytracing")
             }
         }
+        HairCurvesRenderPanel(session: session, engine: s.engine, bridge: bridge) { write($0, undo: $1) }
         BPanel("Motion Blur") {
             SettingToggle(label: "Motion Blur", on: s.useMotionBlur) {
                 write(RenderSettingsBpy.set("render.use_motion_blur", bool: $0), undo: "Motion Blur")
@@ -241,6 +275,7 @@ struct SceneRenderTabs: View {
 
     @ViewBuilder private func workbenchPanels(_ s: RenderSettings) -> some View {
         let w = s.workbench
+        HairCurvesRenderPanel(session: session, engine: s.engine, bridge: bridge) { write($0, undo: $1) }
         BPanel("Sampling") {
             SettingMenu(label: "Render", choices: RenderSettings.antiAliasing, selected: w.renderAa) {
                 write(RenderSettingsBpy.set("display.render_aa", choice: $0), undo: "Render")
@@ -475,12 +510,36 @@ struct SceneRenderTabs: View {
                 // offers no other node here, so it is not drawn as a menu.
                 labelled("Surface", w.nodeLabel ?? (w.node == nil ? "None" : w.node!))
                 if w.background || w.node == nil {
-                    if let linked = w.colorLinked {
+                    if let image = w.environment {
+                        // Blender's Color row with an Environment Texture on
+                        // it: the node's name, its image, Open and Remove.
+                        labelled("Color", "Environment Texture")
+                        HStack(spacing: 6) {
+                            Image(systemName: "photo").font(.system(size: 12)).foregroundStyle(BTheme.textDim)
+                            Text(verbatim: image.isEmpty ? "—" : image).font(BTheme.Font.ui(13))
+                                .foregroundStyle(BTheme.text).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            BButton("Open", icon: "folder") { choosingEnvironment = true }
+                            BButton("", icon: "xmark") {
+                                write(RenderSettingsBpy.worldEnvironmentClear, undo: "Remove")
+                            }
+                            .accessibilityLabel("Remove")
+                        }
+                        .frame(minHeight: BTheme.Metric.touchField)
+                    } else if let linked = w.colorLinked {
                         labelled("Color", "from \(linked)")
                     } else if w.color.count == 3 {
                         LinearColorRow(label: "Color", linear: SIMD3(w.color[0], w.color[1], w.color[2])) {
                             write(RenderSettingsBpy.worldColor($0), undo: "Color")
                         }
+                        // What Blender's Color socket menu offers first for a
+                        // World: an image, usually an HDRI, lighting the scene.
+                        HStack {
+                            Text("Environment Texture").font(BTheme.Font.ui(13)).foregroundStyle(BTheme.textDim)
+                            Spacer()
+                            BButton("Open", icon: "folder") { choosingEnvironment = true }
+                        }
+                        .frame(minHeight: BTheme.Metric.touchField)
                     }
                     if let linked = w.strengthLinked {
                         labelled("Strength", "from \(linked)")
@@ -542,10 +601,12 @@ struct SubHeading: View {
 /// A menu's current value, drawn as Blender's dropdown.
 struct SettingValueLabel: View {
     var text: String
-    init(_ text: String) { self.text = text }
+    init(_ text: String) { self.text = Translation.iface(text) }
+    /// A name, shown as its owner wrote it.
+    init(name: String) { text = name }
     var body: some View {
         HStack(spacing: 4) {
-            Text(text).font(BTheme.Font.ui(13)).foregroundStyle(BTheme.text).lineLimit(1)
+            Text(verbatim: text).font(BTheme.Font.ui(13)).foregroundStyle(BTheme.text).lineLimit(1)
             Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(BTheme.textDim)
         }

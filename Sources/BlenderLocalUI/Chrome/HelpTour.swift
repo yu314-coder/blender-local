@@ -78,10 +78,11 @@ struct HelpStep {
                      + "and shows the numbers while you drag."),
         HelpStep(spot: .outliner, icon: "list.bullet.indent", title: "Outliner",
                  text: "Every object in the scene. Tap a row to select it and tap it twice to rename it; "
-                     + "the eye hides it. Hold a row for Delete and its other commands."),
+                     + "the eye hides it. Drag a row onto a collection or another object to move it there. "
+                     + "Hold a row for Delete and its other commands."),
         HelpStep(spot: .properties, icon: "slider.horizontal.3", title: "Properties",
                  text: "The settings of the scene and the active object, by the tabs down its left side: Render, Output, "
-                     + "Scene and World, then Object, Modifiers, Constraints, Data and Material. Tap a tab to open it. "
+                     + "Scene and World, then Object, Modifiers, Physics, Constraints, Data and Material. Tap a tab to open it. "
                      + "Scene holds Units: lengths are shown, and typed, in the unit set there."),
         HelpStep(spot: .timeline, icon: "play.rectangle", title: "Timeline",
                  text: "Play the animation, move to any frame, and insert keyframes."),
@@ -89,17 +90,20 @@ struct HelpStep {
                  text: "New, Open, Save, Import and Export. Your .blend files are in the Blender Local folder of the Files app."),
         HelpStep(spot: .workspaces, icon: "rectangle.split.2x1", title: "Workspaces",
                  text: "Layout is for modelling. UV Editing puts the UV Editor beside the 3D Viewport, Shading opens the "
-                     + "Shader Editor under it and Animation the Dope Sheet. Scripting is for Python: the Python Console, "
+                     + "Shader Editor under it, Animation the Dope Sheet and Geometry Nodes the Geometry Node Editor. "
+                     + "Scripting is for Python: the Python Console, "
                      + "a terminal and the Text Editor."),
         HelpStep(spot: .history, icon: "arrow.uturn.backward", title: "Undo and Redo",
-                 text: "Undo and Redo, and beside them what the last command did."),
+                 text: "Undo and Redo, and beside them what the last command did. "
+                     + "{Edit ▸ Undo History} goes back many steps at once."),
         HelpStep(spot: .help, icon: "questionmark.circle", title: "Help",
-                 text: "Opens this tour again, shows what is new, and is where to send feedback or report a bug."),
+                 text: "Start with {How Do I…}: short steps for common tasks, with a search. "
+                     + "This tour, What's New, feedback and the Discord server are here too."),
     ]
 
     /// The version `whatsNew` describes. What's New opens by itself once for
     /// each (`HelpTour.whatsNewOpensAtLaunch`).
-    static let whatsNewVersion = "1.4"
+    static let whatsNewVersion = "1.4.2"
 
     /// What's New: a card for each feature the last update added, lit where
     /// its part is on screen and in the middle where it is not. ? ▸ What's
@@ -108,32 +112,36 @@ struct HelpStep {
         HelpStep(spot: nil, icon: "sparkles", title: "What's New",
                  text: "The newest features, a card each, and how to use them. "
                      + "Tap Next to go on, or Skip to close; ? ▸ What's New brings this back."),
-        HelpStep(spot: .navigation, icon: "rotate.3d", title: "Rotate View",
-                 text: "Drag the Rotate View button to rotate the view, in every mode. Dragging the axis gizmo rotates it too. "
-                     + "In Sculpt Mode a one-finger drag that starts off the mesh rotates the view; a drag on the mesh sculpts."),
-        HelpStep(spot: .viewport, icon: "hand.tap", title: "Undo and redo with a tap",
-                 text: "In the 3D Viewport a two-finger tap undoes and a three-finger tap redoes."),
-        HelpStep(spot: .properties, icon: "ruler", title: "Units",
-                 text: "Properties ▸ Scene ▸ Units sets the Unit System, the Unit Scale and the Length unit. "
-                     + "Lengths are shown in that unit, and a number you type is read in it: "
-                     + "with Millimeters, typing 5 moves by 5 mm."),
-        HelpStep(spot: .workspaces, icon: "square.grid.3x3", title: "UV Editing",
-                 text: "The UV Editing tab opens the UV Editor beside the 3D Viewport, in Edit Mode. "
-                     + "Select, move and pin UVs there; what you select shows in the 3D Viewport."),
-        HelpStep(spot: .modeMenu, icon: "figure.walk", title: "Armatures",
-                 text: "With an armature active, the Mode menu has Edit Mode for its bones and Pose Mode to pose them."),
-        HelpStep(spot: .fileMenu, icon: "person.crop.square", title: "VRM avatars",
-                 text: "File ▸ Import opens a VRM (.vrm) avatar, and File ▸ Export writes one. "
-                     + "Export writes a model that was imported from a .vrm file."),
-        HelpStep(spot: .more, icon: "rectangle.split.2x2", title: "Toggle Quad View and Quick Favorites",
-                 text: "More has Toggle Quad View, for four views of the scene at once, and Quick Favorites, "
-                     + "for the commands you use most."),
-        HelpStep(spot: nil, icon: "camera", title: "Rendering",
-                 text: "Cancel stops a render at once. A render can go on while the app is in the background, "
-                     + "and the iPad stays awake for it. With Noise Threshold on, the time left is the longest it can take: "
-                     + "the render stops as soon as the image is clean, often well before the last sample."),
-        HelpStep(spot: nil, icon: "pencil.tip", title: "Apple Pencil",
-                 text: "Preferences sets what the Pencil's Double Tap and Squeeze do."),
+        HelpStep(spot: .help, icon: "questionmark.circle", title: "How Do I…",
+                 text: "The ? menu has {How Do I…}: short steps for common tasks, from adding an object to baking a texture. "
+                     + "Type what you want to do in its search."),
+        HelpStep(spot: .headerMenus, icon: "comb", title: "Fur and hair",
+                 text: "{Object ▸ Quick Effects ▸ Quick Fur} covers the selected mesh in fur. Then comb, cut and thicken it in Sculpt Mode; "
+                     + "curls, braids and clumps are in {Properties ▸ Modifiers ▸ Add Modifier ▸ Hair}."),
+        HelpStep(spot: .timeline, icon: "pencil.and.scribble", title: "2D keyframes",
+                 text: "The Dope Sheet lists the layers of a Grease Pencil drawing. Move, duplicate and delete their keyframes there. "
+                     + "In Draw Mode, {Draw ▸ Animation} inserts a blank one."),
+        HelpStep(spot: .workspaces, icon: "point.3.connected.trianglepath.dotted", title: "Geometry Nodes",
+                 text: "The {Geometry Nodes} tab opens the node editor of the active object. Tap {New}, then add and connect nodes; "
+                     + "the 3D Viewport shows the result. The group's inputs are in {Properties ▸ Modifiers}."),
+        HelpStep(spot: .properties, icon: "atom", title: "Physics",
+                 text: "{Properties ▸ Physics} has Blender's simulations: Cloth, Soft Body, Fluid, Rigid Body, Collision, "
+                     + "Force Field and Dynamic Paint. Tap one to add it, then play the animation from its first frame."),
+        HelpStep(spot: .properties, icon: "square.on.square.dashed", title: "Bake textures",
+                 text: "With {Render Engine} set to Cycles, {Properties ▸ Render} has a {Bake} panel. "
+                     + "Choose what to bake, tap {New Image}, then {Bake}."),
+        HelpStep(spot: .modeMenu, icon: "wrench.and.screwdriver", title: "Modifiers in Edit Mode",
+                 text: "Edit Mode now shows what modifiers such as Bevel, Mirror and Subdivision Surface make while you edit. "
+                     + "The {Show in Edit Mode} switch on each modifier turns it on or off."),
+        HelpStep(spot: .outliner, icon: "list.bullet.indent", title: "Drag in the Outliner",
+                 text: "Drag a row onto a collection to move the object there, or onto another object to make that its parent."),
+        HelpStep(spot: nil, icon: "clock.arrow.circlepath", title: "Edit menu",
+                 text: "{Edit ▸ Undo History} goes back to any step. {Repeat Last} does the last command again, "
+                     + "and {Batch Rename…} renames many things at once."),
+        HelpStep(spot: nil, icon: "sun.max", title: "Blender Light",
+                 text: "{Preferences ▸ Themes} has Blender's light theme. The node, text and animation editors stay dark."),
+        HelpStep(spot: .help, icon: "bubble.left.and.bubble.right", title: "Discord server",
+                 text: "Ask questions, report bugs and share what you make: {Join the Discord Server} is in the ? menu."),
     ]
 }
 
@@ -341,7 +349,7 @@ private struct HelpTourOverlay: View {
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
                     .foregroundStyle(BTheme.textDim)
             }
-            Text(step.text)
+            Text(GuideText.styled(step.text))
                 .font(.system(size: 14))
                 .foregroundStyle(BTheme.text)
                 .fixedSize(horizontal: false, vertical: true)
@@ -362,7 +370,8 @@ private struct HelpTourOverlay: View {
                     .disabled(i + 1 >= count)
                 Spacer(minLength: 0)
                 if i > 0 {
-                    Button("Back") { tour.step = i - 1 }
+                    // Not "Back": Blender's catalogs translate that as the view from behind.
+                    Button("Previous") { tour.step = i - 1 }
                         .buttonStyle(HelpCardButton(prominent: false))
                 }
                 Button(i + 1 < count ? "Next" : "Done") { next(count: count, from: i) }

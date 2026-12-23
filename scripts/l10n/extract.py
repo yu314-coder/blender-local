@@ -46,7 +46,8 @@ def clean(raw):
     v = v.replace('\\"', '"').replace('\\\\', '\\').replace('\\n', '\n')
     if '\\' in v or not re.search(r'[A-Za-z]{2}', v):
         return None
-    if not re.match(r'^(%@ ?)?[A-Z0-9(…]|^%@ [a-z]', v):
+    # A guide's step may open with a menu path in braces (HowTo.swift).
+    if not re.match(r'^(%@ ?)?[A-Z0-9(…]|^%@ [a-z]|^\{[A-Z][^{}]*\} ', v):
         return None
     if re.fullmatch(r'[A-Z0-9_]+', v):              # ENUM_IDENTIFIERS
         return None

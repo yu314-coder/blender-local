@@ -116,9 +116,24 @@ int  bk_sync_record(const char *kind, const char *name, const char *record);
 /// buffers it describes. During a pass onto the object the pass just pushed,
 /// outside one (a frame change) onto the one on screen. 0 when taken.
 int  bk_sync_gpencil(const char *name, const char *record, const void *blob, long length);
+/// `bk_sync_hair` hands over an object's hair (`_blenderkit_hair.push`,
+/// HairCurves.swift): a JSON record, the points of its strands (four floats
+/// each), the strands (8 bytes each) and Sculpt Mode's selection (a byte a
+/// point), an empty buffer meaning "as it was". During a pass onto the object
+/// the pass just pushed, outside one onto the one on screen. 1 when taken, 0
+/// when it is to keep what it does not have, -1 when malformed.
+int  bk_sync_hair(const char *name, const char *record, const void *points, long points_length,
+                  const void *strands, long strands_length, const void *selection, long selection_length);
+/// The strands, and the points, of one object the 3D View draws at most.
+void bk_hair_limit(long *strands, long *points);
 /// `bk_sync_edges` hands over the edges of the mesh just pushed — two vertex
 /// indices each, `count` indices in all — for a mesh with no faces to draw.
 int  bk_sync_edges(const char *name, const unsigned int *edges, int count);
+/// `bk_sync_result` hands over what the modifiers shown in Edit Mode make of
+/// the mesh just pushed, which is its cage: `count` floats of positions and as
+/// many of normals, `tcount` triangle indices. The surface drawn under the cage.
+int  bk_sync_result(const char *name, const float *positions, int count,
+                    const float *normals, const unsigned int *triangles, int tcount);
 /// `bk_sync_uvs` hands over the active UV map and the seams of the mesh just
 /// pushed: the loop behind each triangle corner (`loop_count` of them, or none
 /// for no UV map), two floats per loop, and two vertex indices per seam edge.

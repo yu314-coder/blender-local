@@ -165,6 +165,21 @@ def _push_collections():
         print(f"[Blender Local] the collections could not be read: {error}")
 
 
+def _push_motion_paths():
+    """The objects' motion paths, which the app's 3D View draws
+    (`_blenderkit_objpanels`), once a pass."""
+    if not _is_real_blender() or not hasattr(_blenderkit, 'sync_record'):
+        return
+    try:
+        import _blenderkit_objpanels
+    except ImportError:
+        return
+    try:
+        _blenderkit_objpanels.push()
+    except Exception as error:                      # noqa: BLE001 - the pass goes on
+        print(f"[Blender Local] the motion paths could not be read: {error}")
+
+
 def _kind(obj):
     """The object's type, with the flags the viewport and the Outliner read.
 
@@ -241,12 +256,14 @@ def _symmetry(obj):
     return letters
 
 
-def _push_placeholder(obj, active_name):
+def _push_placeholder(obj, active_name, surface=None):
     # Non-mesh objects still belong in the outliner and can be transformed.
     # One origin point and no triangles gives them bounds without fake geometry.
+    # `surface`: the (positions, normals, triangles) hair was made into.
+    if surface is None:
+        surface = (array('f', [0, 0, 0]).tobytes(), array('f', [0, 0, 1]).tobytes(), b'')
     _blenderkit.sync_push(obj.name, _kind(obj),
-        _matrix_bytes(obj.matrix_world), array('f', [0, 0, 0]).tobytes(),
-        array('f', [0, 0, 1]).tobytes(), b'',
+        _matrix_bytes(obj.matrix_world), *surface,
         int(obj.select_get()), int(obj.name == active_name),
         array('f', list(obj.color)).tobytes())
     _push_display(obj)
@@ -273,6 +290,34 @@ def _push_gpencil(obj, depsgraph):
         _blenderkit_gpencil.push(obj, depsgraph, hidden=depsgraph is None)
     except Exception as error:                      # noqa: BLE001 - the pass goes on
         print(f"[Blender Local] the strokes of {obj.name} could not be read: {error}")
+
+
+def _push_curves(obj, active_name, depsgraph, cache):
+    """A Curves object, hair: its strands (`_blenderkit_hair`), the mesh its
+    Geometry Nodes may make of them, and its material. A failure costs the
+    3D View this object's hair, not the pass."""
+    surface = None
+    try:
+        import _blenderkit_hair
+        surface = _blenderkit_hair.mesh_of(obj, depsgraph)
+    except Exception as error:                      # noqa: BLE001 - the pass goes on
+        print(f"[Blender Local] the mesh made of {obj.name}'s hair could not be read: {error}")
+    _push_placeholder(obj, active_name, surface)
+    _push_hair(obj, depsgraph)
+    _push_materials(obj, None, False, cache)
+
+
+def _push_hair(obj, depsgraph):
+    """The strands of a Curves object, or of a mesh whose Geometry Nodes make
+    some, onto the object the pass just pushed."""
+    if not hasattr(_blenderkit, 'sync_hair') or not _is_real_blender():
+        return
+    try:
+        import _blenderkit_hair
+        if _blenderkit_hair.grows(obj):
+            _blenderkit_hair.push(obj, depsgraph)
+    except Exception as error:                      # noqa: BLE001 - the pass goes on
+        print(f"[Blender Local] the hair of {obj.name} could not be read: {error}")
 
 
 def _push_groups(obj, with_counts=False, during_pass=True):
@@ -309,7 +354,7 @@ def _push_points(obj):
         except (AttributeError, TypeError, ValueError, RuntimeError) as error:
             print(f"[Blender Local] {obj.name}: its text settings could not be read: {error}")
         return
-    if obj.type not in ('CURVE', 'LATTICE', 'ARMATURE') or not _is_real_blender():
+    if obj.type not in ('CURVE', 'LATTICE', 'ARMATURE', 'GREASEPENCIL') or not _is_real_blender():
         return
     try:
         import _blenderkit_points
@@ -784,6 +829,7 @@ def _sync(report=False):
             depsgraph = bpy.context.evaluated_depsgraph_get()
         active_name = active.name if active else None
         skipped = []
+        _instances_seen.clear()
         # Sculpt Mode on a Multires level: Blender draws the level from grids
         # of its own, and the evaluated mesh read below would be the base
         # mesh. The level comes from `_blenderkit_sculpt.multires_display`,
@@ -796,12 +842,16 @@ def _sync(report=False):
             if obj.type in ('LATTICE', 'ARMATURE') and _drawn(obj) and _is_real_blender():
                 _push_lattice(obj, active_name, depsgraph)
                 continue
+            if obj.type == 'CURVES' and _drawn(obj) and _is_real_blender():
+                _push_curves(obj, active_name, depsgraph, material_looks)
+                continue
             if not _drawn(obj) or obj.type not in {"MESH", "CURVE", "SURFACE", "FONT", "META"}:
                 _push_placeholder(obj, active_name)
                 if obj.type == 'GREASEPENCIL':
                     _push_gpencil(obj, depsgraph if _drawn(obj) else None)
                 continue
             editing = obj.type == 'MESH' and getattr(obj, 'mode', '') == 'EDIT'
+            edit_result = None
             if editing:
                 obj.update_from_editmode()
             # The faces hidden are left out in Sculpt Mode too, as Blender's
@@ -830,6 +880,10 @@ def _sync(report=False):
                 if (len(mesh.vertices), len(mesh.edges), len(mesh.polygons)) \
                         != (len(me.vertices), len(me.edges), len(me.polygons)):
                     cage = None
+                    # What the modifiers make of it is still the surface the
+                    # 3D View shows, as Blender's Edit Mode shows it under the
+                    # cage: read before the evaluated mesh is given back.
+                    edit_result = _edit_result(mesh)
                     try:
                         evaluated.to_mesh_clear()
                         cage = obj.to_mesh()
@@ -842,6 +896,15 @@ def _sync(report=False):
                         _held_cage[:] = [obj, cage]
                     else:
                         mesh = evaluated.to_mesh()
+            if (not editing and mesh is not None and _is_real_blender()
+                    and any(m.type == 'NODES' and m.show_viewport for m in obj.modifiers)):
+                # What a Geometry Nodes modifier instances is not in the
+                # object's mesh: it is drawn here as Blender's viewport draws
+                # it, each instance where it stands.
+                realized = _realized_instances(obj, mesh, depsgraph)
+                if realized is not None:
+                    _realized_scratch.append(realized)
+                    mesh = realized
             if editing and mesh is not None:
                 _stash_edit_flags(obj, mesh)
             if mesh is None:
@@ -932,6 +995,11 @@ def _sync(report=False):
                     1 if obj.name == active_name else 0,
                     colour.tobytes(),
                 )
+                if edit_result is not None:
+                    try:
+                        _blenderkit.sync_result(obj.name, *edit_result)
+                    except (ValueError, TypeError) as error:
+                        print(f"[Blender Local] {obj.name}: what its modifiers make was not drawn: {error}")
                 if edges is not None:
                     _push_edges(obj, edges)
                     _push_knots(obj, evaluated)
@@ -946,6 +1014,8 @@ def _sync(report=False):
                 # Material Preview colour the surface with.
                 _push_materials(obj, None if (edges is not None or drawn_level) else mesh, hiding,
                                 material_looks)
+                if obj.type == 'MESH' and not editing:
+                    _push_hair(obj, depsgraph)
                 # The mesh pushed above is already evaluated, so the stack
                 # that produced it has to travel separately for the panel to
                 # be able to change it.
@@ -966,6 +1036,11 @@ def _sync(report=False):
                     mesh_owner.to_mesh_clear()
                 except Exception:
                     pass
+                while _realized_scratch:
+                    try:
+                        bpy.data.meshes.remove(_realized_scratch.pop())
+                    except Exception:               # noqa: BLE001
+                        pass
 
         if skipped:
             for name, n in skipped:
@@ -983,6 +1058,7 @@ def _sync(report=False):
             print(f"[Blender Local] {meshes} mesh objects in bpy.data but none "
                   f"reached the viewport.")
         _push_collections()
+        _push_motion_paths()
         _push_local_view()
         _push_cursor()
     finally:
@@ -1144,6 +1220,49 @@ def _push_materials(obj, mesh, editing, cache):
         _blenderkit_material.push(obj, mesh, editing, hidden, cache)
     except Exception as error:                      # noqa: BLE001 - the pass goes on
         print(f"[Blender Local] {obj.name}: its materials could not be read: {error}")
+
+
+# The most triangle corners of a modifier result drawn under an Edit Mode
+# cage: it is sent corner by corner, so three vertices a triangle.
+_EDIT_RESULT_MOST = 3_000_000
+
+
+def _edit_result(mesh):
+    """What the modifiers shown in Edit Mode make of the mesh being edited,
+    for the 3D View to draw as the surface under the cage: positions, normals
+    and triangles as bytes, or None when there is nothing to send.
+
+    Blender's Edit Mode draws the evaluated mesh and the edit mesh's wire and
+    selection over it (measured in 5.2.1: a cube with a Bevel shows the bevel
+    while it is edited). The cage is what this pass sends as the object's
+    mesh, so the result travels beside it (`sync_result`). Corner by corner
+    with Blender's corner normals, so a flat or sharp face is shaded as one
+    without a second channel for them."""
+    if not hasattr(_blenderkit, 'sync_result'):
+        return None
+    try:
+        import numpy as np
+
+        mesh.calc_loop_triangles()
+        count = len(mesh.loop_triangles) * 3
+        if count == 0 or count > _EDIT_RESULT_MOST:
+            return None
+        co = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+        mesh.vertices.foreach_get('co', co)
+        verts = np.empty(count, dtype=np.int32)
+        mesh.loop_triangles.foreach_get('vertices', verts)
+        loops = np.empty(count, dtype=np.int32)
+        mesh.loop_triangles.foreach_get('loops', loops)
+        normals = np.empty(len(mesh.loops) * 3, dtype=np.float32)
+        mesh.corner_normals.foreach_get('vector', normals)
+        positions = np.ascontiguousarray(co.reshape(-1, 3)[verts])
+        shading = np.ascontiguousarray(normals.reshape(-1, 3)[loops])
+        if not (np.isfinite(positions).all() and np.isfinite(shading).all()):
+            return None
+        return (positions.tobytes(), shading.tobytes(),
+                np.arange(count, dtype=np.uint32).tobytes())
+    except (AttributeError, TypeError, RuntimeError, ValueError, ImportError):
+        return None
 
 
 def _vertex_positions(mesh, count):
@@ -1393,6 +1512,99 @@ _edit_flags = {}
 # (`sync`, where a modifier rebuilds the evaluated one); empty otherwise.
 _held_cage = []
 
+# A Geometry Nodes object's instances, drawn: the scratch mesh made for the
+# pass (removed as the object is done), and this pass's instances by the
+# object that makes them.
+_realized_scratch = []
+_instances_seen = {}
+# The most vertices of instances drawn for one object: past it every n-th
+# instance is drawn, and the log says so.
+_REALIZED_MOST = 300_000
+
+
+def _instances_of(obj, depsgraph):
+    """{mesh pointer: (co, triangles, [matrix, ...])} of what `obj` instances,
+    read once a pass for every object."""
+    import numpy
+    if 'read' not in _instances_seen:
+        _instances_seen['read'] = True
+        for inst in depsgraph.object_instances:
+            if not inst.is_instance:
+                continue
+            parent = inst.parent
+            data = getattr(inst.object, 'data', None)
+            if parent is None or not isinstance(data, bpy.types.Mesh) or len(data.vertices) == 0:
+                continue
+            parts = _instances_seen.setdefault(parent.original.name, {})
+            key = data.as_pointer()
+            part = parts.get(key)
+            if part is None:
+                # The instance is only this while the loop is on it: its
+                # geometry is read now.
+                co = numpy.empty(len(data.vertices) * 3, dtype=numpy.float32)
+                data.vertices.foreach_get('co', co)
+                data.calc_loop_triangles()
+                triangles = numpy.empty(len(data.loop_triangles) * 3, dtype=numpy.int32)
+                data.loop_triangles.foreach_get('vertices', triangles)
+                part = parts[key] = (co.reshape(-1, 3), triangles.reshape(-1, 3), [])
+            part[2].append(numpy.array(inst.matrix_world, dtype=numpy.float64))
+    return _instances_seen.get(obj.name)
+
+
+def _realized_instances(obj, mesh, depsgraph):
+    """A scratch mesh of `mesh` and what the object instances, in the
+    object's own space, or None where it instances no mesh. The caller removes
+    it."""
+    try:
+        import numpy
+        parts = _instances_of(obj, depsgraph)
+        if not parts:
+            return None
+        total = sum(len(co) * len(matrices) for co, _, matrices in parts.values())
+        stride = max(1, -(-total // _REALIZED_MOST))
+        if stride > 1:
+            print(f"[Blender Local] {obj.name} instances {total} vertices: every {stride}th instance is drawn.")
+        inverse = numpy.array(obj.matrix_world.inverted_safe(), dtype=numpy.float64)
+        base = len(mesh.vertices)
+        cos, tris = [], []
+        offset = base
+        for co, triangles, matrices in parts.values():
+            chosen = matrices[::stride]
+            if not chosen or not len(triangles):
+                continue
+            local = numpy.einsum('ij,kjl->kil', inverse, numpy.stack(chosen))        # (k, 4, 4)
+            placed = numpy.einsum('kij,nj->kni', local[:, :3, :3], co) + local[:, None, :3, 3]
+            k, n = placed.shape[0], placed.shape[1]
+            cos.append(placed.reshape(-1, 3).astype(numpy.float32))
+            tris.append((triangles[None, :, :] + (offset + numpy.arange(k) * n)[:, None, None]).reshape(-1, 3))
+            offset += k * n
+        if not cos:
+            return None
+        added_co = numpy.concatenate(cos)
+        added_tris = numpy.concatenate(tris).astype(numpy.int32)
+        made = mesh.copy()
+        old_loops, old_polys = len(made.loops), len(made.polygons)
+        own = numpy.empty(base * 3, dtype=numpy.float32)
+        made.vertices.foreach_get('co', own)
+        loop_verts = numpy.empty(old_loops, dtype=numpy.int32)
+        made.loops.foreach_get('vertex_index', loop_verts)
+        starts = numpy.empty(old_polys, dtype=numpy.int32)
+        made.polygons.foreach_get('loop_start', starts)
+        made.vertices.add(len(added_co))
+        made.loops.add(added_tris.size)
+        made.polygons.add(len(added_tris))
+        made.vertices.foreach_set('co', numpy.concatenate((own, added_co.ravel())))
+        made.loops.foreach_set('vertex_index', numpy.concatenate((loop_verts, added_tris.ravel())))
+        made.polygons.foreach_set('loop_start', numpy.concatenate(
+            (starts, old_loops + 3 * numpy.arange(len(added_tris), dtype=numpy.int32))))
+        made.update(calc_edges=True)
+        return made
+    except Exception as error:                      # noqa: BLE001 - the object is still drawn, without them
+        print(f"[Blender Local] {obj.name}: its instances could not be drawn: {error}")
+        while _realized_scratch:
+            _realized_scratch.pop()
+        return None
+
 
 def _stash_edit_flags(obj, evaluated_mesh):
     """Keep the evaluated copy's `.select_*` and `.hide_*` attributes for
@@ -1621,7 +1833,8 @@ def sync_selection():
     if active is not None and getattr(active, 'mode', '') != 'EDIT':
         _push_groups(active, with_counts=True, during_pass=False)
     # A tap on a curve's or a lattice's point: its points, read back.
-    if active is not None and active.type in ('CURVE', 'LATTICE', 'ARMATURE') and _is_real_blender():
+    if active is not None and active.type in ('CURVE', 'LATTICE', 'ARMATURE', 'GREASEPENCIL') \
+            and _is_real_blender():
         try:
             import _blenderkit_points
             _blenderkit_points.push(active, during_pass=False)
@@ -1856,7 +2069,7 @@ _DERIVED_FIELDS = {
 
 # What every modifier's record carries, whatever its kind: the two switches
 # every row has.
-_COMMON_FIELDS = ('show_viewport', 'show_render')
+_COMMON_FIELDS = ('show_viewport', 'show_render', 'show_in_editmode')
 
 # The kinds whose Vertex Group field the panel offers, and the field with its
 # Invert (`ModifierKind.takesVertexGroup`). Each was measured in 5.2.1 to
@@ -2659,6 +2872,15 @@ _EDIT_MODE_OBJECT_OPS = frozenset((
     'object.vertex_parent_set', 'object.vertex_weight_copy',
     'object.vertex_weight_delete', 'object.vertex_weight_normalize_active_vertex',
     'object.vertex_weight_paste', 'object.vertex_weight_set_active'))
+# Hair's operators that run in its Edit Mode only: with a hair curves object
+# active each fails its poll in Object and Sculpt Mode (desktop 5.2.1), and
+# the rest of `curves.*` and `sculpt_curves.*` pass it in all three. The search
+# goes into Edit Mode for the one call; the app's own mode for hair is its
+# Sculpt Mode. `BpyModeGuard.hairEditOperators` is the same list.
+_HAIR_EDIT_OPS = frozenset('curves.' + name for name in (
+    'add_bezier', 'add_circle', 'attribute_set', 'curve_type_set', 'cyclic_toggle', 'delete', 'duplicate',
+    'duplicate_move', 'extrude', 'extrude_move', 'handle_type_set', 'separate', 'subdivide',
+    'switch_direction', 'tilt_clear'))
 # Operators that pass their poll in the app's context and then take Blender
 # down are named in `_blenderkit_context.UNSAFE_OPERATORS`, the one table a
 # script line, the console, Run and this search all read: each entry refuses
@@ -2713,10 +2935,18 @@ _POINTER_OPERATORS = dict(
                     'polybuild_extrude_at_cursor_move', 'polybuild_face_at_cursor',
                     'polybuild_face_at_cursor_move', 'polybuild_split_at_cursor',
                     'polybuild_split_at_cursor_move', 'polybuild_transform_at_cursor',
-                    'polybuild_transform_at_cursor_move')])
+                    'polybuild_transform_at_cursor_move')]
+    # Hair's, which the search's list leaves out as well
+    # (`OperatorCatalogue.pointerDriven`).
+    + [(path, _POINTER.format(name=name)) for path, name in (
+        ('curves.draw', 'Draw Curves'), ('curves.pen', 'Curves Pen'),
+        ('curves.select_linked_pick', 'Select Linked'), ('sculpt_curves.brush_stroke', 'Stroke Curves Sculpt'),
+        ('sculpt_curves.min_distance_edit', 'Edit Minimum Distance'))])
 _MODE_NAMES = {'OBJECT': 'Object Mode', 'EDIT': 'Edit Mode', 'SCULPT': 'Sculpt Mode',
                'TEXTURE_PAINT': 'Texture Paint', 'VERTEX_PAINT': 'Vertex Paint',
-               'WEIGHT_PAINT': 'Weight Paint', 'POSE': 'Pose Mode'}
+               'WEIGHT_PAINT': 'Weight Paint', 'POSE': 'Pose Mode',
+               'PAINT_GREASE_PENCIL': 'Draw Mode', 'SCULPT_GREASE_PENCIL': 'Sculpt Mode',
+               'SCULPT_CURVES': 'Sculpt Mode'}
 
 
 def operator_mode(path):
@@ -2726,9 +2956,9 @@ def operator_mode(path):
         return None
     if path.startswith('mesh.primitive_'):
         return 'OBJECT'
-    if path.startswith('mesh.') or path.startswith('uv.'):
+    if path.startswith('mesh.') or path.startswith('uv.') or path in _HAIR_EDIT_OPS:
         return 'EDIT'
-    if path.startswith('object.'):
+    if path.startswith('object.') or path == 'curves.surface_set':
         return 'OBJECT'
     return None
 
@@ -2769,7 +2999,20 @@ def _refusal(path):
     their poll fails here whatever the mode."""
     context = _context_module()
     refused = context.refusal(path) if context is not None else None
-    return refused or _POINTER_OPERATORS.get(path)
+    refused = refused or _POINTER_OPERATORS.get(path)
+    if refused is None:
+        try:
+            _before(path, {})
+        except RuntimeError as error:
+            refused = str(error)
+    return refused
+
+
+def _before(path, values):
+    """What the menus' rows ask of the scene before they run
+    (`_blenderkit_objectops.before`): RuntimeError in one sentence, or what is
+    to be said once the operator has run."""
+    return _budget_module()._sibling('_blenderkit_objectops').before(path, values, _current_mode())
 
 
 def _context_module():
@@ -2809,6 +3052,10 @@ _INTERFACE_MODULES = ('screen', 'view2d', 'wm', 'ui', 'workspace')
 
 
 def _interface_context(path):
+    if path == 'sculpt_curves.select_grow':
+        # It measures how far to grow through a 3D View's region.
+        window, area, region = _budget_module()._sibling('_blenderkit_knife').view3d('Select Grow')
+        return bpy.context.temp_override(window=window, area=area, region=region)
     local_view = sys.modules.get('_blenderkit_localview')
     if path.split('.', 1)[0] not in _INTERFACE_MODULES or local_view is None \
             or not local_view.in_scope():
@@ -2820,6 +3067,7 @@ def run_operator(path, values):
     refused = _refusal(path)
     if refused is not None:
         raise RuntimeError(refused)
+    said = _before(path, values)
     op = resolve('bpy.ops.' + path)
     target, previous = _operator_target(path)
     where = _MODE_NAMES.get(target or previous, target or previous)
@@ -2900,6 +3148,8 @@ def run_operator(path, values):
             result = op('EXEC_DEFAULT', **values)
         if 'FINISHED' not in result:
             raise RuntimeError(path + ' returned ' + repr(result) + '; no completed operation')
+        if said:
+            _budget_module()._sibling('_blenderkit_objectops').say(said)
         return sorted(result)
     finally:
         outside.close()
@@ -2907,7 +3157,10 @@ def run_operator(path, values):
         # is active now (Duplicate makes its copy active). An operator that
         # deleted the object leaves no mode to go back to.
         if target is not None and _current_mode() != previous:
-            if bpy.context.view_layer.objects.active is not None:
+            active = bpy.context.view_layer.objects.active
+            # Hair made from Edit Mode stays in Object Mode: the app has no
+            # Edit Mode for it.
+            if active is not None and not (previous == 'EDIT' and active.type == 'CURVES'):
                 why = _set_mode(previous)
                 if why is not None:
                     print('[Blender Local] ' + path + ' left Blender in '

@@ -467,14 +467,15 @@ def _take_noted():
 
 # The modes the probe runs in: those where `ed.undo_push` makes the memfile
 # step that carries the probe's Text (see `_probe_can_run`).
-PROBE_MODES = ('OBJECT', 'SCULPT', 'VERTEX_PAINT', 'WEIGHT_PAINT')
+PROBE_MODES = ('OBJECT', 'SCULPT', 'VERTEX_PAINT', 'WEIGHT_PAINT', 'SCULPT_CURVES', 'SCULPT_GREASE_PENCIL')
 
 
 def _probe_can_run(obj):
     """Whether the probe can run with `obj` in the mode it is in.
 
     Not in Edit Mode, where a push is an edit-mode step that does not carry
-    the probe's Text. In Sculpt Mode and the two paint modes the push is a
+    the probe's Text. In Sculpt Mode, for a mesh, hair or Grease Pencil, and
+    in the two paint modes the push is a
     memfile step as in Object Mode (`_push_own` first finishes a step a
     sculpt operator left pending), and waiting there has a price: an autosave
     written while sculpting opens in Sculpt Mode, and until the history
@@ -849,6 +850,11 @@ def step(direction):
     painting = sys.modules.get('_blenderkit_vwpaint')
     if painting is not None and getattr(painting, '_stroke', None) is not None:
         raise RuntimeError("Undo and Redo wait until the paint stroke in progress has ended.")
+    # A Grease Pencil or a hair stroke is one Blender itself keeps open between
+    # the chunks, and an Undo takes away the data it points at.
+    for name in ('_blenderkit_gpsculpt', '_blenderkit_curvesculpt'):
+        if getattr(sys.modules.get(name), '_stroke', None) is not None:
+            raise RuntimeError("Undo and Redo wait until the sculpt stroke in progress has ended.")
     # A drag of objects Blender previews puts the channels back and runs the
     # move again each frame, from what it found when it began
     # (`_blenderkit_constraints.drag_frame`). Round 4's review measured an
@@ -911,6 +917,19 @@ def step(direction):
     _trim()
     timing['total'] = (time.perf_counter() - started) * 1000
     _set_timing(timing)
+    return state()
+
+
+def jump(target):
+    """Edit ▸ Undo History: to the step at `target`, one step at a time, as
+    `ed.undo_history` goes. Stops where a step can no longer be reached."""
+    for _ in range(len(_steps)):
+        before = _index
+        if target == before or not 0 <= target < len(_steps):
+            break
+        step(-1 if target < before else 1)
+        if _index == before:
+            break
     return state()
 
 
@@ -1032,6 +1051,7 @@ def state():
                 undo_label=_steps[_index]['label'] if undo else '',
                 redo_label=_steps[_index + 1]['label'] if redo else '',
                 mode=_mode or 'pending', why=_why, steps=len(_steps), index=_index,
+                labels=[s['label'] for s in _steps],
                 timing=_timing)
 
 

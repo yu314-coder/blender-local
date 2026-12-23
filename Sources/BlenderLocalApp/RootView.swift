@@ -1,4 +1,5 @@
 import SwiftUI
+import FileProvider
 
 /// The application shell: Blender's topbar, the current workspace, and the
 /// status bar. The scene and the interpreter session are owned here so both
@@ -718,24 +719,24 @@ struct RootView: View {
                    catalogue: catalogue, bridge: bridge, showSearch: $showSearch)
 
             switch workspace {
-            case .layout, .shading, .animation, .uvEditing:
+            case .layout, .shading, .animation, .uvEditing, .geometryNodes:
                 // One view for the four tabs, so its camera, tool and panels stay.
                 LayoutWorkspace(scene: scene, session: session, undo: undo, bridge: bridge, camera: $camera,
                                 searchOpen: showSearch, shadingTab: workspace == .shading,
+                                geometryTab: workspace == .geometryNodes,
                                 animationTab: workspace == .animation,
                                 uvTab: workspace == .uvEditing,
                                 leaveShading: { workspace = .layout })
             case .scripting:
                 ScriptingWorkspace(scene: scene, session: session, bridge: bridge,
                                    camera: $camera, catalogue: catalogue)
+                    .staysDark()
             case .rendering:
                 RenderingWorkspace(scene: scene, session: session, bridge: bridge, camera: $camera)
             case .compositing:
                 CompositingWorkspace(scene: scene, session: session)
-            case .geometryNodes:
-                GeometryNodesWorkspace(scene: scene, session: session, camera: $camera)
-            case .modeling, .sculpting, .texturePaint,
-                 .compositing, .geometryNodes:
+                    .staysDark()
+            case .modeling, .sculpting, .texturePaint:
                 // Blender's Modeling and Sculpting workspaces are the Layout
                 // arrangement in a different mode and without the timeline.
                 LayoutWorkspace(scene: scene, session: session, undo: undo, bridge: bridge,
@@ -935,6 +936,11 @@ struct RootView: View {
             guard phase != .active else { return }
             if session.usesRealBlender { session.flushBackendAutosave() }
             else { autosave.flush(scene) }
+            // Files, if it is showing the folder, lists it again.
+            if AppGroup.isAvailable {
+                NSFileProviderManager.default.signalEnumerator(for: .rootContainer) { _ in }
+                NSFileProviderManager.default.signalEnumerator(for: .workingSet) { _ in }
+            }
         }
     }
 }

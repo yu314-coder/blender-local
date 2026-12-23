@@ -1,4 +1,4 @@
-"""Edit Mode for curves and lattices: their control points.
+"""Edit Mode for curves, lattices, armatures and Grease Pencil: their points.
 
 A curve or a lattice in Edit Mode is edited by its points, not by a mesh: a
 Bézier spline by each point's knot and two handles, a NURBS or poly spline by
@@ -67,7 +67,7 @@ _drag = None
 
 def edits_points(obj):
     """Whether Edit Mode edits this object by its control points here."""
-    return obj is not None and obj.type in ('CURVE', 'LATTICE', 'ARMATURE')
+    return obj is not None and obj.type in ('CURVE', 'LATTICE', 'ARMATURE', 'GREASEPENCIL')
 
 
 def _editing(obj):
@@ -95,7 +95,174 @@ def cage(obj):
     if obj.type == 'ARMATURE':
         import _blenderkit_bones
         return _blenderkit_bones.cage(obj)
+    if obj.type == 'GREASEPENCIL':
+        return _pencil_cage(obj)
     return _curve_cage(obj.data)
+
+
+# ---------------------------------------------------------------------------
+# Grease Pencil: the points of its strokes
+#
+# A Grease Pencil object in Edit Mode is edited by the points of the strokes
+# its editable layers show at the current frame (Blender's
+# `retrieve_editable_drawings`: every layer that is neither hidden nor locked,
+# the keyframe in effect). Measured in the app's bpy 5.2: the selection is the
+# drawing's `.selection` attribute — a BOOLEAN on POINT in Point select mode,
+# absent on a drawing nothing has selected in yet, which Blender reads as all
+# selected — and `grease_pencil.select_all`, `delete`, `stroke_subdivide`,
+# `stroke_smooth`, `duplicate`, `cyclical_set` and the transform operators all
+# act on it. Positions are in the layer's space (`layer.matrix_local`).
+
+def _pencil_drawings(obj):
+    """[(layer, drawing)] Edit Mode edits now, in the layers' order."""
+    import _blenderkit_gpencil
+    current = bpy.context.scene.frame_current
+    found = []
+    for layer in obj.data.layers:
+        if not _blenderkit_gpencil.is_editable(layer):
+            continue
+        try:
+            frame = layer.get_frame_at(current)
+        except (AttributeError, RuntimeError, TypeError):
+            frame = None
+        drawing = frame.drawing if frame is not None else None
+        if drawing is not None:
+            found.append((layer, drawing))
+    return found
+
+
+def _pencil_count(drawing):
+    position = drawing.attributes.get('position')
+    return len(position.data) if position is not None else 0
+
+
+def _pencil_selection(drawing, count):
+    """One byte a point: whether Blender holds it selected."""
+    attr = drawing.attributes.get('.selection')
+    if attr is None:
+        return array('B', [1]) * count
+    if attr.domain == 'POINT':
+        values = [0] * count
+        attr.data.foreach_get('value', values)
+        return array('B', [1 if v else 0 for v in values])
+    # On CURVE (Stroke select mode): each stroke's points follow it.
+    strokes = len(drawing.strokes)
+    per = [0] * strokes
+    attr.data.foreach_get('value', per)
+    offsets = array('i', [0]) * (strokes + 1)
+    if strokes:
+        drawing.curve_offsets.foreach_get('value', offsets)
+    out = array('B', [0]) * count
+    for i in range(strokes):
+        if per[i]:
+            for k in range(offsets[i], offsets[i + 1]):
+                out[k] = 1
+    return out
+
+
+def _pencil_cage(obj):
+    positions, flags, lines = array('f'), array('B'), array('I')
+    start = 0
+    for layer, drawing in _pencil_drawings(obj):
+        n = _pencil_count(drawing)
+        if not n:
+            continue
+        local = array('f', [0.0]) * (3 * n)
+        drawing.attributes['position'].data.foreach_get('vector', local)
+        m = [list(row) for row in layer.matrix_local]
+        if m != [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]]:
+            moved = array('f', [0.0]) * (3 * n)
+            for i in range(n):
+                x, y, z = local[3 * i], local[3 * i + 1], local[3 * i + 2]
+                moved[3 * i] = m[0][0] * x + m[0][1] * y + m[0][2] * z + m[0][3]
+                moved[3 * i + 1] = m[1][0] * x + m[1][1] * y + m[1][2] * z + m[1][3]
+                moved[3 * i + 2] = m[2][0] * x + m[2][1] * y + m[2][2] * z + m[2][3]
+            local = moved
+        positions.extend(local)
+        flags.extend(_pencil_selection(drawing, n))
+        strokes = len(drawing.strokes)
+        offsets = array('i', [0]) * (strokes + 1)
+        cyclic = [0] * strokes
+        if strokes:
+            drawing.curve_offsets.foreach_get('value', offsets)
+            attr = drawing.attributes.get('cyclic')
+            if attr is not None:
+                attr.data.foreach_get('value', cyclic)
+        for i in range(strokes):
+            first, end = offsets[i], offsets[i + 1]
+            for k in range(first, end - 1):
+                lines.append(start + k)
+                lines.append(start + k + 1)
+            if cyclic[i] and end - first > 2:
+                lines.append(start + end - 1)
+                lines.append(start + first)
+        start += n
+    return positions, flags, lines
+
+
+def _pencil_select(obj, chosen):
+    start = 0
+    for _, drawing in _pencil_drawings(obj):
+        n = _pencil_count(drawing)
+        attrs = drawing.attributes
+        attr = attrs.get('.selection')
+        if attr is not None and (attr.domain != 'POINT' or attr.data_type != 'BOOLEAN'):
+            attrs.remove(attr)
+            attr = None
+        if attr is None:
+            attr = attrs.new('.selection', 'BOOLEAN', 'POINT')
+        if n:
+            attr.data.foreach_set('value', [start + i in chosen for i in range(n)])
+        start += n
+
+
+_PENCIL_FIELDS = (('position', 'vector', 3), ('radius', 'value', 1), ('opacity', 'value', 1))
+
+
+def _pencil_shape(obj):
+    shape = []
+    for layer, drawing in _pencil_drawings(obj):
+        strokes = len(drawing.strokes)
+        offsets = array('i', [0]) * (strokes + 1)
+        cyclic = [0] * strokes
+        if strokes:
+            drawing.curve_offsets.foreach_get('value', offsets)
+            attr = drawing.attributes.get('cyclic')
+            if attr is not None:
+                attr.data.foreach_get('value', cyclic)
+        shape.append((layer.name, tuple(offsets), tuple(bool(c) for c in cyclic)))
+    return tuple(shape)
+
+
+def _pencil_snapshot(obj):
+    state = []
+    for layer, drawing in _pencil_drawings(obj):
+        n = _pencil_count(drawing)
+        fields = []
+        for name, key, width in _PENCIL_FIELDS:
+            attr = drawing.attributes.get(name)
+            if attr is None or not n:
+                fields.append(None)
+                continue
+            values = array('f', [0.0]) * (width * n)
+            attr.data.foreach_get(key, values)
+            fields.append(values)
+        state.append((layer.name, n, fields))
+    return state
+
+
+def _pencil_put_back(obj, state):
+    drawings = _pencil_drawings(obj)
+    if len(drawings) != len(state):
+        raise RuntimeError("the strokes changed during the drag")
+    for (layer, drawing), (name, count, fields) in zip(drawings, state):
+        if layer.name != name or _pencil_count(drawing) != count:
+            raise RuntimeError("the strokes changed during the drag")
+        for (attr_name, key, _), saved in zip(_PENCIL_FIELDS, fields):
+            attr = drawing.attributes.get(attr_name)
+            if saved is not None and attr is not None:
+                attr.data.foreach_set(key, saved)
+        drawing.tag_positions_changed()
 
 
 def _curve_cage(curve):
@@ -202,6 +369,9 @@ def record(obj):
     if obj.type == 'ARMATURE':
         import _blenderkit_bones
         values = _blenderkit_bones.record(obj)
+    elif obj.type == 'GREASEPENCIL':
+        # Its Data tab is the layers' (`_blenderkit_gpencil`): nothing here.
+        values = []
     elif obj.type == 'LATTICE':
         values = [('points_u', data.points_u), ('points_v', data.points_v),
                   ('points_w', data.points_w),
@@ -281,6 +451,10 @@ def _select_flags(obj, chosen):
         import _blenderkit_bones
         _blenderkit_bones.select(obj, chosen)
         return
+    if obj.type == 'GREASEPENCIL':
+        _pencil_select(obj, chosen)
+        obj.data.update_tag()
+        return
     if obj.type == 'LATTICE':
         points = obj.data.points
         points.foreach_set('select', array('b', [1 if i in chosen else 0 for i in range(len(points))]))
@@ -322,6 +496,9 @@ def point_count():
         return (len(obj.data.points), 1)
     if obj.type == 'ARMATURE':
         return (len(cage(obj)[1]), 1)
+    if obj.type == 'GREASEPENCIL':
+        drawings = _pencil_drawings(obj)
+        return (sum(_pencil_count(d) for _, d in drawings), sum(len(d.strokes) for _, d in drawings))
     return (sum(len(s.bezier_points) if s.type == 'BEZIER' else len(s.points) for s in obj.data.splines),
             len(obj.data.splines))
 
@@ -343,6 +520,8 @@ def fingerprint():
         if obj.type == 'ARMATURE':
             import _blenderkit_bones
             shape = _blenderkit_bones.shape(obj)
+        elif obj.type == 'GREASEPENCIL':
+            shape = _pencil_shape(obj)
         elif obj.type == 'LATTICE':
             shape = (obj.data.points_u, obj.data.points_v, obj.data.points_w)
         else:
@@ -371,6 +550,8 @@ def _snapshot(obj):
     if obj.type == 'ARMATURE':
         import _blenderkit_bones
         return _blenderkit_bones.snapshot(obj)
+    if obj.type == 'GREASEPENCIL':
+        return _pencil_snapshot(obj)
     if obj.type == 'LATTICE':
         return [_read(obj.data.points, 'co_deform', 'f', 3)]
     state = []
@@ -388,6 +569,10 @@ def _put_back(obj, state):
     if obj.type == 'ARMATURE':
         import _blenderkit_bones
         _blenderkit_bones.put_back(obj, state)
+        return
+    if obj.type == 'GREASEPENCIL':
+        _pencil_put_back(obj, state)
+        obj.data.update_tag()
         return
     if obj.type == 'LATTICE':
         if len(obj.data.points) * 3 != len(state[0]):
@@ -572,7 +757,11 @@ def _mirror_points(drag, depsgraph, _blenderkit, _blenderkit_anim):
         obj = bpy.data.objects.get(name)
         if obj is None:
             continue
-        if obj.type in ('LATTICE', 'ARMATURE'):
+        if obj.type == 'GREASEPENCIL':
+            # Its strokes as Blender now holds them (`sync_gpencil`).
+            import _blenderkit_gpencil
+            _blenderkit_gpencil.push(obj, depsgraph)
+        elif obj.type in ('LATTICE', 'ARMATURE'):
             if obj.type == 'ARMATURE':
                 import _blenderkit_bones
                 wire = _blenderkit_bones.wire(obj, depsgraph)

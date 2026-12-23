@@ -390,12 +390,12 @@ def state():
     face_mode, edge_mode = _modes()
     mode = 'FACE' if face_mode else 'EDGE' if edge_mode else 'VERT'
     if layer is None:
-        return json.dumps({'object': obj.name, 'edit': True, 'map': None, 'mode': mode})
+        return json.dumps({'object': obj.name, 'edit': True, 'map': None, 'mode': mode, 'island': _island_on()})
     fast = None if _SLOW_STATE else _state_arrays(bm, layer)
     if fast is not None:
         faces, counts, uvs, verts, flags = fast
         return json.dumps({'object': obj.name, 'edit': True, 'map': obj.data.uv_layers.active.name,
-                           'mode': mode, 'faces': _b64(faces), 'counts': _b64(counts), 'uvs': _b64(uvs),
+                           'mode': mode, 'island': _island_on(), 'faces': _b64(faces), 'counts': _b64(counts), 'uvs': _b64(uvs),
                            'verts': _b64(verts), 'flags': _b64(flags)})
     corner_on, edge_on, face_on = _tests(bm, layer)
     faces, counts, uvs, verts, flags = array('I'), array('I'), array('f'), array('I'), array('B')
@@ -412,7 +412,7 @@ def state():
             flags.append((SELECTED if corner_on(loop) else 0) | (PINNED if data.pin_uv else 0) | chosen
                          | (EDGE_SELECTED if edge_on(loop) else 0) | (SEAM if loop.edge.seam else 0))
     return json.dumps({'object': obj.name, 'edit': True, 'map': obj.data.uv_layers.active.name,
-                       'mode': mode, 'faces': _b64(faces), 'counts': _b64(counts), 'uvs': _b64(uvs),
+                       'mode': mode, 'island': _island_on(), 'faces': _b64(faces), 'counts': _b64(counts), 'uvs': _b64(uvs),
                        'verts': _b64(verts), 'flags': _b64(flags)})
 
 
@@ -504,6 +504,20 @@ def pick(face_index, corner, action='SET'):
         raise RuntimeError("That face no longer has that corner")
     loop = loops[corner]
     face_mode, edge_mode = _modes()
+    if _island_on():
+        # Island selection: the click takes the whole island (`uv.select`
+        # with `use_uv_select_island`).
+        island = _island_faces(bm, layer, [face])
+        if action == 'SET':
+            _clear(bm)
+            on = True
+        else:
+            _begin(bm)
+            face_on = _tests(bm, layer)[2]
+            on = not all(face_on(f) for f in island)
+        _set(bm, layer, on, faces=island)
+        bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
+        return
     element = face if face_mode else loop.edge if edge_mode else loop.vert
     if action == 'SET':
         _clear(bm)
@@ -536,6 +550,9 @@ def box(x0, y0, x1, y1, extend=False):
         return
     lo_x, hi_x = min(x0, x1), max(x0, x1)
     lo_y, hi_y = min(y0, y1), max(y0, y1)
+    if _island_on():
+        _region(lambda u, v: (lo_x <= u) & (u <= hi_x) & (lo_y <= v) & (v <= hi_y), extend)
+        return
 
     def inside(uv):
         return lo_x <= uv.x <= hi_x and lo_y <= uv.y <= hi_y
@@ -612,14 +629,15 @@ def _island(arrays, face_index):
         step += 1
         at = at[left[at] >= step]
     faces = len(arrays.total)
+    seeds = np.unique(np.atleast_1d(np.asarray(face_index, dtype=np.int64)))
     seen = np.zeros(faces, dtype=bool)
-    seen[face_index] = True
+    seen[seeds] = True
     if one:
         a, b = np.concatenate(one + other), np.concatenate(other + one)
         order = np.argsort(a, kind='stable')
         reached = b[order]
         begin = np.concatenate(([0], np.cumsum(np.bincount(a, minlength=faces))))
-        edge = np.array([face_index], dtype=np.int64)
+        edge = seeds
         while edge.size:
             start, many = begin[edge], begin[edge + 1] - begin[edge]
             total = int(many.sum())
@@ -667,6 +685,174 @@ def select_linked(face_index):
     _begin(bm)
     _set(bm, layer, True, faces=[bm.faces[i] for i in seen])
     bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
+
+
+def _island_on():
+    """Island selection, the button beside the select modes
+    (`ToolSettings.use_uv_select_island`)."""
+    return bool(getattr(bpy.context.scene.tool_settings, 'use_uv_select_island', False))
+
+
+def set_island(on):
+    bpy.context.scene.tool_settings.use_uv_select_island = bool(on)
+
+
+def _island_faces(bm, layer, seeds, arrays=None):
+    """Every shown face of the UV islands these faces belong to."""
+    bm.faces.ensure_lookup_table()
+    bm.faces.index_update()
+    seeds = [f for f in seeds if not f.hide]
+    if not seeds:
+        return []
+    if arrays is None and not _SLOW:
+        arrays = _arrays(bm, layer)
+    if arrays is not None:
+        found = _island(arrays, [f.index for f in seeds])
+        return [bm.faces[i] for i in found.tolist()]
+    seen = {f.index for f in seeds}
+    stack = list(seeds)
+    while stack:
+        face = stack.pop()
+        for loop in face.loops:
+            uv = loop[layer].uv
+            for other in loop.vert.link_loops:
+                neighbour = other.face
+                if neighbour.hide or neighbour.index in seen:
+                    continue
+                if _same(other[layer].uv, uv):
+                    seen.add(neighbour.index)
+                    stack.append(neighbour)
+    return [bm.faces[i] for i in seen]
+
+
+def _region(inside, extend=False, deselect=False, edge=None):
+    """What a region of UV space holds, selected: the UVs inside, the edges
+    with both ends inside (or `edge`'s test), or the faces whose centre is
+    inside, by the mesh's select mode — and with Island selection on, the
+    islands of what it holds. `inside(u, v)` takes arrays. `deselect` takes
+    them off instead, as Ctrl does in Blender's circle and lasso."""
+    import bmesh
+    import numpy as np
+    obj = _edited()
+    bm, layer = _bmesh(obj)
+    if layer is None:
+        return 0
+    face_mode, edge_mode = _modes()
+    island = _island_on()
+    arrays = None if _SLOW else _arrays(bm, layer)
+    if extend or deselect:
+        _begin(bm, arrays)
+    else:
+        _clear(bm, arrays)
+    bm.faces.ensure_lookup_table()
+    bm.faces.index_update()
+    if arrays is not None:
+        uvs = arrays.uv.reshape(-1, 2).astype(np.float64)
+        after = arrays.following()
+        shown = arrays.shown
+        corner_face = arrays.corner_face
+        faces_total = len(arrays.total)
+
+        def loops_at(places):
+            return _loops(bm, arrays, places)
+    else:
+        flat, of_face, nxt = [], [], []
+        for face in bm.faces:
+            base, n = len(flat), len(face.loops)
+            for k, loop in enumerate(face.loops):
+                flat.append(loop)
+                of_face.append(face.index)
+                nxt.append(base + (k + 1) % n)
+        uvs = np.array([(l[layer].uv.x, l[layer].uv.y) for l in flat], dtype=np.float64).reshape(-1, 2)
+        after = np.array(nxt, dtype=np.int64)
+        shown = np.array([not l.face.hide for l in flat], dtype=bool)
+        corner_face = np.array(of_face, dtype=np.int64)
+        faces_total = len(bm.faces)
+
+        def loops_at(places):
+            return [flat[i] for i in places.tolist()]
+
+    if not len(uvs):
+        return 0
+    within = np.asarray(inside(uvs[:, 0], uvs[:, 1]), dtype=bool) & shown
+    verts, edges, faces = [], [], []
+    if face_mode:
+        count = np.bincount(corner_face[shown], minlength=faces_total)
+        held = np.flatnonzero(count > 0)
+        cu = np.bincount(corner_face[shown], weights=uvs[shown, 0], minlength=faces_total)[held] / count[held]
+        cv = np.bincount(corner_face[shown], weights=uvs[shown, 1], minlength=faces_total)[held] / count[held]
+        faces = [bm.faces[i] for i in held[np.asarray(inside(cu, cv), dtype=bool)].tolist()]
+    elif edge_mode and not island:
+        if edge is not None:
+            on = np.asarray(edge(uvs[:, 0], uvs[:, 1], uvs[after, 0], uvs[after, 1]), dtype=bool) & shown
+        else:
+            on = within & within[after]
+        edges = loops_at(np.flatnonzero(on))
+    elif island:
+        faces = [bm.faces[i] for i in np.unique(corner_face[within]).tolist()]
+    else:
+        verts = loops_at(np.flatnonzero(within))
+    if island:
+        faces = _island_faces(bm, layer, faces, arrays)
+        verts, edges = [], []
+    _set(bm, layer, not deselect, verts=verts, edges=edges, faces=faces)
+    bmesh.update_edit_mesh(obj.data, loop_triangles=False, destructive=False)
+    return len(verts) + len(edges) + len(faces)
+
+
+def _points(flat):
+    import numpy as np
+    return np.asarray(flat, dtype=np.float64).reshape(-1, 2)
+
+
+def circle(points, radius, extend=False, deselect=False):
+    """Select Circle: a brush of `radius` (UV units) dragged through `points`
+    (u0, v0, u1, v1, ...), taking what it passes over — `uv.select_circle`,
+    which Blender runs at every step of the drag. An edge is taken when the
+    brush reaches either end or its middle."""
+    import numpy as np
+    path = _points(points)
+    if not len(path):
+        return 0
+    r2 = float(radius) ** 2
+
+    def inside(u, v):
+        hit = (u - path[0, 0]) ** 2 + (v - path[0, 1]) ** 2 <= r2
+        for a, b in zip(path[:-1], path[1:]):
+            d = b - a
+            length = float(d @ d)
+            if length < 1e-18:
+                continue
+            t = np.clip(((u - a[0]) * d[0] + (v - a[1]) * d[1]) / length, 0.0, 1.0)
+            hit |= (u - (a[0] + t * d[0])) ** 2 + (v - (a[1] + t * d[1])) ** 2 <= r2
+        return hit
+
+    def edge(u0, v0, u1, v1):
+        return inside(u0, v0) | inside(u1, v1) | inside((u0 + u1) / 2, (v0 + v1) / 2)
+
+    return _region(inside, extend, deselect, edge)
+
+
+def lasso(points, extend=False, deselect=False):
+    """Select Lasso: what the closed outline through `points` holds
+    (`uv.select_lasso`): UVs inside, edges with both ends inside, faces whose
+    centre is inside."""
+    import numpy as np
+    path = _points(points)
+    if len(path) < 3:
+        return 0
+
+    def inside(u, v):
+        hit = np.zeros(len(u), dtype=bool)
+        for a, b in zip(path, np.roll(path, -1, axis=0)):
+            if a[1] == b[1]:
+                continue
+            crosses = (a[1] > v) != (b[1] > v)
+            x = a[0] + (v - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+            hit ^= crosses & (u < x)
+        return hit
+
+    return _region(inside, extend, deselect)
 
 
 def more(less=False):

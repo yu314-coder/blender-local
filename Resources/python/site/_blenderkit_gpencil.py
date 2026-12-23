@@ -277,7 +277,7 @@ def record(obj, depsgraph=None, playing=False, hidden=False):
                        'onion': bool(layer.use_onion_skinning), 'matrix': _matrix(layer),
                        'frames': _keyframes(layer), 'frame': start,
                        'blend': str(layer.blend_mode), 'lights': bool(layer.use_lights)})
-        if layer.hide or hidden:
+        if hidden or is_hidden(layer):
             continue
         drawing = None
         if evaluated_gp is not None:
@@ -325,7 +325,8 @@ def signature(obj, playing=False):
     current = bpy.context.scene.frame_current
     out = []
     for layer in gp.layers:
-        out.append((frame_in_effect(layer, current), tuple(onion_frames(gp, layer, current, playing))))
+        out.append((is_hidden(layer), frame_in_effect(layer, current),
+                    tuple(onion_frames(gp, layer, current, playing))))
     return tuple(out)
 
 
@@ -393,14 +394,86 @@ def _object(name):
     return obj
 
 
+def is_locked(node):
+    """`Layer::is_locked`: a layer's own lock, or that of a layer group it is
+    in."""
+    while node is not None:
+        if node.lock:
+            return True
+        node = node.parent_group
+    return False
+
+
+def is_hidden(node):
+    """The same of the eye (`Layer::is_visible`)."""
+    while node is not None:
+        if node.hide:
+            return True
+        node = node.parent_group
+    return False
+
+
+def is_editable(layer):
+    """`Layer::is_editable`: a layer the tools and brushes work on."""
+    return not is_locked(layer) and not is_hidden(layer)
+
+
 def _active_layer(obj):
     """The layer a stroke goes on, refused as Blender refuses it."""
     layer = obj.data.layers.active
     if layer is None:
         raise Refusal("No active Grease Pencil layer")
-    if layer.lock or layer.hide:
+    if not is_editable(layer):
         raise Refusal("Active layer is locked or hidden")
     return layer
+
+
+def _size(drawing):
+    if drawing is None:
+        return 0, 0
+    return drawing.attributes.domain_size('CURVE'), drawing.attributes.domain_size('POINT')
+
+
+def fingerprint():
+    """What a row of the Draw menu can change in the active object: which
+    layers and layer groups there are and which are hidden, each layer's
+    keyframes, and how many strokes and points every drawing holds — for
+    telling a row that changed nothing from one that did. Blender's operators answer FINISHED either way:
+    Interpolate Sequence does with no keyframe after the current frame
+    (measured, 5.2.1)."""
+    obj = bpy.context.view_layer.objects.active
+    if obj is None or obj.type != 'GREASEPENCIL':
+        raise RuntimeError('The active object is not a Grease Pencil object')
+    return [(layer.name, layer.hide,
+             [(frame.frame_number, frame.keyframe_type) + _size(frame.drawing) for frame in layer.frames])
+            for layer in obj.data.layers] + [(group.name, group.hide, []) for group in obj.data.layer_groups]
+
+
+def require_active_layer():
+    """Refused before a row whose operator's poll asks for an active layer."""
+    if bpy.context.view_layer.objects.active.data.layers.active is None:
+        raise RuntimeError("No active Grease Pencil layer")
+
+
+def unchanged(otherwise, every=False, skips=()):
+    """Why a row of the Draw menu changed nothing: that its operator passed
+    over the layers, which every one does on its own terms (`skips`: 'lock',
+    'hide'), before the row's own sentence. `every`: it works on all the
+    layers, not on the active one."""
+    layers = bpy.context.view_layer.objects.active.data.layers
+    layers = list(layers) if every else [layer for layer in (layers.active,) if layer is not None]
+    if not layers:
+        return "There is no Grease Pencil layer" if every else "No active Grease Pencil layer"
+    held = [('lock' in skips and is_locked(layer)) or ('hide' in skips and is_hidden(layer)) for layer in layers]
+    hidden = 'hide' in skips
+    if all(held):
+        if every:
+            return "Every layer is locked or hidden" if hidden else "Every layer is locked"
+        return "Active layer is locked or hidden" if hidden else "Active layer is locked"
+    if any(held):
+        return otherwise + (". Layers that are locked or hidden are left as they are" if hidden
+                            else ". Layers that are locked are left as they are")
+    return otherwise
 
 
 def ensure_active_keyframe(obj, layer, scene=None):
@@ -555,7 +628,7 @@ def erase(name, matrix, view, path, radius, mode='SOFT', strength=1.0, active_la
     active = obj.data.layers.active
     changed = 0
     for layer in obj.data.layers:
-        if layer.hide or layer.lock or (active_layer_only and layer != active):
+        if not is_editable(layer) or (active_layer_only and layer != active):
             continue
         frame = layer.get_frame_at(current)
         if frame is None or frame.drawing is None:
@@ -927,6 +1000,37 @@ def activate(name):
 # --------------------------------------------------------------------------
 # The Timeline: each layer's keyframes, one channel per layer
 
+def frames_changed(layer):
+    """Marks a layer's keyframes as changed after a flag of theirs was set.
+    Blender's operators do (`tag_frames_map_changed`); `frame.select` through
+    Python does not, and the undo step and the saved file then keep the flags
+    from before. A keyframe that shares a drawing is added and taken away:
+    `frames.new` would renumber the drawings when it goes, and turn the end
+    of a drawing with a length into a drawing (measured in 5.2.1). References
+    to the layer's frames are to be fetched again after this."""
+    numbers = [frame.frame_number for frame in layer.frames]
+    source = next((frame.frame_number for frame in layer.frames if frame.drawing is not None), None)
+    if source is None:
+        return
+    # Before the first keyframe; past the last where an end frame comes first,
+    # which a keyframe before it would take away.
+    free = source - 1 if source == numbers[0] else numbers[-1] + 1
+    # Blender copies nothing on a locked layer.
+    locks, node = [], layer
+    while node is not None:
+        if node.lock:
+            locks.append(node)
+        node = node.parent_group
+    for node in locks:
+        node.lock = False
+    try:
+        layer.frames.copy(source, free, instance_drawing=True)
+        layer.frames.remove(free)
+    finally:
+        for node in locks:
+            node.lock = True
+
+
 class LayerChannel:
     """A Grease Pencil layer's keyframes as one of the Timeline's channels
     (`_blenderkit_anim.register_channel_source`), as Blender's Dope Sheet
@@ -965,6 +1069,8 @@ class LayerChannel:
             return
         for frame, on in zip(frames, mask):
             frame.select = bool(on)
+        if frames:
+            frames_changed(self.layer)
 
     def deselect_channel(self):
         self.layer.select = False

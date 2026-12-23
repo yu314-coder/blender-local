@@ -1,6 +1,6 @@
 """The buttons of the modifier rows round 4, group 8 added — Surface Deform's
 and Mesh Deform's Bind, Data Transfer's Generate Data Layers, the Hook's and
-the Skin's operators — and Add Modifier's Essentials rows, each checked before
+the Skin's operators — and Add Modifier's node groups, each checked before
 Blender runs it and refused in a sentence the banner shows.
 
 Measured in desktop Blender 5.2.1 with the app's context (its undo push,
@@ -164,31 +164,146 @@ def _object_mode_op(op, name):
                 pass
 
 
-# Add Modifier ▸ Generate's three node-group rows (`operator_modifier_add_asset`
-# in properties_data_modifier.py): each loads a node group from Blender's
-# Essentials library. The device's bpy has no `datafiles/assets`, and in
-# desktop 5.2.1 run headless the operator added nothing ("Asset loading is
-# unfinished"), so the row is greyed out without the library and the call
-# checks that a modifier arrived.
-ESSENTIALS_ASSETS = ('Array', 'Curve to Tube', 'Scatter on Surface')
+# --------------------------------------------------------------------------
+# Add Modifier's node groups
+#
+# Blender's own modifiers made of nodes: the rows its Add Modifier menus end
+# with (their asset catalogs) and the three Generate draws by name
+# (`operator_modifier_add_asset`). Each is a node group in one of three files
+# of Blender's Essentials library, which the app ships. Blender's operator for
+# them, `object.modifier_add_node_group`, looks the group up in an asset list
+# that loads in the background: in desktop 5.2.1 its first call of a session
+# answered "Asset loading is unfinished" and added nothing. So a group is read
+# from its file, linked and packed, as `object.quick_fur` reads the ones it
+# uses, and the modifier is given what the operator gives it.
+GROUP_FILES = {
+    'geometry_nodes_essentials.blend': (
+        'Array', 'Capture Rest Geometry', 'Curve to Tube', 'Geometry Input', 'Instance on Elements',
+        'Randomize Transforms', 'Scatter on Surface', 'Smooth by Angle'),
+    'procedural_hair_node_assets.blend': (
+        'Attach Hair Curves to Surface', 'Blend Hair Curves', 'Braid Hair Curves', 'Clump Hair Curves',
+        'Create Guide Index Map', 'Curl Hair Curves', 'Displace Hair Curves', 'Duplicate Hair Curves',
+        'Frizz Hair Curves', 'Generate Hair Curves', 'Hair Curves Noise', 'Interpolate Hair Curves',
+        'Redistribute Curve Points', 'Restore Curve Segment Length', 'Roll Hair Curves', 'Rotate Hair Curves',
+        'Set Hair Curve Profile', 'Shrinkwrap Hair Curves', 'Smooth Hair Curves', 'Straighten Hair Curves',
+        'Trim Hair Curves'),
+    'geometry_nodes_dynamics_assets.blend': (
+        'Cloth Dynamics (Experimental)', 'Collider', 'Hair Dynamics'),
+}
+GROUPS = {name: file for file, names in GROUP_FILES.items() for name in names}
+
+# The groups the vertex budget cannot count yet, each with what does the same
+# meanwhile. The menu greys the same ones out (`ModifierCatalog.uncounted`).
+UNCOUNTED = {
+    'Array': "On a mesh or a curve, Array (Legacy) does the same.",
+    'Curve to Tube': "On a curve, a Depth in its Bevel panel does the same.",
+    'Scatter on Surface': "A Geometry Nodes group with Distribute Points on Faces and Instance on Points does the same.",
+    'Geometry Input': "A Geometry Nodes group with an Object Info node does the same.",
+    'Instance on Elements': "A Geometry Nodes group with an Instance on Points node does the same.",
+    'Cloth Dynamics (Experimental)': "On a mesh, Cloth under Physics does the same.",
+}
+# Object types whose node groups the budget does not count at all.
+_NOT_COUNTED_ON = {'EMPTY': "an empty", 'POINTCLOUD': "a point cloud"}
 
 
 def add_asset(name):
-    if name not in ESSENTIALS_ASSETS:
+    """Add Modifier ▸ one of Blender's node groups, on the active object. It
+    is priced before it is added, and a group refused is taken out of the file
+    again. Returns the modifier's name."""
+    if name not in GROUPS:
         raise RuntimeError("Add Modifier has no %r row" % (name,))
+    if not _is_real_blender():
+        raise RuntimeError("This runs in Blender, which the simulator does not have.")
+    if name in UNCOUNTED:
+        raise RuntimeError("%s cannot be added yet: the app counts what a modifier makes before Blender "
+                           "builds it, and cannot count this one. %s" % (name, UNCOUNTED[name]))
+    obj = _takes_groups(name)
+    before = _held()
+    try:
+        return _add_group(obj, _load_group(name), pinned=name == 'Hair Dynamics')
+    except Exception:
+        bpy.data.batch_remove([block for block in _blocks() if block.session_uid not in before])
+        raise
+
+
+def add_group(name):
+    """Add Modifier ▸ Unassigned ▸ one of the file's own node groups."""
+    group = next((g for g in _own_groups() if g.name == name), None)
+    if group is None:
+        raise RuntimeError("The file has no modifier node group called %r." % (name,))
+    return _add_group(_takes_groups(name), group)
+
+
+def own_groups():
+    """The names Add Modifier ▸ Unassigned lists."""
+    return [group.name for group in _own_groups()]
+
+
+def _own_groups():
+    """The file's modifier node groups that are nobody's asset
+    (`unassigned_local_poll` in add_modifier_assets.cc)."""
+    return [g for g in bpy.data.node_groups if g.bl_idname == 'GeometryNodeTree' and g.is_modifier
+            and g.asset_data is None and g.library_weak_reference is None]
+
+
+def _takes_groups(name):
     obj = bpy.context.view_layer.objects.active
     if obj is None:
         raise RuntimeError("Add Modifier needs an active object.")
-    import _blenderkit_context
-    if not _blenderkit_context.essentials_available():
-        raise RuntimeError(name + " adds a node group from Blender's Essentials asset library, "
-                           "which this build of Blender does not include.")
-    before = len(obj.modifiers)
-    with _blenderkit_context.needs_essentials(name, "Add it from a Blender that has the library."):
-        bpy.ops.object.modifier_add_node_group(
-            asset_library_type='ESSENTIALS', asset_library_identifier='',
-            relative_asset_identifier='nodes/geometry_nodes_essentials.blend/NodeTree/' + name)
-    if len(obj.modifiers) == before:
-        raise RuntimeError("Blender added no %s modifier: its asset library had not finished "
-                           "loading." % name)
-    return obj.modifiers[-1].name
+    if obj.library is not None:
+        raise RuntimeError(obj.name + " is linked from a library and cannot be edited here.")
+    if obj.type in _NOT_COUNTED_ON:
+        raise RuntimeError("%s cannot be added to %s yet: the app counts what a modifier makes before Blender "
+                           "builds it, and cannot count that on %s. Add it to a mesh or a curve instead."
+                           % (name, obj.name, _NOT_COUNTED_ON[obj.type]))
+    return obj
+
+
+def _load_group(name):
+    import os
+    path = os.path.join(bpy.utils.system_resource('DATAFILES'), 'assets', 'nodes', GROUPS[name])
+    if not os.path.isfile(path):
+        raise RuntimeError("%s is in Blender's %s, which this copy of the app is missing. Install the app "
+                           "again." % (name, GROUPS[name]))
+    # The group the file already has comes back where it has it.
+    with bpy.data.libraries.load(path, link=True, pack=True, set_fake=False) as (source, wanted):
+        if name not in source.node_groups:
+            raise RuntimeError("Blender's %s has no %s." % (GROUPS[name], name))
+        wanted.node_groups = [name]
+    return wanted.node_groups[0]
+
+
+def _add_group(obj, group, pinned=False):
+    """What `modifier_add_asset_exec` makes: a modifier named after its group,
+    without the Node Group row, and with the Manage panel where the group asks
+    for it. Hair Dynamics is `pinned` to last, as Quick Fur and Empty Hair pin
+    it: a modifier added later goes above it."""
+    import _blenderkit_budget as budget
+    prices = budget.Prices()
+    try:
+        prices.added[budget._pointer(obj)] = [
+            ('new', budget.Virtual('NODES', name=group.name, settings={'node_group': group}))]
+        budget._judge([obj] + [o for o in budget.affected([obj], prices) if o != obj], prices,
+                      "Add Modifier ▸ " + group.name,
+                      "Add it to a lighter mesh, or lower what the modifiers above it make.")
+    finally:
+        prices.close()
+    modifier = obj.modifiers.new(group.name, 'NODES')
+    if modifier is None:
+        raise RuntimeError("Blender adds no Geometry Nodes modifier to %s." % obj.name)
+    modifier.node_group = group
+    modifier.show_group_selector = False
+    modifier.show_manage_panel = group.show_modifier_manage_panel
+    if pinned:
+        modifier.use_pin_to_last = True
+    obj.modifiers.active = modifier
+    return modifier.name
+
+
+def _blocks():
+    """What loading a node group can bring in: groups, and their libraries."""
+    return list(bpy.data.node_groups) + list(bpy.data.libraries)
+
+
+def _held():
+    return {block.session_uid for block in _blocks()}

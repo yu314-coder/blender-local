@@ -315,7 +315,7 @@ struct ConsoleTerminalView: UIViewRepresentable {
         private func shellCompletions(_ line: String, _ caret: Int) -> (start: Int, options: [String])? {
             let files = FileManager.default
             guard let shell = ConsoleShell.completions(
-                line: line, caret: caret, cwd: files.currentDirectoryPath, home: NSHomeDirectory(),
+                line: line, caret: caret, cwd: files.currentDirectoryPath, home: AppGroup.home,
                 list: { path in
                     ((try? files.contentsOfDirectory(atPath: path)) ?? []).map { name in
                         var isDirectory: ObjCBool = false

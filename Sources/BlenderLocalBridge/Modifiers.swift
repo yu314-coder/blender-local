@@ -420,6 +420,9 @@ public struct Modifier: Codable, Identifiable, Sendable {
     /// Blender's `show_render`, beside `showInViewport`. Every row has both
     /// switches, whatever its kind.
     public var showInRender: Bool
+    /// Blender's `show_in_editmode`, the header's third switch: whether the
+    /// modifier is evaluated while its object is in Edit Mode.
+    public var showInEditMode: Bool
 
     /// Weighted Normal: `mode`, `weight` (1…100), `thresh`, `keep_sharp` and
     /// `use_face_influence`.
@@ -598,6 +601,7 @@ public struct Modifier: Codable, Identifiable, Sendable {
         self.blenderType = kind.bpyType
         self.typeLabel = kind.label
         self.showInRender = true
+        self.showInEditMode = true
         // Blender's own defaults for a new modifier of each kind (5.2.1).
         self.weightMode = .faceArea
         self.weight = 50
@@ -715,6 +719,7 @@ extension Modifier {
         try take(.blenderType, &blenderType)
         try take(.typeLabel, &typeLabel)
         try take(.showInRender, &showInRender)
+        try take(.showInEditMode, &showInEditMode)
         try take(.weightMode, &weightMode)
         try take(.weight, &weight)
         try take(.threshold, &threshold)
@@ -808,6 +813,7 @@ extension Modifier {
         // The two switches every modifier has, whatever its kind.
         if let v = bool("show_viewport")     { m.showInViewport = v }
         if let v = bool("show_render")       { m.showInRender = v }
+        if let v = bool("show_in_editmode")  { m.showInEditMode = v }
         if kind.isDeclared {
             // Every setting by its own name, and nothing read into the typed
             // fields above: `offset` is Wireframe's own and would land in
@@ -965,7 +971,7 @@ extension Modifier {
 /// (`-modifier-action`) send the same thing: a hook that built its own Python
 /// would test something no button sends.
 public enum ModifierRowAction: Equatable, Sendable {
-    case toggleViewport, toggleRender, moveUp, moveDown, apply, remove
+    case toggleViewport, toggleRender, toggleEditMode, moveUp, moveDown, apply, remove
     case multires(Bpy.MultiresOperation)
     /// A declared row's button: Bind, Generate Data Layers, the Hook's and
     /// the Skin's operators (round 4, group 8).
@@ -977,6 +983,7 @@ public enum ModifierRowAction: Equatable, Sendable {
         switch hookName {
         case "viewport": self = .toggleViewport
         case "render":   self = .toggleRender
+        case "editmode": self = .toggleEditMode
         case "up":       self = .moveUp
         case "down":     self = .moveDown
         case "apply":    self = .apply
@@ -999,9 +1006,13 @@ public enum ModifierRowAction: Equatable, Sendable {
     public func command(for modifier: Modifier, in stack: [Modifier]) -> (lines: [String], undo: String)? {
         let index = stack.firstIndex { $0.name == modifier.name }
         switch self {
-        case .toggleViewport, .toggleRender:
+        case .toggleViewport, .toggleRender, .toggleEditMode:
             var changed = modifier
-            if self == .toggleViewport { changed.showInViewport.toggle() } else { changed.showInRender.toggle() }
+            switch self {
+            case .toggleViewport: changed.showInViewport.toggle()
+            case .toggleEditMode: changed.showInEditMode.toggle()
+            default:              changed.showInRender.toggle()
+            }
             return (Bpy.modifierEdit(from: modifier, to: changed), "Edit Modifier")
         case .moveUp:
             guard let index, index > 0 else { return nil }

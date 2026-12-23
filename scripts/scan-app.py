@@ -23,7 +23,7 @@ HOOKS = ["-workspace", "-eval64", "-stub", "-add", "-adjust", "-mesh", "-caret",
          "-cut-ops", "-cut-view", "-cut-wait", "-select-pick", "-select-pick-view", "-select-pick-wait",
          "-transform-ops", "-relations-ops", "-textimage-ops", "-measure-ops", "-measure-overlays",
          "-data-api", "-self-test", "-feature-test", "-feature-test-cycles", "-feature-test-only", "-frame-timing", "-menu-ops", "-menu-dump", "-data-api-browse", "-data-api-shot",
-         "-ui-audit", "-ui-frame", "-help-tour", "-modal-ops", "-modal-wait", "-key-log",
+         "-ui-audit", "-ui-frame", "-help-tour", "-whats-new", "-how-to", "-modal-ops", "-modal-wait", "-key-log",
          # build 59
          "-timeline-ops", "-material-ops", "-material-open-viewport", "-shading", "-properties-scroll",
          "-draw-ops", "-render-action", "-render-cancel-at", "-render-done-exit", "-render-tab-ops",

@@ -822,11 +822,12 @@ def _ensure_brush_tool(mode, window, area, region):
 
 def begin(name, camera, view, mode='NORMAL'):
     """Starts a stroke on `name` with the app's camera and 3D View size, as
-    `_blenderkit_sculpt.begin` takes them. `mode`: NORMAL or INVERT (Blender's
-    Ctrl). Returns the same shape as a sculpt stroke's begin."""
+    `_blenderkit_sculpt.begin` takes them. `mode`: NORMAL, INVERT (Blender's
+    Ctrl) or SMOOTH (its Shift, a stroke with the Blur brush at the brush's
+    size). Returns the same shape as a sculpt stroke's begin."""
     global _stroke
-    if mode not in ('NORMAL', 'INVERT'):
-        raise Refusal("A paint stroke is NORMAL or INVERT, not " + repr(mode) + ".")
+    if mode not in ('NORMAL', 'INVERT', 'SMOOTH'):
+        raise Refusal("A paint stroke is NORMAL, INVERT or SMOOTH, not " + repr(mode) + ".")
     # A stroke whose end never came: what it made stays as it is, and this
     # one counts from its mark, so one Undo takes both back.
     orphan = _stroke['mark'] if _stroke is not None else None
@@ -843,14 +844,15 @@ def begin(name, camera, view, mode='NORMAL'):
         if not _operator(paint_mode).poll():
             raise Refusal("Blender's " + MODE_NAMES[paint_mode] + " brush cannot run on " + obj.name
                           + " here.")
-    method = brush.stroke_method
+    # Blur is a Space brush, whatever the one it stands in for is.
+    method = 'SPACE' if mode == 'SMOOTH' else brush.stroke_method
     # A Line is spaced as a Space stroke is: Blender's line end adds a dab at
     # the start and spaces the rest to the end (`paint_stroke_line_end` calls
     # `paint_space_stroke`; RNA, 5.2.1: "Draw a line with dabs separated
     # according to spacing"). It used to send the two ends alone.
     spaced = method in ('SPACE', 'LINE')
     _stroke = dict(object=obj.name, mode=paint_mode, stroke_mode=mode, camera=dict(camera),
-                   view=tuple(view), brush=brush.name, mapped=mapped, spaced=spaced,
+                   view=tuple(view), brush=brush.name, held=brush.name, mapped=mapped, spaced=spaced,
                    strategy=('line' if method == 'LINE'
                              else 'open' if _can_keep_open(paint_mode) else 'replay'),
                    started=False,
@@ -861,6 +863,15 @@ def begin(name, camera, view, mode='NORMAL'):
                    pushed=0, chunks=0, total=0, segments=0, rewind_ms=0.0, timings=[], moved=False)
     return dict(strategy=_stroke['strategy'], brush=brush.name, scale=mapped[0],
                 region=[mapped[1], mapped[2]])
+
+
+def _keys(stroke):
+    """The operator's properties for the stroke's mode: Ctrl is its `mode`,
+    Shift its `brush_toggle`, which puts Blender's Blur brush in hand until the
+    stroke ends (smooth_brush_toggle_on, paint_vertex.cc)."""
+    if stroke['stroke_mode'] == 'SMOOTH':
+        return dict(mode='NORMAL', brush_toggle='SMOOTH')
+    return dict(mode=stroke['stroke_mode'])
 
 
 def _elements(stroke, dabs, start=True):
@@ -937,6 +948,51 @@ def _on_surface(obj, region, rv3d, dabs):
     return False
 
 
+def sample(name, camera, view, x, y, group=False):
+    """Sample Color and Sample Weight: the brush takes what is under a point
+    of the app's 3D View — the colour of the nearest vertex of the face there
+    (`paint.sample_color`), or its weight in the active vertex group
+    (`paint.weight_sample`). With `group`, the vertex's strongest group is
+    made active instead (`paint.weight_sample_group`, which offers them all
+    in a menu). `camera` and `view` are a stroke's."""
+    from bpy_extras import view3d_utils
+    obj, paint_mode = _require(name)
+    window, area, region = _knife.view3d(MODE_NAMES[paint_mode])
+    space = area.spaces.active
+    with bpy.context.temp_override(window=window, area=area, region=region):
+        mapped = _sculpt.aim(space, space.region_3d, region, camera, view)
+    at = _sculpt.to_region((x, y), mapped)
+    rv3d = space.region_3d
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    evaluated = obj.evaluated_get(depsgraph)
+    inverse = obj.matrix_world.inverted()
+    origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, at)
+    direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, at)
+    hit, where, _normal, face = evaluated.ray_cast(inverse @ origin, (inverse.to_3x3() @ direction).normalized())
+    if not hit:
+        raise Refusal("Nothing to sample there: tap on the mesh.")
+    mesh = evaluated.data
+    polygon = mesh.polygons[face]
+    corner = min(polygon.loop_indices, key=lambda i: (mesh.vertices[mesh.loops[i].vertex_index].co - where).length)
+    vertex = mesh.loops[corner].vertex_index
+    if paint_mode == 'WEIGHT_PAINT':
+        weights = {g.group: g.weight for g in mesh.vertices[vertex].groups}
+        if group:
+            if not weights:
+                raise Refusal("That vertex is in no vertex group.")
+            best = max(weights, key=weights.get)
+            obj.vertex_groups.active_index = best
+            return dict(group=obj.vertex_groups[best].name)
+        value = weights.get(obj.vertex_groups.active_index, 0.0)
+        return dict(weight=set_weight(value))
+    colours = mesh.color_attributes.active_color
+    if colours is None:
+        raise Refusal(obj.name + " has no color attribute to sample.")
+    item = colours.data[vertex if colours.domain == 'POINT' else corner]
+    srgb = getattr(item, 'color_srgb', item.color)
+    return dict(color=list(set_color(tuple(srgb[:3]))))
+
+
 def _check_between_chunks(stroke):
     if not _knife.on_main_thread():
         raise Refusal("Painting aims Blender's 3D View, which exists on the main thread only.")
@@ -944,7 +1000,7 @@ def _check_between_chunks(stroke):
     if obj is None or obj.name != stroke['object'] or obj.mode != stroke['mode']:
         raise Refusal("The stroke's object left " + MODE_NAMES[stroke['mode']] + " part way through.")
     brush = _brush(stroke['mode'])
-    if brush is None or brush.name != stroke['brush']:
+    if brush is None or brush.name != stroke['held']:
         raise Refusal("The brush changed part way through the stroke.")
     if getattr(_undo, '_loads', 0) != stroke['loads']:
         raise Refusal("A file was loaded part way through the stroke.")
@@ -963,7 +1019,7 @@ def _run(stroke, dabs):
     _undo.reserve(stroke['pushed'] + 2)
     before = _undo.mark()
     result = _operator(stroke['mode'])('EXEC_DEFAULT', True, stroke=_elements(stroke, dabs),
-                                       mode=stroke['stroke_mode'], override_location=True)
+                                       override_location=True, **_keys(stroke))
     if 'FINISHED' not in result:
         return False
     if before is None:
@@ -1049,7 +1105,8 @@ def _piece(stroke, obj, region, rv3d, dabs, result):
     ran = time.perf_counter()
     answer = _operator(stroke['mode'])('EXEC_DEFAULT', False,
                                        stroke=_elements(stroke, dabs, not stroke['started']),
-                                       mode=stroke['stroke_mode'], override_location=True, open=1)
+                                       override_location=True, open=1, **_keys(stroke))
+    stroke['held'] = getattr(_brush(stroke['mode']), 'name', None)
     result['run_ms'] = round((time.perf_counter() - ran) * 1000, 2)
     result['dabs'] = len(dabs)
     if 'FINISHED' in answer:
@@ -1068,8 +1125,8 @@ def _close(stroke):
     try:
         window, area, region = _knife.view3d(MODE_NAMES[stroke['mode']])
         with bpy.context.temp_override(window=window, area=area, region=region):
-            answer = _operator(stroke['mode'])('EXEC_DEFAULT', True, stroke=[],
-                                               mode=stroke['stroke_mode'], open=2)
+            answer = _operator(stroke['mode'])('EXEC_DEFAULT', True, stroke=[], open=2,
+                                               **_keys(stroke))
             if 'FINISHED' not in answer or (before is not None and _undo.mark() == before):
                 # The open stroke was gone (the mode or the file changed under
                 # it): what it painted is still to be a step of the history.

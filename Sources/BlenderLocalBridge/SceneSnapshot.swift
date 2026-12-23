@@ -285,9 +285,8 @@ public enum SceneDocument {
 
     public static let fileExtension = "bkit"
 
-    public static var documentsURL: URL {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    }
+    /// The user's folder: what Files shows as Blender Local (`AppGroup`).
+    public static var documentsURL: URL { AppGroup.documentsURL }
 
     /// Where the scene is kept between launches, so closing the app does not
     /// lose work.

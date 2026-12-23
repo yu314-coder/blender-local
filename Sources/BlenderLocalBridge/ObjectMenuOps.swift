@@ -39,11 +39,14 @@ public extension LastOperator {
     /// active object, or one of a type that does not join. A CANCELLED is
     /// Blender's "No mesh data to join" (nothing else of that type selected)
     /// or "Active object is not a selected mesh", both warnings a bpy module
-    /// only prints.
+    /// only prints. Hair and point clouds have no such warning: with nothing to
+    /// join, Blender answers FINISHED, so that is asked first.
     static func join() -> LastOperator {
         var op = LastOperator(name: "Join", call: "bpy.ops.object.join",
                               parameters: [], restoration: .throughBlenderUndo)
         let types = joinableTypes.map { "'\($0)'" }.joined(separator: ", ")
+        let refusal = "Join needs the active object and at least one other object of its type "
+            + "selected: select them, then the one to join into last."
         op.lead = """
         _bk_a = bpy.context.view_layer.objects.active
         if _bk_a is None:
@@ -54,9 +57,11 @@ public extension LastOperator {
                                'curves and point clouds, and '
                                + _bk_a.name + ' is ' + \(Self.typeArticle)
                                + '. Blender cannot join it.')
+        if _bk_a.type in ('CURVES', 'POINTCLOUD') and not any(
+                _bk_o != _bk_a and _bk_o.type == _bk_a.type for _bk_o in bpy.context.selected_editable_objects):
+            raise RuntimeError('\(refusal)')
         """
-        op.refusal = "Join needs the active object and at least one other object of its type "
-            + "selected: select them, then the one to join into last."
+        op.refusal = refusal
         return op
     }
 
@@ -90,6 +95,20 @@ public extension LastOperator {
                                'objects, and no other object is selected. Select the children, '
                                'then the parent last.')
         """
+        return op
+    }
+
+    /// Ctrl+P's row for hair with a mesh active, `curves.surface_set`: the
+    /// selected hair goes onto the active mesh — each root to the nearest
+    /// point of it — which becomes its surface and its parent, and a Surface
+    /// Deform modifier moves the hair as the mesh deforms.
+    static let attachCurvesLabel = "Object (Attach Curves to Surface)"
+
+    static func attachCurvesToSurface() -> LastOperator {
+        var op = LastOperator(name: "Set Curves Surface Object", call: "bpy.ops.curves.surface_set",
+                              parameters: [], restoration: .throughBlenderUndo)
+        op.beforehand = "import _blenderkit_objectops as _bk_ops\n_bk_said = _bk_ops.attach(_bk_prev_mode)"
+        op.afterward = "_bk_ops.say(_bk_said)"
         return op
     }
 
@@ -195,11 +214,22 @@ public extension LastOperator {
         return op
     }
 
-    /// Object ▸ Convert's two targets that matter to a mesh modeller.
+    /// Object ▸ Convert's targets, in the order Blender's menu draws them
+    /// (`convert_target_itemf`). Its Particle System row, drawn for hair, is
+    /// left out: the app does not draw particle hair.
     enum ConvertTarget: String, CaseIterable, Sendable {
-        case mesh = "MESH", curve = "CURVE"
+        case mesh = "MESH", curve = "CURVE", curves = "CURVES"
+        case pointCloud = "POINTCLOUD", greasePencil = "GREASEPENCIL"
 
-        public var label: String { self == .mesh ? "Mesh" : "Curve" }
+        public var label: String {
+            switch self {
+            case .mesh:         return "Mesh"
+            case .curve:        return "Curve"
+            case .curves:       return "Curves"
+            case .pointCloud:   return "Point Cloud"
+            case .greasePencil: return "Grease Pencil"
+            }
+        }
 
         /// What Blender turns into this target, measured in 5.2.1 one type at
         /// a time. To a mesh: meshes (their modifiers applied — a cube under a
@@ -207,17 +237,25 @@ public extension LastOperator {
         /// surfaces, text, metaballs, hair curves, point clouds and grease
         /// pencil; empties, lights, cameras and lattices answer "None of the
         /// objects are compatible" and FINISHED. To a curve: text, and a
-        /// mesh's loose edges — see `Convert`'s lead.
+        /// mesh's loose edges — see `Convert`'s lead. To curves, which are
+        /// hair: curves, text, grease pencil, and a mesh whose Geometry Nodes
+        /// make some. Hair takes every target, and comes out hair curves with
+        /// its modifiers applied from Curve, Curves and Point Cloud alike.
         public var types: [String] {
             switch self {
             case .mesh:  return ["MESH", "CURVE", "SURFACE", "FONT", "META", "CURVES", "POINTCLOUD", "GREASEPENCIL"]
-            case .curve: return ["FONT", "MESH"]
+            case .curve: return ["FONT", "MESH", "CURVES"]
+            case .curves: return ["CURVE", "FONT", "GREASEPENCIL", "MESH", "CURVES"]
+            case .pointCloud: return ["MESH", "CURVES"]
+            case .greasePencil: return ["MESH", "CURVE", "SURFACE", "FONT", "CURVES"]
             }
         }
     }
 
-    /// Object ▸ Convert ▸ Mesh or Curve, with Keep Original, its panel's
-    /// switch (a converted copy beside the original, selected and active).
+    /// Object ▸ Convert ▸ `target`, with Keep Original, its panel's switch (a
+    /// converted copy beside the original, selected and active), and the
+    /// fields the panel adds for a Mesh and a Grease Pencil
+    /// (`object_convert_ui`).
     ///
     /// Refused first when Blender would convert nothing and say so only in a
     /// report a bpy module prints: nothing selected ("No editable objects to
@@ -226,15 +264,26 @@ public extension LastOperator {
     /// of the mesh with its modifiers: measured, a cube stayed a mesh and a
     /// FINISHED came back; a cube with one loose edge became a curve of that
     /// one edge, its faces gone; a circle under Solidify two 32-point curves.
-    /// So a mesh counts for Curve only when its evaluated mesh has one.
+    /// So a mesh counts for Curve only when its evaluated mesh has one. The
+    /// other targets are checked, and a mesh of hair priced, in
+    /// `_blenderkit_objectops`.
     static func convert(to target: ConvertTarget) -> LastOperator {
-        var op = LastOperator(
-            name: "Convert To", call: "bpy.ops.object.convert",
-            parameters: [Parameter(key: "keep_original", label: "Keep Original",
-                                   kind: .literal([Parameter.Option("False", "Off"),
-                                                   Parameter.Option("True", "On")]),
-                                   value: 0, softMin: 0, softMax: 1, step: 0.02)],
-            restoration: .throughBlenderUndo)
+        let switches = [Parameter.Option("False", "Off"), Parameter.Option("True", "On")]
+        var fields = [Parameter(key: "keep_original", label: "Keep Original", kind: .literal(switches),
+                                value: 0, softMin: 0, softMax: 1, step: 0.02)]
+        if target == .mesh {
+            fields.append(Parameter(key: "merge_customdata", label: "Merge UVs", kind: .literal(switches),
+                                    value: 1, softMin: 0, softMax: 1, step: 0.02))
+        } else if target == .greasePencil {
+            fields += [Parameter(key: "thickness", label: "Thickness", kind: .integer, value: 5,
+                                 softMin: 1, softMax: 100, step: 0.1),
+                       Parameter(key: "offset", label: "Stroke Offset", kind: .float, value: 0.01,
+                                 softMin: 0, softMax: 100, step: 0.001),
+                       Parameter(key: "faces", label: "Export Faces", kind: .literal(switches),
+                                 value: 1, softMin: 0, softMax: 1, step: 0.02)]
+        }
+        var op = LastOperator(name: "Convert To", call: "bpy.ops.object.convert", parameters: fields,
+                              restoration: .throughBlenderUndo)
         op.fixedArguments = ["target='\(target.rawValue)'"]
         let types = target.types.map { "'\($0)'" }.joined(separator: ", ")
         let what = "Convert to \(target.label)"
@@ -264,7 +313,7 @@ public extension LastOperator {
                 _bk_m.loops.foreach_get('edge_index', _bk_used)
                 return len(set(_bk_used)) < len(_bk_m.edges)
 
-            if not any(_bk_o.type == 'FONT' or (_bk_o.type == 'MESH' and _bk_has_loose_edge(_bk_o))
+            if not any(_bk_o.type in ('FONT', 'CURVES') or (_bk_o.type == 'MESH' and _bk_has_loose_edge(_bk_o))
                        for _bk_o in _bk_sel):
                 if _bk_sel[0].type == 'MESH':
                     raise RuntimeError('\(what) makes curves from text and from a mesh\\'s loose edges, '
@@ -274,8 +323,14 @@ public extension LastOperator {
                                    + _bk_sel[0].name + ' is ' + \(Self.typeArticle.replacingOccurrences(of: "_bk_a", with: "_bk_sel[0]"))
                                    + '. Blender converts nothing here.')
             """
+        case .curves, .pointCloud, .greasePencil:
+            break
         }
         op.lead = lead
+        if target != .mesh {
+            op.beforehand = "import _blenderkit_objectops as _bk_ops\n_bk_said = _bk_ops.convert('\(target.rawValue)')"
+            op.afterward = "_bk_ops.say(_bk_said)"
+        }
         // It answers CANCELLED only when nothing selected is editable, which
         // the lead has already refused; kept for a selection Python sees and
         // the operator does not.
@@ -381,19 +436,27 @@ public struct ObjectRelationState: Equatable, Sendable {
     public let hasActive: Bool
     /// Something selected has a parent, which Clear Parent needs.
     public let selectionHasParent: Bool
+    /// Blender's type of the active object, and of everything selected.
+    public let activeType: String?
+    public let selectedTypes: Set<String>
 
-    public init(available: Bool, selected: Int, hasActive: Bool, selectionHasParent: Bool) {
+    public init(available: Bool, selected: Int, hasActive: Bool, selectionHasParent: Bool,
+                activeType: String? = nil, selectedTypes: Set<String> = []) {
         self.available = available
         self.selected = selected
         self.hasActive = hasActive
         self.selectionHasParent = selectionHasParent
+        self.activeType = activeType
+        self.selectedTypes = selectedTypes
     }
 
     public init(scene: BKScene, editing: Bool, isRunning: Bool) {
         let chosen = scene.objects.filter { scene.selection.contains($0.id) }
         self.init(available: !editing && !isRunning, selected: chosen.count,
                   hasActive: scene.active != nil,
-                  selectionHasParent: chosen.contains { $0.parentName != nil })
+                  selectionHasParent: chosen.contains { $0.parentName != nil },
+                  activeType: scene.active?.blenderType,
+                  selectedTypes: Set(chosen.map(\.blenderType)))
     }
 
     public var canDuplicate: Bool { available && selected > 0 }
@@ -402,4 +465,36 @@ public struct ObjectRelationState: Equatable, Sendable {
     public var canParent: Bool { available && hasActive && selected > 1 }
     public var canClearParent: Bool { available && selectionHasParent }
     public var canConvert: Bool { available && selected > 0 }
+    /// Empty Hair and Fur, which grow on the active mesh.
+    public var canGrowHair: Bool { available && activeType == "MESH" }
+    /// Whether Set Parent To has its row for hair: Blender draws it with a
+    /// mesh active and hair selected, and leaves it out otherwise.
+    public var offersAttachCurves: Bool { activeType == "MESH" && selectedTypes.contains("CURVES") }
+    /// Whether something selected takes Shade Smooth and Shade Flat. Blender
+    /// draws the rows for hair too, where they do nothing.
+    public var canShade: Bool { !selectedTypes.isDisjoint(with: Self.shadedTypes) }
+    /// Meshes, and what Blender keeps in `bpy.data.curves`.
+    static let shadedTypes: Set<String> = ["MESH", "CURVE", "SURFACE", "FONT"]
+
+    /// Whether Quick Effects may run: Quick Fur on the active mesh, the other
+    /// two on every selected one.
+    public func offers(_ effect: QuickEffect) -> Bool {
+        available && selectedTypes.contains("MESH") && (effect != .fur || activeType == "MESH")
+    }
+}
+
+public extension Bpy {
+    /// What Shade Smooth or Shade Flat refuses first, for `run`'s `setup:`.
+    static func shadeGuard(smooth: Bool) -> String {
+        "import _blenderkit_objectops\n_blenderkit_objectops.shade("
+            + quote(smooth ? UndoStep.shadeSmooth : UndoStep.shadeFlat) + ")"
+    }
+
+    /// What Set Origin's `choice` refuses first: a selection it moves nothing
+    /// of, hair with no hairs, and for the two Center of Mass rows objects with
+    /// no faces.
+    static func originGuard(_ choice: OriginChoice) -> String {
+        originReach.guardPython
+            + "\nimport _blenderkit_objectops\n_blenderkit_objectops.origin(\(quote(choice.type.rawValue)))"
+    }
 }

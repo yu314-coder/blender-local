@@ -301,7 +301,7 @@ struct PopupMenuOverlay: View {
         .fixedSize(horizontal: true, vertical: false)
         .background(BTheme.menuBack.opacity(0.97))
         .clipShape(RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.white.opacity(0.09), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(BTheme.text.opacity(0.09), lineWidth: 1))
         .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
         .background(GeometryReader { geo in
             Color.clear
@@ -318,7 +318,7 @@ struct PopupMenuOverlay: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { i, item in
                 switch item.kind {
                 case .separator:
-                    Rectangle().fill(Color.white.opacity(0.08)).frame(height: 1).padding(.vertical, 3)
+                    Rectangle().fill(BTheme.text.opacity(0.08)).frame(height: 1).padding(.vertical, 3)
                 case .heading:
                     HStack(spacing: 6) {
                         if let icon = item.icon { Image(systemName: icon).frame(width: 16) }
@@ -331,7 +331,7 @@ struct PopupMenuOverlay: View {
                 case .columns(let columns):
                     HStack(alignment: .top, spacing: 0) {
                         ForEach(Array(columns.enumerated()), id: \.offset) { c, rows in
-                            if c > 0 { Rectangle().fill(Color.white.opacity(0.08)).frame(width: 1) }
+                            if c > 0 { Rectangle().fill(BTheme.text.opacity(0.08)).frame(width: 1) }
                             column(rows, panel: panel, offset: offset + (i + 1) * 1000 + c * 100)
                         }
                     }

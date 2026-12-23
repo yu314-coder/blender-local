@@ -8,6 +8,10 @@
   A Blender-style 3D app for iPad (and iPhone), built on the real Blender: the <code>bpy</code> module, bundled inside the app.
 </p>
 
+<p align="center">
+  <a href="https://apps.apple.com/app/blender-local/id6806630544">Blender Local on the App Store</a>
+</p>
+
 ---
 
 Blender Local bundles Blender's own `bpy`, cross-compiled for iOS arm64 in
@@ -53,11 +57,19 @@ stand-in plays Blender's part for UI testing. Device and Mac
 
 ## What it does
 
-**Help**: the ? in the top bar opens a menu: Tour of the Screen (a tour that
+**Help**: the ? in the top bar opens a menu: How Do I… (short steps for
+common tasks, with a search), Tour of the Screen (a tour that
 lights each part of the screen and says how to use it; it opens by itself the
-first time), Send Feedback (an email with the app's version and the device
-below the message) and Report a Bug (this repository's issues). Preferences
-has the same three under Feedback.
+first time), What's New (a card for each feature of the last update), Send
+Feedback (an email with the app's version and the device below the message),
+Report a Bug (this repository's issues) and Join the Discord Server.
+Preferences has the last three under Feedback.
+
+**Tabs**: Layout has the 3D Viewport with the Outliner and Properties. UV
+Editing puts the UV Editor beside the view; Shading puts the Shader Editor
+under it, Animation the Dope Sheet or the Graph Editor, and Geometry Nodes the
+Geometry Node Editor. It is the same view in each, so your place in the scene
+stays. Scripting is for Python.
 
 **New files**: File ▸ New has Blender's General, 2D Animation and
 Storyboarding (Blender's own application templates and their startup files),
@@ -71,8 +83,19 @@ Properties open as a drawer over the 3D View instead of taking a column of it,
 and the top bar is tightened to fit.
 
 **Layout** (the 3D Viewport)
-- Add meshes, curves, lattices, Grease Pencil, empties, cameras, lights and text.
+- Add meshes, curves, hair, lattices, armatures, Grease Pencil, empties, cameras,
+  lights and text.
+- Zoom in as close as Blender does, to 1 mm, to see and select very small parts.
+- Split the view in two, or Toggle Quad View.
 - Select by tap, Box, Circle or Lasso, or from the Select menu and the Outliner.
+- Drag in the Outliner: onto a collection to move there, onto an object to
+  parent.
+- The Edit menu's Undo History, Repeat Last and Batch Rename; File ▸ External
+  Data finds missing files and packs or unpacks them, Clean Up purges unused
+  data, and Save Startup File keeps your own starting scene.
+- Motion Paths, Light Linking and Shadow Linking, in Object Properties.
+- The Measure and Annotate tools, and lengths shown and typed in the scene's
+  Units.
 - Move, Rotate and Scale with a gizmo, with snapping, proportional editing,
   pivots and the 3D cursor.
 - Blender's G, R and S: the selection follows the pointer (or a finger's drag)
@@ -108,20 +131,39 @@ and the top bar is tightened to fit.
   Fill (Alt+F), Grid Fill, Triangulate Faces (Ctrl+T, Shift+Ctrl+T), Normals,
   Ctrl+G's Vertex Groups, and Adjust Last Operation for the last step.
 - X, Y, Z and Topology Mirror editing.
-- Curves' and lattices' control points.
+- Curves' and lattices' control points, and armatures' bones.
+- What modifiers make, shown as you edit (each modifier's Show in Edit Mode).
 - Vertex groups and shape keys.
 
 **Modifiers** show every modifier Blender holds, in Blender's order, with
-Apply and reordering. These have their own rows:
+Apply and reordering. Add Modifier is Blender's menu, with a search. These have
+their own rows:
+- **Edit:** Data Transfer.
 - **Generate:** Subdivision Surface, Multiresolution, Mirror, Array, Bevel,
-  Boolean, Solidify, Screw, Weld, Triangulate, Decimate, Remesh, Edge Split and
-  Geometry Nodes.
-- **Deform:** Smooth, Laplacian Smooth, Corrective Smooth, Cast, Simple Deform,
-  Displace, Wave, Shrinkwrap and Lattice.
-- **Normals:** Weighted Normal.
+  Boolean, Solidify, Screw, Skin, Weld, Wireframe, Triangulate, Decimate, Remesh,
+  Edge Split, Mask, Build and Geometry Nodes.
+- **Deform:** Armature, Hook, Curve, Lattice, Mesh Deform, Surface Deform,
+  Shrinkwrap, Smooth, Laplacian Smooth, Corrective Smooth, Cast, Simple Deform,
+  Displace and Wave.
+- **Normals:** Normal Edit and Weighted Normal.
 
-Everything else can be edited through the Data API browser. A vertex budget keeps a
-subdivision or remesh from running the device out of memory.
+The settings of the others are in the Data API browser, which their rows open.
+A vertex budget keeps a subdivision or remesh from running the device out of
+memory.
+
+**Geometry Nodes**: New gives the active object a node group. Add nodes from
+Blender's Add menu or its search and drag between sockets to connect them; the
+3D Viewport shows the result, and the group's inputs are in Modifier Properties.
+
+**Physics**: Physics Properties has Blender's simulations, with its settings:
+Cloth, Soft Body, Fluid, Rigid Body and Rigid Body Constraint, Collision, Force
+Field and Dynamic Paint. They run as the animation plays, and the 3D Viewport
+draws smoke.
+
+**Armatures**: extrude bones in Edit Mode, parent a mesh to them With Automatic
+Weights, and pose them in Pose Mode. Bones have collections and constraints,
+Inverse Kinematics and Spline IK among them, and objects have Blender's Object
+Constraints.
 
 **Sculpt Mode** uses Blender's Essentials brushes, with Dynamic Topology, Voxel
 Remesh, Multiresolution, masks, face sets and symmetry.
@@ -135,17 +177,41 @@ Pencil active it adds a Blank one), or Add ▸ Grease Pencil (Blank, Stroke,
 Monkey); then draw with a finger or Apple Pencil, with pressure, the Essentials draw brushes
 and Erase (Dissolve, Point, Stroke). Layers, materials, Additive Drawing,
 keyframes per layer and Onion Skinning make it a 2D animation tool; the 3D
-Viewport draws strokes and fills as Blender does.
+Viewport draws strokes and fills as Blender does. Edit Mode changes strokes
+point by point, and Sculpt Mode has Blender's brushes for them: Smooth,
+Thickness, Strength, Randomize, Grab, Pull, Twist, Pinch and Clone.
+
+**Fur and hair**: Object ▸ Quick Effects ▸ Quick Fur covers a mesh in fur, with
+Density, Length and Hair Radius; Add ▸ Curve ▸ Empty Hair starts bare. Sculpt
+Mode has Blender's hair brushes (Add, Comb, Delete, Density, Grow/Shrink, Pinch,
+Puff, Pull Tips, Select, Slide, Smooth), Add Modifier ▸ Hair has Blender's hair
+node groups (curls, braids, clumps, frizz, trim), and Cycles and EEVEE render it.
 
 **Materials**: Blender's Material Properties — material slots (Assign, Select
 and Deselect in Edit Mode), browsing, New, the shared material's user count,
 the Surface shader with every input of its node, Settings and Viewport Display.
-The 3D Viewport colours each face by its material slot.
+The 3D Viewport colours each face by its material slot. The Shader Editor edits
+the nodes of a material or of the World, and File ▸ Import ▸ PBR Textures as
+Material builds a material from a set of images.
+
+**UV Editing**: Blender's UV Editor. Select, move, rotate, scale, pin, align,
+merge and snap UVs; Unwrap (Angle Based, Conformal, Minimum Stretch), Smart UV
+Project, Cube, Cylinder and Sphere Projection, Lightmap Pack, Follow Active
+Quads, seams, Pack Islands and Minimize Stretch.
+
+**Texture baking**: Render Properties ▸ Bake, with Cycles, bakes light, normals,
+ambient occlusion or color into an image saved in the .blend file.
 
 **Animation**: keyframes and the Timeline, as an editor. Select keys by tap or
 box, move them (G or a drag), scale, duplicate, copy and paste, delete; set
 Interpolation Mode (T), Easing (Ctrl+E), Keyframe Type (R) and Handle Type (V);
-markers (M, F2, drag); Use Timecode; zoom and pan.
+markers (M, F2, drag); Use Timecode; zoom and pan. The Dope Sheet lists
+F-Curves and the layers of Grease Pencil drawings alike, and the Graph Editor
+draws the curves with their handles.
+
+**Video Sequencer**: movies, images and sound as strips on channels, with
+Split, trimming, effect strips, transitions and fades, and a preview of the
+frame. It opens from the … menu.
 
 **Rendering**: Render Image (F12) and Render Animation (Ctrl+F12) with Cycles on
 the Metal GPU, EEVEE or Workbench — the animation as an MP4 (H.264 or HEVC) or
@@ -153,23 +219,26 @@ numbered frames, with progress, Cancel and playback in the app. The Render,
 Output and World tabs hold Blender's settings: samples, denoising, film, color
 management, resolution, frame rate, frame range and file format.
 The Image Editor shows Blender's render stats over the image (Frame, Time,
-Remaining, Mem and Peak, Sample) and keeps earlier renders in Slots.
+Remaining, Mem and Peak, Sample) and keeps earlier renders in Slots. On
+iPadOS 26 a render goes on when you leave the app.
 
 **Memory**: a graph of the app's memory over the last minute sits on the top
 bar; tap it for Now, Peak and the iPad's limit. Cycles on the GPU sizes itself
 to that limit and takes more only when a scene needs it, and the denoiser works
 in tiles, so a render that would not fit says so instead of closing the app.
 
+**Themes**: Blender Dark and Blender Light, in Preferences ▸ Themes.
+
 **Languages**: English, Simplified and Traditional Chinese, Japanese, Korean,
-Spanish, French, German, Russian and Brazilian Portuguese, chosen in Preferences ▸ Translation ▸
-Language as in Blender (Automatic follows the iPad, or the language set for the
-app in Settings). Every Blender term comes from Blender's own translation for
-that language, so menus read as Blender's do; the app's own text is translated
-alongside (`l10n/`, see `l10n/TRANSLATING.md`). Names of objects and other data
-stay as they are, as Blender keeps them.
+Spanish, French, German, Russian and Brazilian Portuguese, chosen in
+Preferences ▸ Translation ▸ Language as in Blender (Automatic follows the iPad,
+or the language set for the app in Settings). Every Blender term comes from
+Blender's own translation for that language, so menus read as Blender's do; the
+app's own text is translated alongside (`l10n/`, see `l10n/TRANSLATING.md`).
+Names of objects and other data stay as they are, as Blender keeps them.
+Brazilian Portuguese is thanks to [danihmorais](https://github.com/danihmorais).
 
 **More**
-- UV editing: unwrap, Smart UV Project, seams and packing.
 - Texture paint.
 - Camera and light panels.
 
@@ -182,9 +251,9 @@ stay as they are, as Blender keeps them.
 - A Python console and the app's shell commands.
 
 **Files**
-- `.blend` save and open.
+- `.blend` save and open, Link and Append, and an Asset Browser.
 - Save Image and Save Video put a render in Photos (the app asks first).
-- Import and export of glTF, OBJ, USD, STL, PLY, FBX and Alembic.
+- Import and export of glTF, OBJ, USD, STL, PLY, FBX, Alembic and VRM.
 - The app's Documents folder appears in the Files app.
 
 ## Release checks

@@ -27,17 +27,27 @@ struct MaterialPatternFeeder: View {
                      refresh: feed)
             .onDisappear {
                 Self.wanting.remove(view)
-                if Self.wanting.isEmpty { MaterialVolumes.keepOnly([]) }
+                if Self.wanting.isEmpty { MaterialVolumes.keepOnly([]); WorldEnvironment.set(path: nil, strength: 1) }
             }
+    }
+
+    /// The World's Environment Texture, when it has one, lights Material
+    /// Preview in place of the studio lights.
+    private func feedEnvironment(_ bridge: BpyBridge) {
+        struct State: Decodable { var path: String?; var strength: Double? }
+        let text = bridge.capture("import _blenderkit_library\nprint(_blenderkit_library.environment_state())")
+        let state = LibraryFiles.decode(State?.self, from: text) ?? nil
+        WorldEnvironment.set(path: state?.path, strength: Float(state?.strength ?? 1))
     }
 
     private func feed() {
         if on { Self.wanting.insert(view) } else { Self.wanting.remove(view) }
         guard on else {
-            if Self.wanting.isEmpty { MaterialVolumes.keepOnly([]) }
+            if Self.wanting.isEmpty { MaterialVolumes.keepOnly([]); WorldEnvironment.set(path: nil, strength: 1) }
             return
         }
         guard let bridge, session.usesRealBlender, !session.isRunning else { return }
+        feedEnvironment(bridge)
         let wanted = MaterialVolumes.wanted(in: scene.objects)
         MaterialVolumes.keepOnly(wanted.named)
         guard !wanted.missing.isEmpty else { return }

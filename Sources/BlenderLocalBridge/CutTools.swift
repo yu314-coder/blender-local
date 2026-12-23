@@ -412,12 +412,7 @@ public struct KnifeView: Sendable {
     /// `ViewportCamera.ray(atNDC:)` makes it.
     public func ray(at s: SIMD2<Float>) -> (origin: SIMD3<Float>, direction: SIMD3<Float>) {
         let ndc = SIMD2(s.x / size.x * 2 - 1, 1 - s.y / size.y * 2)
-        let inverse = viewProjection.inverse
-        let near = inverse * SIMD4(ndc.x, ndc.y, 0, 1)
-        let far = inverse * SIMD4(ndc.x, ndc.y, 1, 1)
-        let o = SIMD3(near.x, near.y, near.z) / near.w
-        let f = SIMD3(far.x, far.y, far.z) / far.w
-        return (o, simd_normalize(f - o))
+        return viewProjection.sightLine(atNDC: ndc) ?? (.zero, SIMD3(0, 0, -1))
     }
 }
 

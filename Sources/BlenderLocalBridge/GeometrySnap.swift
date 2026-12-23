@@ -98,12 +98,10 @@ public enum GeometrySnap {
     public struct View: Sendable {
         public let viewProjection: simd_float4x4
         public let size: SIMD2<Float>
-        let inverse: simd_float4x4
 
         public init(viewProjection: simd_float4x4, size: SIMD2<Float>) {
             self.viewProjection = viewProjection
             self.size = size
-            self.inverse = viewProjection.inverse
         }
 
         public func project(_ p: SIMD3<Float>) -> SIMD2<Float>? {
@@ -117,13 +115,7 @@ public enum GeometrySnap {
         public func ray(_ pointer: SIMD2<Float>) -> (origin: SIMD3<Float>, direction: SIMD3<Float>)? {
             guard size.x > 0, size.y > 0 else { return nil }
             let ndc = SIMD2<Float>(pointer.x / size.x * 2 - 1, 1 - pointer.y / size.y * 2)
-            let near = inverse * SIMD4(ndc.x, ndc.y, 0, 1)
-            let far = inverse * SIMD4(ndc.x, ndc.y, 1, 1)
-            guard abs(near.w) > 1e-6, abs(far.w) > 1e-6 else { return nil }
-            let o = near.xyz / near.w
-            let d = far.xyz / far.w - o
-            guard length_squared(d) > 0 else { return nil }
-            return (o, normalize(d))
+            return viewProjection.sightLine(atNDC: ndc)
         }
     }
 

@@ -667,11 +667,33 @@ public enum PointsBpy {
         /// call is refused only on the same condition, so a refusal is never
         /// said over a change Blender made, which would then have no undo step.
         public var changesPoints = false
+        /// A context manager the call runs inside (`with <within>:`), for an
+        /// operator whose poll asks for a 3D View region.
+        public var within: String?
+        /// Told by the active object's drawings (`_blenderkit_gpencil.fingerprint`)
+        /// instead of the points being edited: a row of Draw Mode's menus,
+        /// which every Grease Pencil mode has.
+        public var onDrawings = false
+        /// Which layers a drawings row works on, for the reason it changed
+        /// nothing (`_blenderkit_gpencil.unchanged`); nil keeps `refusal`.
+        public var layers: Layers?
+
+        /// What a Grease Pencil operator works on, and what it passes over.
+        public struct Layers: Equatable, Sendable {
+            public var every: Bool
+            /// "lock" and "hide", a layer group's too.
+            public var skips: [String]
+            /// The operator's poll asks for an active layer.
+            public var needsActive = false
+        }
 
         public init(label: String, python: String, undo: String, refusal: String,
-                    needsSelection: Bool = true, changesPoints: Bool = false) {
+                    needsSelection: Bool = true, changesPoints: Bool = false, within: String? = nil,
+                    onDrawings: Bool = false, layers: Layers? = nil) {
+            self.layers = layers
             self.label = label; self.python = python; self.undo = undo; self.refusal = refusal
-            self.needsSelection = needsSelection; self.changesPoints = changesPoints
+            self.needsSelection = needsSelection; self.changesPoints = changesPoints; self.within = within
+            self.onDrawings = onDrawings
         }
 
         /// What runs: `python`, held to its preconditions, a CANCELLED and a
@@ -682,16 +704,36 @@ public enum PointsBpy {
         /// (measured in 5.2.1), and held to the count it said "Delete
         /// Segments needs two neighbouring points selected" over the opened
         /// curve, with no undo step for it.
+        /// Stands in `within` for the camera and size of the 3D View on
+        /// screen, which only the caller knows: `executed(camera:…)` fills it.
+        public static let onScreenView = "__BK_ON_SCREEN_VIEW__"
+        public var needsOnScreenView: Bool { within?.contains(Self.onScreenView) ?? false }
+
+        /// The command with the view on screen given to a row that works along it.
+        public func aimed(camera: SculptCamera, viewWidth: Float, viewHeight: Float) -> Command {
+            var copy = self
+            copy.within = within?.replacingOccurrences(
+                of: Self.onScreenView,
+                with: camera.python + String(format: ", (%.3f, %.3f)", viewWidth, viewHeight))
+            return copy
+        }
+
         public var executed: String {
             let refusal = Bpy.quote(self.refusal)
-            var lines = [PointsBpy.module,
+            let fingerprint = onDrawings ? "_blenderkit_gpencil.fingerprint()" : "_bk_pts.fingerprint()"
+            var lines = [onDrawings ? "import _blenderkit_gpencil" : PointsBpy.module,
+                         layers?.needsActive == true ? "_blenderkit_gpencil.require_active_layer()" : "",
                          needsSelection ? "_bk_before = _bk_pts.require_selection(\(refusal))"
-                                        : "_bk_before = _bk_pts.fingerprint()",
-                         "_bk_result = \(python)"]
+                                        : "_bk_before = \(fingerprint)",
+                         within.map { "import _blenderkit_context, _blenderkit_sculpt\nwith \($0):\n    _bk_result = \(python)" }
+                            ?? "_bk_result = \(python)"]
             let cancelled = changesPoints ? "" : "'CANCELLED' in _bk_result and "
-            lines += ["if \(cancelled)_bk_pts.fingerprint() == _bk_before:",
-                      "    raise RuntimeError(\(refusal))"]
-            return lines.joined(separator: "\n")
+            let reason = layers.map {
+                "_blenderkit_gpencil.unchanged(\(refusal), every=\($0.every ? "True" : "False"), "
+                    + "skips=[\($0.skips.map(Bpy.quote).joined(separator: ", "))])"
+            } ?? refusal
+            lines += ["if \(cancelled)\(fingerprint) == _bk_before:", "    raise RuntimeError(\(reason))"]
+            return lines.filter { !$0.isEmpty }.joined(separator: "\n")
         }
     }
 
@@ -739,6 +781,363 @@ public enum PointsBpy {
     public static let switchDirection = Command(
         label: "Switch Direction", python: "bpy.ops.curve.switch_direction()",
         undo: "Switch Direction", refusal: "Switch Direction needs a selected point")
+
+    // Blender's Select menu in a curve's Edit Mode (`VIEW3D_MT_select_edit_curve`),
+    // the rows that need no pointer; nil is a separator.
+    public static let curveSelectRows: [(label: String, python: String, undo: String)?] = [
+        ("Select Random", "bpy.ops.curve.select_random()", "Select Random"),
+        ("Checker Deselect", "bpy.ops.curve.select_nth()", "Checker Deselect"),
+        nil,
+        ("More", "bpy.ops.curve.select_more()", "Select More"),
+        ("Less", "bpy.ops.curve.select_less()", "Select Less"),
+        nil,
+        ("Select Linked", "bpy.ops.curve.select_linked()", "Select Linked All"),
+    ]
+
+    /// Select ▸ Select Similar's types (`curve.select_similar`).
+    public static let curveSelectSimilar: [(label: String, python: String, undo: String)] =
+        [("TYPE", "Type"), ("RADIUS", "Radius"), ("WEIGHT", "Weight"), ("DIRECTION", "Direction")].map {
+            ($0.1, "bpy.ops.curve.select_similar(type='\($0.0)')", "Select Similar")
+        }
+
+    public static let curveSelectEnds: [(label: String, python: String, undo: String)] = [
+        ("(De)select First", "bpy.ops.curve.de_select_first()", "(De)select First"),
+        ("(De)select Last", "bpy.ops.curve.de_select_last()", "(De)select Last"),
+        ("Select Next", "bpy.ops.curve.select_next()", "Select Next"),
+        ("Select Previous", "bpy.ops.curve.select_previous()", "Select Previous"),
+    ]
+
+    /// Control Points ▸ rows (`VIEW3D_MT_edit_curve_ctrlpoints`); nil is a
+    /// separator. Tilt itself is a drag in Blender (Ctrl T) and is set per
+    /// point in the Item panel here.
+    public static let curveControlPointRows: [Command?] = [
+        Command(label: "Make Segment", python: "bpy.ops.curve.make_segment()", undo: "Make Segment",
+                refusal: "Make Segment needs the end points of two splines, or both ends of one, selected",
+                changesPoints: true),
+        nil,
+        Command(label: "Clear Tilt", python: "bpy.ops.curve.tilt_clear()", undo: "Clear Tilt",
+                refusal: "Clear Tilt needs a selected point"),
+        Command(label: "Recalculate Handles", python: "bpy.ops.curve.normals_make_consistent()",
+                undo: "Recalculate Handles", refusal: "Recalculate Handles works on selected Bézier points"),
+        nil,
+        Command(label: "Smooth", python: "bpy.ops.curve.smooth()", undo: "Smooth",
+                refusal: "Smooth needs selected points between two others"),
+        Command(label: "Smooth Curve Tilt", python: "bpy.ops.curve.smooth_tilt()", undo: "Smooth Curve Tilt",
+                refusal: "Smooth Curve Tilt needs selected points"),
+        Command(label: "Smooth Curve Radius", python: "bpy.ops.curve.smooth_radius()", undo: "Smooth Curve Radius",
+                refusal: "Smooth Curve Radius needs selected points"),
+        Command(label: "Smooth Curve Weight", python: "bpy.ops.curve.smooth_weight()", undo: "Smooth Curve Weight",
+                refusal: "Smooth Curve Weight needs selected points"),
+    ]
+
+    /// Curve ▸ Set Spline Type (`curve.spline_type_set`).
+    public static func splineType(_ identifier: String, _ label: String) -> Command {
+        Command(label: label, python: "bpy.ops.curve.spline_type_set(type='\(identifier)')",
+                undo: "Set Spline Type", refusal: "Set Spline Type needs a selected point", changesPoints: true)
+    }
+    public static let splineTypes: [(identifier: String, label: String)] =
+        [("POLY", "Poly"), ("BEZIER", "Bézier"), ("NURBS", "NURBS")]
+
+    /// Curve ▸ Clean Up ▸ Decimate Curve, at a Ratio (Blender's is a field in
+    /// its redo panel; 1.0, its default, removes nothing).
+    public static func decimate(ratio: Double) -> Command {
+        Command(label: "\(Int((ratio * 100).rounded()))%",
+                python: String(format: "bpy.ops.curve.decimate(ratio=%.2f)", ratio), undo: "Decimate Curve",
+                refusal: "Decimate Curve needs a run of selected Bézier points to thin", changesPoints: true)
+    }
+
+    public static let curveSplit = Command(label: "Split", python: "bpy.ops.curve.split()", undo: "Split",
+                                           refusal: "Split needs selected points", changesPoints: true)
+    public static let curveSeparate = Command(label: "Separate", python: "bpy.ops.curve.separate()", undo: "Separate",
+                                              refusal: "Separate needs selected points", changesPoints: true)
+    public static let curveDissolve = Command(label: "Dissolve Vertices", python: "bpy.ops.curve.dissolve_verts()",
+                                              undo: "Dissolve Vertices",
+                                              refusal: "Nothing is selected to dissolve", changesPoints: true)
+
+    // MARK: Grease Pencil's Edit Mode menus
+
+    /// A row of a Grease Pencil menu: a command, a submenu, or a separator.
+    public indirect enum PencilRow: Sendable {
+        case row(Command)
+        case menu(String, [PencilRow])
+        case separator
+
+        /// Every command under it, for a check to find one by its call.
+        public var commands: [Command] {
+            switch self {
+            case .row(let c): return [c]
+            case .menu(_, let rows): return rows.flatMap(\.commands)
+            case .separator: return []
+            }
+        }
+    }
+
+    private static func pencil(_ label: String, _ call: String, undo: String, needs: String? = "selected strokes",
+                               changes: Bool = false, inView: Bool = false) -> PencilRow {
+        .row(Command(label: label, python: "bpy.ops.grease_pencil." + call, undo: undo,
+                     refusal: needs.map { "\(undo) needs \($0)" } ?? "\(undo) had nothing to change",
+                     needsSelection: needs != nil, changesPoints: changes, within: view(call, undo, inView)))
+    }
+
+    /// The 3D View a call runs in: View and Surface project along it, and are
+    /// aimed as the one on screen first (`_blenderkit_sculpt.aimed_view`).
+    private static func view(_ call: String, _ undo: String, _ inView: Bool) -> String? {
+        if call.contains("'VIEW'") || call.contains("'SURFACE'") {
+            return "_blenderkit_sculpt.aimed_view(\(Bpy.quote(undo)), \(Command.onScreenView))"
+        }
+        return inView ? "_blenderkit_context.temp_override_view3d(\(Bpy.quote(undo)))" : nil
+    }
+
+    private static func choices(_ title: String, _ op: String, _ argument: String, undo: String,
+                                _ items: [(String, String)], needs: String? = "selected strokes",
+                                changes: Bool = false, inView: Bool = false) -> PencilRow {
+        .menu(title, items.map {
+            pencil($0.1, "\(op)(\(argument)='\($0.0)')", undo: undo, needs: needs, changes: changes, inView: inView)
+        })
+    }
+
+    /// A row that works on the active object's drawings, in any of its modes.
+    /// `refusal` is said when nothing changed, unless `on` finds that its
+    /// layers were passed over.
+    private static func drawing(_ label: String, _ call: String, undo: String, refusal: String,
+                                on layers: Command.Layers? = nil, inView: Bool = false) -> PencilRow {
+        .row(Command(label: label, python: "bpy.ops.grease_pencil." + call, undo: undo, refusal: refusal,
+                     needsSelection: false, changesPoints: !inView, within: view(call, undo, inView), onDrawings: true,
+                     layers: layers))
+    }
+
+    // What the operators pass over, by their C++ (grease_pencil_frames.cc,
+    // grease_pencil_edit.cc): some neither lock nor eye, some the lock alone.
+    private static let activeLayer = Command.Layers(every: false, skips: [])
+    private static let activeUnlocked = Command.Layers(every: false, skips: ["lock"])
+    private static let activeEditable = Command.Layers(every: false, skips: ["lock", "hide"])
+    private static let everyLayer = Command.Layers(every: true, skips: [])
+    private static let everyUnlocked = Command.Layers(every: true, skips: ["lock"])
+    private static let everyEditable = Command.Layers(every: true, skips: ["lock", "hide"])
+
+    /// Animation ▸ Insert Blank Keyframe (Active Layer), and Shift+I in every
+    /// Grease Pencil mode.
+    public static let insertBlankKeyframe = Command(
+        label: "Insert Blank Keyframe (Active Layer)", python: "bpy.ops.grease_pencil.insert_blank_frame(all_layers=False)",
+        undo: "Insert Blank Frame", refusal: "The active layer already has a keyframe on this frame",
+        needsSelection: false, changesPoints: true, onDrawings: true, layers: activeLayer)
+
+    /// The Animation menu (`VIEW3D_MT_edit_greasepencil_animation`), I in
+    /// every Grease Pencil mode.
+    public static let pencilAnimationRows: [PencilRow] = [
+        .row(insertBlankKeyframe),
+        drawing("Insert Blank Keyframe (All Layers)", "insert_blank_frame(all_layers=True)",
+                undo: "Insert Blank Frame", refusal: "Every layer already has a keyframe on this frame",
+                on: everyEditable),
+        .separator,
+        drawing("Duplicate Active Keyframe (Active Layer)", "frame_duplicate(all=False)",
+                undo: "Duplicate Active Frame(s)", refusal: "Duplicate needs a frame after the active layer's keyframe",
+                on: activeLayer),
+        drawing("Duplicate Active Keyframe (All Layers)", "frame_duplicate(all=True)",
+                undo: "Duplicate Active Frame(s)", refusal: "Duplicate needs a frame after the layers' keyframes",
+                on: everyLayer),
+        .separator,
+        drawing("Delete Active Keyframe (Active Layer)", "active_frame_delete(all=False)",
+                undo: "Delete Active Frame(s)", refusal: "The active layer has no keyframe here", on: activeUnlocked),
+        drawing("Delete Active Keyframe (All Layers)", "active_frame_delete(all=True)",
+                undo: "Delete Active Frame(s)", refusal: "No layer has a keyframe here", on: everyUnlocked),
+    ]
+
+    /// Alt+I in every Grease Pencil mode (`GREASE_PENCIL_MT_draw_delete`).
+    public static let pencilDeleteRows: [PencilRow] = [
+        drawing("Delete Active Keyframe (Active Layer)", "delete_frame(type='ACTIVE_FRAME')",
+                undo: "Delete Frame", refusal: "The active layer has no keyframe here", on: activeEditable),
+        drawing("Delete Active Keyframes (All Layers)", "delete_frame(type='ALL_FRAMES')",
+                undo: "Delete Frame", refusal: "No layer has a keyframe here", on: everyEditable),
+    ]
+
+    /// Show/Hide (`VIEW3D_MT_edit_greasepencil_showhide`), and H, Shift+H and
+    /// Alt+H in a Grease Pencil mode: it hides layers, not points.
+    public static func showHideLayers(_ what: Bpy.ShowHide) -> Command {
+        switch what {
+        case .reveal:
+            return Command(label: "Show All Layers", python: "bpy.ops.grease_pencil.layer_reveal()",
+                           undo: "Show All Layers", refusal: "No layer is hidden",
+                           needsSelection: false, changesPoints: true, onDrawings: true)
+        case .hideSelected:
+            return Command(label: "Hide Active Layer", python: "bpy.ops.grease_pencil.layer_hide(unselected=False)",
+                           undo: "Hide Layer(s)", refusal: "The active layer is already hidden",
+                           needsSelection: false, changesPoints: true, onDrawings: true)
+        case .hideUnselected:
+            return Command(label: "Hide Inactive Layers", python: "bpy.ops.grease_pencil.layer_hide(unselected=True)",
+                           undo: "Hide Layer(s)", refusal: "Every other layer is already hidden",
+                           needsSelection: false, changesPoints: true, onDrawings: true)
+        }
+    }
+
+    /// Draw Mode's Draw menu below Active Layer (`VIEW3D_MT_paint_grease_pencil`).
+    /// Its last row, Sample Color, waits for a click and is left out.
+    public static let pencilDrawRows: [PencilRow] = [
+        .menu("Animation", pencilAnimationRows),
+        drawing("Interpolate Sequence", "interpolate_sequence()", undo: "Interpolate Sequence",
+                refusal: "Interpolate Sequence needs a keyframe on or before this frame, one after it, and an empty frame between the two",
+                on: activeLayer),
+        .separator,
+        .menu("Show/Hide", [.row(showHideLayers(.reveal)), .separator,
+                            .row(showHideLayers(.hideSelected)), .row(showHideLayers(.hideUnselected))]),
+        .menu("Clean Up", [
+            drawing("Clean Loose Points", "clean_loose(limit=1)", undo: "Clean Loose Points",
+                    refusal: "There are no loose points on this frame",
+                    on: .init(every: true, skips: ["lock", "hide"], needsActive: true)),
+            drawing("Delete Duplicate Frames", "frame_clean_duplicate()", undo: "Delete Duplicate Frames",
+                    refusal: "No keyframe repeats the one before it", on: everyEditable),
+            .menu("Reproject Strokes", [("FRONT", "Front"), ("SIDE", "Side"), ("TOP", "Top"), ("VIEW", "View"),
+                                        ("SURFACE", "Surface"), ("CURSOR", "Cursor")].map {
+                drawing($0.1, "reproject(type='\($0.0)')", undo: "Reproject Strokes",
+                        refusal: "Reproject Strokes had nothing to change", inView: true)
+            }),
+            drawing("Remove Fill Guides", "remove_fill_guides()", undo: "Remove Fill Guides",
+                    refusal: "There are no fill guides on this frame"),
+        ]),
+    ]
+
+    /// What Blender's Grease Pencil menu has beyond Duplicate and Delete
+    /// (`VIEW3D_MT_edit_greasepencil`): Animation, Split, Copy and Paste,
+    /// Separate and Clean Up.
+    public static let pencilMenuRows: [PencilRow] = [
+        .menu("Animation", pencilAnimationRows),
+        .separator,
+        pencil("Split", "stroke_split()", undo: "Split stroke", needs: "some of a stroke's points selected", changes: true),
+        pencil("Copy", "copy()", undo: "Copy Strokes"),
+        pencil("Paste", "paste(type='ACTIVE')", undo: "Paste Strokes", needs: nil, changes: true),
+        pencil("Paste by Layer", "paste(type='LAYER')", undo: "Paste Strokes", needs: nil, changes: true),
+        .separator,
+        choices("Separate", "separate", "mode", undo: "Separate",
+                [("SELECTED", "Selection"), ("MATERIAL", "By Material"), ("LAYER", "By Layer")], changes: true),
+        .menu("Clean Up", [
+            pencil("Clean Loose Points", "clean_loose(limit=1)", undo: "Clean Loose Points", needs: nil, changes: true),
+            pencil("Delete Duplicate Frames", "frame_clean_duplicate()", undo: "Delete Duplicate Frames", needs: nil),
+            pencil("Merge by Distance", "stroke_merge_by_distance()", undo: "Merge by Distance",
+                   needs: "selected points closer than the Threshold", changes: true),
+            choices("Reproject Strokes", "reproject", "type", undo: "Reproject Strokes",
+                    [("FRONT", "Front"), ("SIDE", "Side"), ("TOP", "Top"), ("VIEW", "View"),
+                     ("SURFACE", "Surface"), ("CURSOR", "Cursor")], inView: true),
+            pencil("Remove Fill Guides", "remove_fill_guides()", undo: "Remove Fill Guides", needs: nil),
+        ]),
+    ]
+
+    /// The Stroke menu's rows after Switch Direction (`VIEW3D_MT_edit_greasepencil_stroke`).
+    /// Set Uniform Thickness, Set Uniform Opacity and Set Resolution take a
+    /// number in Blender's panel; here each offers a few.
+    public static let pencilStrokeRows: [PencilRow] = [
+        pencil("Subdivide and Smooth", "stroke_subdivide_smooth()", undo: "Subdivide and Smooth",
+               needs: "two neighbouring points selected", changes: true),
+        choices("Outline", "outline", "type", undo: "Outline",
+                [("VIEW", "View"), ("FRONT", "Front"), ("SIDE", "Side"), ("TOP", "Top"), ("CURSOR", "Cursor"),
+                 ("CAMERA", "Camera")], changes: true, inView: true),
+        choices("Join", "join_selection", "type", undo: "Join Selection",
+                [("JOINSTROKES", "Join Strokes"), ("SPLITCOPY", "Split and Copy"), ("SPLIT", "Split")], changes: true),
+        .separator,
+        pencil("Set Active Material", "set_active_material()", undo: "Set Active Material"),
+        choices("Arrange", "reorder", "direction", undo: "Reorder",
+                [("TOP", "Bring to Front"), ("UP", "Bring Forward"), ("DOWN", "Send Backward"), ("BOTTOM", "Send to Back")]),
+        .separator,
+        choices("Set Caps", "caps_set", "type", undo: "Set Curve Caps",
+                [("ROUND", "Rounded"), ("FLAT", "Flat"), ("START", "Toggle Start"), ("END", "Toggle End")]),
+        pencil("Set Start Point", "set_start_point()", undo: "Set Start Point", needs: "one selected point on a closed stroke"),
+        .separator,
+        .menu("Set Uniform Thickness", [0.005, 0.01, 0.02, 0.05, 0.1].map {
+            pencil(String(format: "%g m", $0), String(format: "set_uniform_thickness(thickness=%g)", $0),
+                   undo: "Set Uniform Thickness")
+        }),
+        .menu("Set Uniform Opacity", [0.25, 0.5, 0.75, 1.0].map {
+            pencil("\(Int($0 * 100))%", String(format: "set_uniform_opacity(opacity_stroke=%g, opacity_fill=%g)", $0, $0),
+                   undo: "Set Uniform Opacity")
+        }),
+        .separator,
+        choices("Convert Type", "convert_curve_type", "type", undo: "Convert Curve Type",
+                [("CATMULL_ROM", "Catmull Rom"), ("POLY", "Poly"), ("BEZIER", "Bézier"), ("NURBS", "NURBS")], changes: true),
+        .menu("Set Resolution", [4, 8, 12, 16, 32].map {
+            pencil("\($0)", "set_curve_resolution(resolution=\($0))", undo: "Set Curve Resolution")
+        }),
+        .separator,
+        choices("Set Stroke Type", "set_stroke_type", "type", undo: "Set Stroke Type",
+                [("STROKE", "Stroke"), ("FILL", "Fill"), ("BOTH", "Both")]),
+        .separator,
+        pencil("Reset UVs", "reset_uvs()", undo: "Reset UVs"),
+        pencil("Join Fills", "join_fills()", undo: "Join Fills", needs: "two or more selected fills", changes: true),
+        pencil("Separate Fills", "separate_fills()", undo: "Separate Fills", needs: "a selected fill with holes", changes: true),
+    ]
+
+    /// The Point menu's rows after Smooth (`VIEW3D_MT_edit_greasepencil_point`).
+    public static let pencilPointRows: [PencilRow] = [
+        choices("Set Handle Type", "set_handle_type", "type", undo: "Set Handle Type",
+                [("AUTO", "Auto"), ("VECTOR", "Vector"), ("ALIGN", "Align"), ("FREE_ALIGN", "Free"),
+                 ("TOGGLE_FREE_ALIGN", "Toggle Free/Align")], needs: "selected Bézier points"),
+        choices("Set Corner Type", "set_corner_type", "corner_type", undo: "Set Corner Type",
+                [("ROUND", "Round"), ("FLAT", "Flat"), ("SHARP", "Sharp")], needs: "selected points"),
+    ]
+
+    /// Select ▸ All, None and Invert on a Grease Pencil object's strokes.
+    public static func selectAllStrokes(_ action: String) -> String {
+        "bpy.ops.grease_pencil.select_all(action='\(action)')"
+    }
+
+    /// Select ▸ More, Less, Linked, Random and Alternate, by Blender's rows
+    /// (`VIEW3D_MT_select_edit_grease_pencil`).
+    public static let strokeSelectRows: [(label: String, python: String, undo: String)] = [
+        ("More", "bpy.ops.grease_pencil.select_more()", "Select More"),
+        ("Less", "bpy.ops.grease_pencil.select_less()", "Select Less"),
+        ("Linked", "bpy.ops.grease_pencil.select_linked()", "Select Linked"),
+        ("Select Random", "bpy.ops.grease_pencil.select_random()", "Select Random"),
+        ("Select Alternate", "bpy.ops.grease_pencil.select_alternate()", "Select Alternate"),
+    ]
+
+    /// Blender's Stroke, Point and Grease Pencil menu rows in a Grease Pencil
+    /// object's Edit Mode (`VIEW3D_MT_edit_greasepencil_stroke`, `_point`,
+    /// `VIEW3D_MT_edit_greasepencil`), each its own operator; the undo names
+    /// are the operators' (5.2.1).
+    public static func strokeSubdivide(cuts: Int) -> Command {
+        Command(label: cuts == 1 ? "1 Cut" : "\(cuts) Cuts",
+                python: "bpy.ops.grease_pencil.stroke_subdivide(number_cuts=\(cuts))", undo: "Subdivide Stroke",
+                refusal: "Subdivide needs two neighbouring points selected", changesPoints: true)
+    }
+
+    public static let strokeSimplify = Command(
+        label: "Simplify", python: "bpy.ops.grease_pencil.stroke_simplify(mode='ADAPTIVE', factor=0.01)",
+        undo: "Simplify Stroke", refusal: "Simplify found no point of the selected strokes to remove",
+        changesPoints: true)
+
+    public static let strokeSmooth = Command(
+        label: "Smooth", python: "bpy.ops.grease_pencil.stroke_smooth()", undo: "Smooth Stroke",
+        refusal: "Smooth needs selected points that are not a stroke's ends", changesPoints: true)
+
+    public static let strokeExtrude = Command(
+        label: "Extrude", python: "bpy.ops.grease_pencil.extrude()", undo: "Extrude Stroke Points",
+        refusal: "Extrude needs a selected point", changesPoints: true)
+
+    public static let strokeDuplicate = Command(
+        label: "Duplicate", python: "bpy.ops.grease_pencil.duplicate()", undo: "Duplicate",
+        refusal: "Duplicate needs a selected point", changesPoints: true)
+
+    public static let strokeClose = Command(
+        label: "Close", python: "bpy.ops.grease_pencil.cyclical_set(type='CLOSE')", undo: "Set Cyclical State",
+        refusal: "Close needs a selected stroke that is open", changesPoints: true)
+
+    public static let strokeToggleCyclic = Command(
+        label: "Toggle Cyclic", python: "bpy.ops.grease_pencil.cyclical_set(type='TOGGLE')",
+        undo: "Set Cyclical State", refusal: "Toggle Cyclic needs a selected stroke", changesPoints: true)
+
+    public static let strokeSwitchDirection = Command(
+        label: "Switch Direction", python: "bpy.ops.grease_pencil.stroke_switch_direction()",
+        undo: "Switch Direction", refusal: "Switch Direction needs a selected stroke")
+
+    public static let strokeJoin = Command(
+        label: "Join", python: "bpy.ops.grease_pencil.join_selection(type='JOINSTROKES')", undo: "Join Selection",
+        refusal: "Join needs points selected on two strokes", changesPoints: true)
+
+    public static let strokeDelete = Command(
+        label: "Delete", python: "bpy.ops.grease_pencil.delete()", undo: "Delete",
+        refusal: "Nothing is selected to delete", changesPoints: true)
+
+    public static let strokeDissolve = Command(
+        label: "Dissolve", python: "bpy.ops.grease_pencil.dissolve(type='POINTS')", undo: "Dissolve",
+        refusal: "Nothing is selected to dissolve", changesPoints: true)
 
     // MARK: the Armature and Pose menus
 

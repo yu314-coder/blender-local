@@ -2,7 +2,7 @@ import SwiftUI
 import simd
 
 /// The part of Blender's Add menu that is not meshes (`VIEW3D_MT_add`):
-/// Curve ▸ Bézier and Circle, Text, Lattice, Empty ▸ each display type,
+/// Curve ▸ Bézier, Circle, Empty Hair and Fur, Text, Lattice, Empty ▸ each display type,
 /// Light ▸ each type, and Camera, in Blender's order, with Blender's
 /// separators.
 struct ObjectAddItems: View {
@@ -11,10 +11,13 @@ struct ObjectAddItems: View {
     /// picture (Photos or Files) and adds it (round 4, group 8). Nil hides
     /// the two rows where nothing can present a picker.
     var addImage: ((ReferenceImages.Kind) -> Void)? = nil
+    /// A mesh is active in Object Mode, for Empty Hair and Fur to grow on
+    /// (`ObjectRelationState.canGrowHair`).
+    var growsHair = false
 
     var body: some View {
         Divider()
-        CurveAddMenu(add: add)
+        CurveAddMenu(add: add, growsHair: growsHair)
         Button { add(.text) } label: {
             Label(ObjectAddition.text.label, systemImage: ObjectAddition.text.icon)
         }
@@ -41,16 +44,20 @@ struct ObjectAddItems: View {
     }
 }
 
-/// `VIEW3D_MT_curve_add`'s Bézier rows. Each arrives as a wire — neither is
-/// filled — drawn by its edges, in object mode; Edit Curve edits its knots
-/// and handles (ControlPoints.swift).
+/// `VIEW3D_MT_curve_add`'s Bézier rows, then its hair. Each of the first two
+/// arrives as a wire — neither is filled — drawn by its edges, in object mode;
+/// Edit Curve edits its knots and handles (ControlPoints.swift). Empty Hair
+/// and Fur grow on the active mesh, and are greyed without one.
 struct CurveAddMenu: View {
     var add: (ObjectAddition) -> Void
+    var growsHair = false
 
     var body: some View {
         Menu {
             ForEach(ObjectAddition.CurveKind.allCases, id: \.self) { kind in
+                if kind == .emptyHair { Divider() }
                 Button { add(.curve(kind)) } label: { Label(kind.label, systemImage: kind.icon) }
+                    .disabled(kind.growsHair && !growsHair)
             }
         } label: {
             Label("Curve", systemImage: ObjectAddition.CurveKind.bezier.icon)
@@ -145,6 +152,7 @@ extension BpyBridge {
 struct ObjectAddActions {
     var add: (ObjectAddition) -> Void
     var addImage: ((ReferenceImages.Kind) -> Void)? = nil
+    var growsHair = false
 }
 
 private struct ObjectAddActionsKey: FocusedValueKey { typealias Value = ObjectAddActions }

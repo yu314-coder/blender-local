@@ -24,7 +24,7 @@ struct StatusBar: View {
                 switch scene.mode {
                 case .edit:
                     hint("hand.point.up.left", "Tap: Select \(scene.selectMode.label)")
-                case .sculpt, .vertexPaint, .weightPaint, .texturePaint:
+                case .sculpt, .vertexPaint, .weightPaint, .texturePaint, .sculptGreasePencil, .sculptCurves:
                     hint("paintbrush.pointed", "Drag: Brush")
                 case .drawGreasePencil:
                     hint("pencil.tip", "Drag: Draw")
@@ -111,12 +111,7 @@ struct StatusBar: View {
                  + "  |  Edges \(sel.edges.count)/\(edges)"
                  + "  |  Faces \(sel.faces.count)/\(faces)"
         }
-        // What is drawn, as Blender's scene statistics count it. A hidden
-        // object keeps the mesh it was last drawn with, or is its origin alone.
-        let drawn = scene.objects.filter(\.visible)
-        let verts = drawn.reduce(0) { $0 + $1.mesh.vertices.count }
-        let tris  = drawn.reduce(0) { $0 + $1.mesh.indices.count / 3 }
-        return "Objects \(scene.selection.count)/\(scene.objects.count)  |  Verts \(verts)  |  Tris \(tris)"
+        return SceneStatistics.line(selected: scene.selection.count, active: scene.active, in: scene.objects)
     }
 
     @ViewBuilder

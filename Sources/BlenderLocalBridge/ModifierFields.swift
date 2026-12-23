@@ -283,9 +283,11 @@ public extension Modifier {
 /// properties_data_modifier.py), by object type: every row Blender lists, in
 /// its order, with its words.
 ///
-/// The menus' `template_modifier_asset_menu_items` and the root catalogs add
-/// node groups from asset libraries, which the device's Blender has none of;
-/// the three Essentials rows Generate draws by name are listed as `asset`.
+/// The node groups are the ones of Blender's Essentials library, which the
+/// app ships (`_blenderkit_modifiers.GROUPS`), in the asset catalogs Blender
+/// files them under. Blender draws a catalog into the menu of its name
+/// (`template_modifier_asset_menu_items`) and lists the others after its own
+/// menus (`root_catalogs_draw` in add_modifier_assets.cc).
 public enum ModifierCatalog {
     public struct Row: Hashable, Sendable {
         /// Blender's `Modifier.type`, or the node group's name for an asset row.
@@ -293,16 +295,20 @@ public enum ModifierCatalog {
         public let label: String
         /// An Essentials node group (`object.modifier_add_node_group`).
         public let asset: Bool
+        /// One of the file's own node groups, which Blender lists under
+        /// Unassigned.
+        public let own: Bool
 
-        public init(type: String, label: String, asset: Bool = false) {
+        public init(type: String, label: String, asset: Bool = false, own: Bool = false) {
             self.type = type
             self.label = label
             self.asset = asset
+            self.own = own
         }
 
         /// The kind the app has rows for, or nil for one opened in the Data
         /// API browser.
-        public var kind: ModifierKind? { asset ? nil : ModifierKind.modelled(type) }
+        public var kind: ModifierKind? { asset || own ? nil : ModifierKind.modelled(type) }
 
         /// Whether the simulator's stand-in can add it: the kinds its Swift
         /// engine models (`ModifierKind(bpyName:)` in EmbeddedBpyRuntime.swift),
@@ -314,9 +320,21 @@ public enum ModifierCatalog {
         }
     }
 
+    /// One menu of Add Modifier.
     public struct Category: Hashable, Sendable {
         public let name: String
+        /// The rows Blender's menu draws itself.
         public let rows: [Row]
+        /// What the asset catalog of its name adds after them, behind a line:
+        /// node groups, then the catalogs inside it.
+        public var groups: [Row] = []
+        public var children: [Category] = []
+        /// An asset catalog no menu of Blender's is named after. The root
+        /// lists these after its own menus.
+        public var isCatalog = false
+
+        /// Every row of the menu and of the ones inside it.
+        public var all: [Row] { rows + groups + children.flatMap(\.all) }
     }
 
     /// The name of each modifier type as Blender's RNA enum gives it, which
@@ -367,9 +385,58 @@ public enum ModifierCatalog {
             ? row("NODES") : nil
     }
 
+    /// Blender's asset catalogs of modifier node groups
+    /// (`datafiles/assets/blender_assets.cats.txt`, and the catalog each group
+    /// of the three node files is marked with), by name as Blender sorts them.
+    static let catalogs: [Category] = [
+        catalog("Generate", ["Array", "Curve to Tube", "Scatter on Surface"]),
+        catalog("Geometry", ["Geometry Input"], [catalog("Write", ["Capture Rest Geometry"])]),
+        catalog("Hair", [], [
+            catalog("Deformation", ["Blend Hair Curves", "Displace Hair Curves", "Frizz Hair Curves",
+                                    "Hair Curves Noise", "Roll Hair Curves", "Rotate Hair Curves",
+                                    "Shrinkwrap Hair Curves", "Smooth Hair Curves", "Straighten Hair Curves",
+                                    "Trim Hair Curves"]),
+            catalog("Generation", ["Duplicate Hair Curves", "Generate Hair Curves", "Interpolate Hair Curves"]),
+            catalog("Guides", ["Braid Hair Curves", "Clump Hair Curves", "Create Guide Index Map",
+                               "Curl Hair Curves"]),
+            catalog("Utility", ["Attach Hair Curves to Surface", "Redistribute Curve Points",
+                                "Restore Curve Segment Length"]),
+            catalog("Write", ["Set Hair Curve Profile"]),
+        ]),
+        catalog("Instances", ["Instance on Elements", "Randomize Transforms"]),
+        catalog("Normals", ["Smooth by Angle"]),
+        catalog("Simulation", ["Cloth Dynamics (Experimental)", "Collider", "Hair Dynamics"]),
+    ]
+
+    private static func catalog(_ name: String, _ groups: [String], _ children: [Category] = []) -> Category {
+        Category(name: name, rows: [], groups: groups.map { Row(type: $0, label: $0, asset: true) },
+                 children: children, isCatalog: true)
+    }
+
     /// The categories Add Modifier shows on an object of Blender type `type`,
-    /// each with its rows, as Blender's `draw` functions build them.
+    /// each with its rows: Blender's own menus, then the asset catalogs none
+    /// of them is named after. A type that takes no Geometry Nodes gets no
+    /// catalogs.
     public static func menu(for type: String) -> [Category] {
+        var categories = builtin(for: type)
+        guard geometryNodes(on: type) != nil else { return categories }
+        for catalog in catalogs {
+            if let menu = categories.firstIndex(where: { $0.name == catalog.name }) {
+                // Generate draws the three of its catalog by name, among its
+                // own rows, and only on the types it has them for.
+                if catalog.name != "Generate" {
+                    categories[menu].groups = catalog.groups
+                    categories[menu].children = catalog.children
+                }
+            } else {
+                categories.append(catalog)
+            }
+        }
+        return categories
+    }
+
+    /// Blender's own menus, as their `draw` functions build them.
+    private static func builtin(for type: String) -> [Category] {
         let mesh = type == "MESH", gp = type == "GREASEPENCIL"
         let curveLike: Set<String> = ["MESH", "CURVE", "FONT", "SURFACE"]
         let withLattice: Set<String> = ["MESH", "CURVE", "FONT", "SURFACE", "LATTICE"]
@@ -469,8 +536,70 @@ public enum ModifierCatalog {
 
     /// Every row, the categories' then Geometry Nodes.
     public static func rows(for type: String) -> [Row] {
-        menu(for: type).flatMap(\.rows) + (geometryNodes(on: type).map { [$0] } ?? [])
+        menu(for: type).flatMap(\.all) + (geometryNodes(on: type).map { [$0] } ?? [])
     }
+
+    /// The node groups the vertex budget cannot count yet. Their rows are
+    /// greyed, and `_blenderkit_modifiers.UNCOUNTED` says what does the same
+    /// meanwhile.
+    public static let uncounted: Set<String> = [
+        "Array", "Curve to Tube", "Scatter on Surface", "Geometry Input", "Instance on Elements",
+        "Cloth Dynamics (Experimental)",
+    ]
+
+    /// Why `row` cannot be added to an object of `type` yet, in the one line
+    /// a menu shows under a greyed row; nil for a row that can.
+    public static func greyed(_ row: Row, on type: String) -> String? {
+        guard row.asset || row.own else { return nil }
+        switch type {
+        case "EMPTY": return "Not on an empty yet"
+        case "POINTCLOUD": return "Not on a point cloud yet"
+        default: return row.asset && uncounted.contains(row.type) ? "Its size cannot be counted yet" : nil
+        }
+    }
+
+    // MARK: Search
+
+    /// A row with the menus it is in, as Add Modifier's Search lists it.
+    public struct Found: Hashable, Sendable {
+        public let row: Row
+        public let path: [String]
+    }
+
+    /// Every row of the menu, `own` among them: the file's own node groups.
+    public static func listed(for type: String, own: [String] = []) -> [Found] {
+        func inside(_ category: Category, _ path: [String]) -> [Found] {
+            (category.rows + category.groups).map { Found(row: $0, path: path + [category.name]) }
+                + category.children.flatMap { inside($0, path + [category.name]) }
+        }
+        let groups = geometryNodes(on: type) == nil ? [] : own.map { Found(row: ownRow($0), path: [unassigned]) }
+        return menu(for: type).flatMap { inside($0, []) } + groups
+            + (geometryNodes(on: type).map { [Found(row: $0, path: [])] } ?? [])
+    }
+
+    /// The rows that have every word of `text`, those whose own name has them
+    /// first. `translated` gives a name in the app's language, where the
+    /// words may be too.
+    public static func search(_ text: String, in rows: [Found],
+                              translated: (String) -> String = { $0 }) -> [Found] {
+        let words = text.lowercased().split(separator: " ")
+        guard !words.isEmpty else { return rows }
+        func has(_ names: [String]) -> Bool {
+            let all = names.flatMap { [$0, translated($0)] }.joined(separator: " ").lowercased()
+            return words.allSatisfy { all.contains($0) }
+        }
+        let named = rows.filter { has([$0.row.label]) }
+        return named + rows.filter { !has([$0.row.label]) && has([$0.row.label] + $0.path) }
+    }
+
+    /// Blender's menu of the file's own modifier node groups, and the line it
+    /// heads them with.
+    public static let unassigned = "Unassigned", nonAssets = "Non-Assets"
+
+    public static func ownRow(_ group: String) -> Row { Row(type: group, label: group, own: true) }
+
+    /// What `Bpy.ownModifierGroups` printed.
+    public static func ownNames(_ text: String) -> [String]? { SculptJSON.last([String].self, in: text) }
 }
 
 /// The buttons the declared rows carry: Blender's operators, run through
@@ -550,15 +679,24 @@ public extension Bpy {
     /// refuses a modifier whose result would pass it — every kind, at
     /// Blender's own defaults for it (round 4's fix round: the price used to
     /// know only the kinds on a list) — then the add, Remesh's floor with it
-    /// and in its price. An Essentials row loads its node group through
-    /// `_blenderkit_modifiers.add_asset`.
+    /// and in its price. A node group's row is priced by the function that
+    /// adds it: `_blenderkit_modifiers.add_asset` loads one of Blender's,
+    /// `add_group` takes one of the file's.
     static func addModifierRow(_ row: ModifierCatalog.Row, on mesh: MeshData) -> [String] {
         if row.asset {
             return ["import _blenderkit_modifiers\n_blenderkit_modifiers.add_asset(\(quote(row.type)))"]
+        }
+        if row.own {
+            return ["import _blenderkit_modifiers\n_blenderkit_modifiers.add_group(\(quote(row.type)))"]
         }
         if let kind = row.kind {
             return addModifier(kind, on: mesh)
         }
         return [priceAdd(row.type), addModifier(row.type)]
     }
+
+    /// The names under Add Modifier ▸ Unassigned, printed
+    /// (`ModifierCatalog.ownNames` reads them).
+    static let ownModifierGroups = "import json, _blenderkit_modifiers\n"
+        + "print(json.dumps(_blenderkit_modifiers.own_groups()))"
 }

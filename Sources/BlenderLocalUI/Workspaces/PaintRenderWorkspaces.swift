@@ -59,6 +59,72 @@ enum RenderFolder {
     }
 }
 
+/// The Render panel's render: what is rendering, how far along it is, and
+/// what the last one made. It outlives the panel, which is a sheet: close the
+/// sheet while Blender renders and the render goes on, its progress is kept,
+/// and the panel opened again shows it, with Cancel, and then the picture.
+///
+/// While a render runs the job's own clock calls `drive`, which the panel set
+/// when the render began: it reads Blender's progress and finishes the render
+/// when Blender has. The panel's code does both, on this state, so it works
+/// the same with the sheet closed.
+@Observable final class RenderJob {
+    static let shared = RenderJob()
+
+    var settings: RenderSettings? = nil
+    var offlineSize: (width: Int, height: Int) = (1920, 1080)
+    var fromView: Bool = false
+    var rendering: Bool = false
+    var renderingAnimation: Bool = false
+    var startedAt: Date? = nil
+    var lastSeconds: Double? = nil
+    var problem: String? = nil
+    var problemWantsCamera: Bool = false
+    var savedName: String? = nil
+    var renderPath: URL? = nil
+    var device: String? = nil
+    var progress: String? = nil
+    var progressFraction: Double? = nil
+    var lastProgressLine: String = ""
+    var lastProgressAt: Date = Date()
+    var sampleClock: (done: Int, at: Date)? = nil
+    var sampleMarks: [(done: Int, at: Date)] = []
+    var sampleReached: (done: Int, at: Date)? = nil
+    var animationFrame: RenderAnimationFrame? = nil
+    var cancelling: Bool = false
+    var slot: Int = 0
+    var slotResults: [Int: (image: TextureImage, stats: String)] = [:]
+    var finishedStats: String? = nil
+    var renderMemory: (now: UInt64, peak: UInt64) = (0, 0)
+    var statsProgress: String = ""
+    var statsRemaining: String? = nil
+    var savedURL: URL? = nil
+    var showsAnimation: Bool = false
+    var animationURL: URL? = nil
+    var player: AVPlayer? = nil
+    var debugLastLine: String = ""
+
+    @ObservationIgnored private var drive: (() -> Void)?
+    @ObservationIgnored private var clock: Timer?
+
+    /// Calls `drive` every 0.4 s until the render has ended.
+    func run(_ drive: @escaping () -> Void) {
+        self.drive = drive
+        clock?.invalidate()
+        let clock = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            self.drive?()
+            if !self.rendering {
+                self.clock?.invalidate()
+                self.clock = nil
+                self.drive = nil
+            }
+        }
+        RunLoop.main.add(clock, forMode: .common)
+        self.clock = clock
+    }
+}
+
 /// Blender's Rendering workspace: the render result in an image editor, with
 /// the controls that produce it.
 ///
@@ -84,63 +150,139 @@ struct RenderingWorkspace: View {
     /// the panel's warning first.
     var opening: RenderPanelAction? = nil
 
-    /// The scene's render settings, read from Blender.
-    @State private var settings: RenderSettings?
-    /// The simulator's stand-in renders the 3D View through the app's own
-    /// renderer; these are its engine and size there.
-    @State private var offlineSize = (width: 1920, height: 1080)
-    /// Render the 3D View rather than the scene's camera. The shim has no
-    /// Blender to render through, and its stand-in draws the view, so it is
-    /// the only thing it can honestly offer.
-    @State private var fromView = false
-    @State private var rendering = false
-    /// The render under way is an animation.
-    @State private var renderingAnimation = false
-    @State private var startedAt: Date?
-    @State private var lastSeconds: Double?
-    @State private var problem: String?
-    /// Whether the problem is one a camera would fix, so the buttons that
-    /// offer one are not chosen by reading the message back.
-    @State private var problemWantsCamera = false
-    @State private var savedName: String?
-    @State private var renderPath: URL?
-    /// What the last render ran on, as Blender reported it.
-    @State private var device: String?
-    /// Blender's own progress line while it renders, and the samples it has
-    /// read out of it.
-    @State private var progress: String?
-    @State private var progressFraction: Double?
-    /// The last progress line and when it came, to tell denoising from a
-    /// slow sample (`RenderingWorkspaceProgress.denoising`).
-    @State private var lastProgressLine = ""
-    @State private var lastProgressAt = Date()
-    /// The first sample's count and time, for the estimate.
-    @State private var sampleClock: (done: Int, at: Date)?
-    /// The last few seconds' sample counts, for the time left with Noise
-    /// Threshold on (`adaptiveEstimate`).
-    @State private var sampleMarks: [(done: Int, at: Date)] = []
-    /// Render Animation's frame in hand.
-    @State private var animationFrame: RenderAnimationFrame?
-    @State private var cancelling = false
-    /// Blender's render slots: Slot 1 to 8, each the last render made in it
-    /// and its stats, for comparing one render with another.
-    @State private var slot = 0
-    @State private var slotResults: [Int: (image: TextureImage, stats: String)] = [:]
-    /// The stats line for the slot shown, once its render has finished.
-    @State private var finishedStats: String?
-    /// Blender's stats while a render runs: the app's memory now and its
-    /// highest since the render began, and the progress in Blender's words.
-    @State private var renderMemory: (now: UInt64, peak: UInt64) = (0, 0)
-    @State private var statsProgress = ""
-    @State private var statsRemaining: String?
-    /// The render on disk, for the share sheet.
-    @State private var savedURL: URL?
-    /// Which result the panel shows: the still (View Render) or the animation
-    /// (View Animation).
-    @State private var showsAnimation = false
-    /// The animation shown: a video, or a folder of frames.
-    @State private var animationURL: URL?
-    @State private var player: AVPlayer?
+    /// Everything the panel knows about its render is the job's
+    /// (`RenderJob`), not the view's: the panel is a sheet, and a sheet closed
+    /// while Blender rendered took the progress, Cancel and the finished
+    /// picture with it. Each is read and written here under its old name.
+    private var job: RenderJob { RenderJob.shared }
+    private var settings: RenderSettings? {
+        get { job.settings }
+        nonmutating set { job.settings = newValue }
+    }
+    private var offlineSize: (width: Int, height: Int) {
+        get { job.offlineSize }
+        nonmutating set { job.offlineSize = newValue }
+    }
+    private var fromView: Bool {
+        get { job.fromView }
+        nonmutating set { job.fromView = newValue }
+    }
+    private var rendering: Bool {
+        get { job.rendering }
+        nonmutating set { job.rendering = newValue }
+    }
+    private var renderingAnimation: Bool {
+        get { job.renderingAnimation }
+        nonmutating set { job.renderingAnimation = newValue }
+    }
+    private var startedAt: Date? {
+        get { job.startedAt }
+        nonmutating set { job.startedAt = newValue }
+    }
+    private var lastSeconds: Double? {
+        get { job.lastSeconds }
+        nonmutating set { job.lastSeconds = newValue }
+    }
+    private var problem: String? {
+        get { job.problem }
+        nonmutating set { job.problem = newValue }
+    }
+    private var problemWantsCamera: Bool {
+        get { job.problemWantsCamera }
+        nonmutating set { job.problemWantsCamera = newValue }
+    }
+    private var savedName: String? {
+        get { job.savedName }
+        nonmutating set { job.savedName = newValue }
+    }
+    private var renderPath: URL? {
+        get { job.renderPath }
+        nonmutating set { job.renderPath = newValue }
+    }
+    private var device: String? {
+        get { job.device }
+        nonmutating set { job.device = newValue }
+    }
+    private var progress: String? {
+        get { job.progress }
+        nonmutating set { job.progress = newValue }
+    }
+    private var progressFraction: Double? {
+        get { job.progressFraction }
+        nonmutating set { job.progressFraction = newValue }
+    }
+    private var lastProgressLine: String {
+        get { job.lastProgressLine }
+        nonmutating set { job.lastProgressLine = newValue }
+    }
+    private var lastProgressAt: Date {
+        get { job.lastProgressAt }
+        nonmutating set { job.lastProgressAt = newValue }
+    }
+    private var sampleClock: (done: Int, at: Date)? {
+        get { job.sampleClock }
+        nonmutating set { job.sampleClock = newValue }
+    }
+    private var sampleReached: (done: Int, at: Date)? {
+        get { job.sampleReached }
+        nonmutating set { job.sampleReached = newValue }
+    }
+    private var sampleMarks: [(done: Int, at: Date)] {
+        get { job.sampleMarks }
+        nonmutating set { job.sampleMarks = newValue }
+    }
+    private var animationFrame: RenderAnimationFrame? {
+        get { job.animationFrame }
+        nonmutating set { job.animationFrame = newValue }
+    }
+    private var cancelling: Bool {
+        get { job.cancelling }
+        nonmutating set { job.cancelling = newValue }
+    }
+    private var slot: Int {
+        get { job.slot }
+        nonmutating set { job.slot = newValue }
+    }
+    private var slotResults: [Int: (image: TextureImage, stats: String)] {
+        get { job.slotResults }
+        nonmutating set { job.slotResults = newValue }
+    }
+    private var finishedStats: String? {
+        get { job.finishedStats }
+        nonmutating set { job.finishedStats = newValue }
+    }
+    private var renderMemory: (now: UInt64, peak: UInt64) {
+        get { job.renderMemory }
+        nonmutating set { job.renderMemory = newValue }
+    }
+    private var statsProgress: String {
+        get { job.statsProgress }
+        nonmutating set { job.statsProgress = newValue }
+    }
+    private var statsRemaining: String? {
+        get { job.statsRemaining }
+        nonmutating set { job.statsRemaining = newValue }
+    }
+    private var savedURL: URL? {
+        get { job.savedURL }
+        nonmutating set { job.savedURL = newValue }
+    }
+    private var showsAnimation: Bool {
+        get { job.showsAnimation }
+        nonmutating set { job.showsAnimation = newValue }
+    }
+    private var animationURL: URL? {
+        get { job.animationURL }
+        nonmutating set { job.animationURL = newValue }
+    }
+    private var player: AVPlayer? {
+        get { job.player }
+        nonmutating set { job.player = newValue }
+    }
+    private var debugLastLine: String {
+        get { job.debugLastLine }
+        nonmutating set { job.debugLastLine = newValue }
+    }
     /// Cycles compiles its Metal kernels the first time it renders on a
     /// device — minutes, once, cached afterwards. Remembered so the warning
     /// is shown before that render and not after.
@@ -196,82 +338,17 @@ struct RenderingWorkspace: View {
         // render has the GPU (`ViewportRenderer.renderInProgress`).
         .onChange(of: rendering) { _, now in ViewportRenderer.renderInProgress = now }
         .onDisappear { ViewportRenderer.renderInProgress = false }
-        .onReceive(Timer.publish(every: 0.4, on: .main, in: .common).autoconnect()) { _ in
-            guard rendering else { return }
-            if let memory = MemoryFootprint.now() {
-                renderMemory = (memory.current, max(renderMemory.peak, memory.current))
-            }
-            if renderingAnimation,
-               let text = try? String(contentsOf: Self.framesReport, encoding: .utf8) {
-                animationFrame = RenderAnimationFrame(text)
-            }
-            if let line = try? String(contentsOf: Self.progressReport, encoding: .utf8), !line.isEmpty {
-                let now = Date()
-                if line != lastProgressLine { lastProgressLine = line; lastProgressAt = now }
-                let read = RenderingWorkspaceProgress.read(line)
-                if !renderingAnimation, engine == .cycles,
-                   RenderingWorkspaceProgress.denoising(after: line, quiet: now.timeIntervalSince(lastProgressAt),
-                                                        denoises: settings?.cycles?.useDenoising == true) {
-                    progress = RenderingWorkspaceProgress.denoisingText + "…"
-                    progressFraction = 1
-                    statsProgress = RenderingWorkspaceProgress.denoisingText
-                    statsRemaining = nil
-                } else if let samples = RenderingWorkspaceProgress.samples(in: line) {
-                    // The estimate from the panel's own clock, not Cycles'.
-                    if samples.done < 1 || (sampleClock.map { samples.done < $0.done } ?? false) {
-                        sampleClock = nil
-                    } else if sampleClock == nil {
-                        sampleClock = (samples.done, now)
-                    }
-                    var text = "Sample \(samples.done) of \(samples.total)"
-                    statsProgress = "Sample \(samples.done)/\(samples.total)"
-                    statsRemaining = nil
-                    // A frame of an animation says no time of its own: what
-                    // is left is the whole animation's (`progressText`).
-                    if !renderingAnimation, engine == .cycles, let cycles = settings?.cycles,
-                       cycles.useAdaptiveSampling {
-                        // Noise Threshold: the samples speed up as pixels
-                        // stop, so the rate is the last five seconds' and
-                        // what it gives is the most it can take.
-                        if sampleClock == nil { sampleMarks = [] }
-                        if sampleMarks.last?.done != samples.done { sampleMarks.append((samples.done, now)) }
-                        sampleMarks.removeAll { now.timeIntervalSince($0.at) > 5 }
-                        let least = RenderingWorkspaceProgress.adaptiveMinSamples(threshold: cycles.adaptiveThreshold)
-                        if let recent = sampleMarks.first(where: { $0.done >= least }),
-                           let left = RenderingWorkspaceProgress.adaptiveEstimate(
-                            done: samples.done, total: samples.total, minSamples: least, recent: recent, now: now) {
-                            text += " · \(left) left"
-                            statsRemaining = left.replacingOccurrences(of: "under ", with: "<")
-                        }
-                    } else if !renderingAnimation, let start = sampleClock,
-                              let left = RenderingWorkspaceProgress.estimate(
-                        done: samples.done, total: samples.total, start: start, now: now) {
-                        text += " · \(left) left"
-                        statsRemaining = left
-                    }
-                    progress = text
-                    progressFraction = read.fraction
-                } else {
-                    progress = read.text
-                    progressFraction = read.fraction
-                    statsProgress = read.text
-                }
-            }
-            // The render operator clears the break as it starts: asked again
-            // until the render has ended.
-            if cancelling { RenderBreak.request() }
-            RenderInBackground.shared.update(
-                fraction: renderingAnimation ? animationFrame?.fraction(within: progressFraction) : progressFraction,
-                text: progressText)
-            #if DEBUG
-            debugProgress()
-            #endif
-        }
         .background(KeyedRefresh(key: { ReadKey(revision: session.backendRevision, running: session.isRunning) },
                                  refresh: readSettings))
         .onAppear {
             if !session.usesRealBlender { fromView = true }
             readSettings()
+            // Opened again over a render that went on with the sheet closed,
+            // or over the animation it made meanwhile.
+            ViewportRenderer.renderInProgress = rendering
+            if showsAnimation, let animationURL, player == nil, !isFolder(animationURL) {
+                player = AVPlayer(url: animationURL)
+            }
             if !rendering, let interrupted = RenderInterrupted.take() {
                 problem = interrupted
                 #if DEBUG
@@ -285,6 +362,107 @@ struct RenderingWorkspace: View {
             open(RenderPanelAction(note))
         }
         .onDisappear { player?.pause(); player = nil }
+    }
+
+    /// One beat of a render under way (`RenderJob.run`): Blender's progress
+    /// read into the panel's words, and the render finished when Blender has
+    /// finished. Called with the sheet open or closed.
+    private func tick() {
+        guard rendering else { return }
+        if !session.isRunning, renderPath != nil { finishBlenderRender(); return }
+        if let memory = MemoryFootprint.now() {
+            renderMemory = (memory.current, max(renderMemory.peak, memory.current))
+        }
+        if renderingAnimation,
+           let text = try? String(contentsOf: Self.framesReport, encoding: .utf8) {
+            animationFrame = RenderAnimationFrame(text)
+        }
+        if let line = try? String(contentsOf: Self.progressReport, encoding: .utf8), !line.isEmpty {
+            let now = Date()
+            if line != lastProgressLine { lastProgressLine = line; lastProgressAt = now }
+            let read = RenderingWorkspaceProgress.read(line)
+            let lastTile = RenderingWorkspaceProgress.tiles(in: line).map { $0.done >= $0.total - 1 } ?? true
+            if !renderingAnimation, engine == .cycles, lastTile,
+               RenderingWorkspaceProgress.denoising(after: line, quiet: now.timeIntervalSince(lastProgressAt),
+                                                    denoises: settings?.cycles?.useDenoising == true) {
+                progress = RenderingWorkspaceProgress.denoisingText + "…"
+                progressFraction = 1
+                statsProgress = RenderingWorkspaceProgress.denoisingText
+                statsRemaining = nil
+            } else if let tileSamples = RenderingWorkspaceProgress.samples(in: line) {
+                // A picture in tiles counts its samples over all of them:
+                // tile by tile the bar went back to nothing at each tile,
+                // and the time left at the second read "40:08" (the first
+                // tile's clock, kept, against the new tile's few samples).
+                let tiles = RenderingWorkspaceProgress.tiles(in: line)
+                // "Rendered 1/4 Tiles, Sample 64/64" is the first tile just
+                // finished, not the second with all its samples.
+                var tilesDone = min(tiles?.done ?? 0, max((tiles?.total ?? 1) - 1, 0))
+                if tileSamples.done >= tileSamples.total, let tiles, tiles.done >= 1 { tilesDone = tiles.done - 1 }
+                var samples = (done: tileSamples.done, total: tileSamples.total)
+                if let tiles {
+                    // Each tile by the share of the picture it holds, in
+                    // sixteenths of a sample of the whole picture.
+                    let shares = RenderingWorkspaceProgress.tileShares(
+                        width: size.width, height: size.height, count: tiles.total)
+                        ?? Array(repeating: 1 / Double(tiles.total), count: tiles.total)
+                    let within = Double(tileSamples.done) / Double(tileSamples.total)
+                    let part = shares.prefix(tilesDone).reduce(0, +) + shares[min(tilesDone, shares.count - 1)] * within
+                    let whole = tileSamples.total * 16
+                    samples = (Int((min(max(part, 0), 1) * Double(whole)).rounded(.down)), whole)
+                }
+                // The estimate from the panel's own clock, not Cycles'.
+                if samples.done < 1 || (sampleClock.map { samples.done < $0.done } ?? false) {
+                    sampleClock = nil
+                } else if sampleClock == nil {
+                    sampleClock = (samples.done, now)
+                }
+                if sampleReached?.done != samples.done { sampleReached = (samples.done, now) }
+                let reached = sampleReached?.at
+                var text = "Sample \(tileSamples.done) of \(tileSamples.total)"
+                if let tiles { text = "Tile \(tilesDone + 1) of \(tiles.total) · " + text }
+                statsProgress = "Sample \(tileSamples.done)/\(tileSamples.total)"
+                statsRemaining = nil
+                // A frame of an animation says no time of its own: what
+                // is left is the whole animation's (`progressText`).
+                if !renderingAnimation, engine == .cycles, let cycles = settings?.cycles,
+                   cycles.useAdaptiveSampling {
+                    // Noise Threshold: the samples speed up as pixels
+                    // stop, so the rate is the last five seconds' and
+                    // what it gives is the most it can take.
+                    if sampleClock == nil { sampleMarks = [] }
+                    if sampleMarks.last?.done != samples.done { sampleMarks.append((samples.done, now)) }
+                    sampleMarks.removeAll { now.timeIntervalSince($0.at) > 5 }
+                    let least = RenderingWorkspaceProgress.adaptiveMinSamples(threshold: cycles.adaptiveThreshold)
+                    if let recent = sampleMarks.first(where: { $0.done >= least }),
+                       let left = RenderingWorkspaceProgress.adaptiveEstimate(
+                        done: samples.done, total: samples.total, minSamples: least, recent: recent, now: now, reached: reached) {
+                        text += " · \(left) left"
+                        statsRemaining = left.replacingOccurrences(of: "under ", with: "<")
+                    }
+                } else if !renderingAnimation, let start = sampleClock,
+                          let left = RenderingWorkspaceProgress.estimate(
+                    done: samples.done, total: samples.total, start: start, now: now, reached: reached) {
+                    text += " · \(left) left"
+                    statsRemaining = left
+                }
+                progress = text
+                progressFraction = min(max(Double(samples.done) / Double(samples.total), 0), 1)
+            } else {
+                progress = read.text
+                progressFraction = read.fraction
+                statsProgress = read.text
+            }
+        }
+        // The render operator clears the break as it starts: asked again
+        // until the render has ended.
+        if cancelling { RenderBreak.request() }
+        RenderInBackground.shared.update(
+            fraction: renderingAnimation ? animationFrame?.fraction(within: progressFraction) : progressFraction,
+            text: progressText)
+        #if DEBUG
+        debugProgress()
+        #endif
     }
 
     private func readSettings() {
@@ -771,6 +949,7 @@ struct RenderingWorkspace: View {
         lastProgressLine = ""
         sampleClock = nil
         sampleMarks = []
+        sampleReached = nil
         finishedStats = nil
         statsProgress = ""
         statsRemaining = nil
@@ -787,7 +966,7 @@ struct RenderingWorkspace: View {
         RenderInBackground.shared.begin(title: animation ? "Render Animation" : "Render Image") { cancelRender() }
         // No undo step: the render puts back what it set (`_blenderkit_render`).
         session.runScript(request.python, scene: scene, recordsUndo: false)
-        if !session.isRunning { finishBlenderRender() }
+        if !session.isRunning { finishBlenderRender() } else { job.run { tick() } }
     }
 
     /// Cycles ran out of its lean share: once per launch the render runs
@@ -944,8 +1123,6 @@ struct RenderingWorkspace: View {
     }
 
     #if DEBUG
-    @State private var debugLastLine = ""
-
     /// What the panel shows as it renders, printed once per change
     /// (`[bk-render]`), and `-render-cancel-at <n>`: Cancel pressed once
     /// frame n is under way.
@@ -1007,7 +1184,8 @@ struct RenderingWorkspace: View {
     /// A Cycles render that finished on the GPU means its kernels are built.
     private func noteKernels() {
         if engine == .cycles, let device, device.contains("Cycles on"), !device.contains("CPU") {
-            kernelsBuilt = true
+            // Through UserDefaults: this may run with the sheet closed.
+            UserDefaults.standard.set(true, forKey: CyclesKernels.builtKey)
         }
     }
 }

@@ -120,7 +120,11 @@ def world_state(scene):
         state['color'] = [_number(c) for c in color.default_value[:3]]
         state['strength'] = _number(strength.default_value)
         if color.is_linked:
-            state['color_linked'] = color.links[0].from_node.name
+            source = color.links[0].from_node
+            state['color_linked'] = source.name
+            # An Environment Texture: the image that lights the scene.
+            if source.bl_idname == 'ShaderNodeTexEnvironment':
+                state['environment'] = source.image.name if source.image else ''
         if strength.is_linked:
             state['strength_linked'] = strength.links[0].from_node.name
     return state

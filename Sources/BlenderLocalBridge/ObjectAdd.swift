@@ -41,14 +41,33 @@ public enum ObjectAddition: Hashable, Sendable {
         }
     }
 
-    /// `VIEW3D_MT_curve_add`'s first two rows, the Bézier ones. The NURBS
-    /// rows, Empty Hair and Fur are not offered.
+    /// `VIEW3D_MT_curve_add`'s Bézier rows, then its hair: Empty Hair and Fur,
+    /// each grown on the active mesh. The NURBS rows are not offered.
     public enum CurveKind: String, CaseIterable, Sendable {
-        case bezier, circle
+        case bezier, circle, emptyHair, fur
 
         /// The menu's own words for them.
-        public var label: String { self == .bezier ? "Bézier" : "Circle" }
-        public var icon: String { self == .bezier ? "scribble.variable" : "circle.dashed" }
+        public var label: String {
+            switch self {
+            case .bezier:    return "Bézier"
+            case .circle:    return "Circle"
+            case .emptyHair: return "Empty Hair"
+            case .fur:       return "Fur"
+            }
+        }
+
+        public var icon: String {
+            switch self {
+            case .bezier:          return "scribble.variable"
+            case .circle:          return "circle.dashed"
+            case .emptyHair, .fur: return "comb"
+            }
+        }
+
+        /// Whether the row grows hair on the active mesh, and is greyed while
+        /// none is active, as Blender greys it. Blender draws a separator
+        /// before the first of these.
+        public var growsHair: Bool { self == .emptyHair || self == .fur }
     }
 
     /// The menu entry's text.
@@ -124,6 +143,14 @@ public extension LastOperator {
         let radius = Parameter(key: "radius", label: "Radius", kind: .float,
                                value: 1, softMin: 0.001, softMax: 100, step: 0.01)
         switch addition {
+        // The two that grow on the active mesh go where it is, not to the
+        // 3D cursor. Fur is Object ▸ Quick Effects ▸ Quick Fur.
+        case .curve(.emptyHair):
+            return addEmptyHair()
+
+        case .curve(.fur):
+            return quickEffect(.fur)
+
         case .curve(let kind):
             // Read out of `get_rna_type()` in 5.2.1: Radius, then the
             // placement every add takes. Blender names them "Add Bézier" and

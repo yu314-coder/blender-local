@@ -192,10 +192,18 @@ public enum PaintModeBpy {
     // The stroke, in the shapes a sculpt stroke answers with.
 
     public static func begin(object: String, camera: SculptCamera, viewWidth: Float,
-                             viewHeight: Float, invert: Bool = false) -> String {
+                             viewHeight: Float, mode: SculptStrokeMode = .normal) -> String {
         lead + "print(json.dumps(_bk_vw.begin(\(Bpy.quote(object)), \(camera.python), "
             + String(format: "(%.3f, %.3f)", viewWidth, viewHeight)
-            + ", '\(invert ? "INVERT" : "NORMAL")')))"
+            + ", '\(mode.rawValue)')))"
+    }
+
+    /// Sample Color / Sample Weight (or Sample Group) at a point of the 3D View.
+    public static func sample(object: String, camera: SculptCamera, viewWidth: Float, viewHeight: Float,
+                              x: Float, y: Float, group: Bool = false) -> String {
+        lead + "print(json.dumps(_bk_vw.sample(\(Bpy.quote(object)), \(camera.python), "
+            + String(format: "(%.3f, %.3f), %.3f, %.3f", viewWidth, viewHeight, x, y)
+            + ", \(group ? "True" : "False"))))"
     }
 
     public static func chunk(_ points: [SculptPoint]) -> String {

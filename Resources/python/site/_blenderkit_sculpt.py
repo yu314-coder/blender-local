@@ -66,6 +66,7 @@ import math
 import os
 import sys
 import time
+import types
 from array import array
 
 import bpy
@@ -234,6 +235,47 @@ def _needs_location(brush):
     cloth_deform = (kind == 'CLOTH' and getattr(brush, 'cloth_deform_type', '') in ('GRAB', 'SNAKE_HOOK')) \
         or (kind != 'CLOTH' and getattr(brush, 'deform_target', 'GEOMETRY') == 'CLOTH_SIM')
     return not (kind in GRAB_TOOL_TYPES or cloth_deform)
+
+
+# What Shift gives a stroke (smooth_brush_toggle_on, sculpt.cc): Mask, Slide
+# Relax and Draw Face Sets have a smooth mode of their own, and any other brush
+# is swapped for the Essentials brush Smooth, or for Blur where it paints, at
+# its own size and until the stroke ends. The numbers are the two's Spacing as
+# Blender ships them: what they have until Blender has loaded them.
+OWN_SMOOTH_TYPES = {'MASK', 'TOPOLOGY', 'DRAW_FACE_SETS'}
+SMOOTHING_BRUSHES = {'Smooth': 5, 'Blur': 10}
+
+
+def _smoothing_name(brush):
+    """The brush that makes Shift's stroke in `brush`'s place, or None for one
+    that smooths by itself."""
+    kind = brush.sculpt_brush_type
+    if kind in OWN_SMOOTH_TYPES:
+        return None
+    return 'Blur' if kind in PAINT_TYPES else 'Smooth'
+
+
+def _stroking(stroke):
+    """The brush the stroke's dabs are made with: the one in hand, or for
+    Shift's stroke the one Blender takes for it (`_smoothing_name`), in hand
+    only while the stroke is open."""
+    brush = _brush()
+    name = stroke.get('smooth_with') if stroke is not None else None
+    if name is None or brush is None or brush.name == name:
+        return brush
+    for other in bpy.data.brushes:
+        library = other.library
+        if other.name == name and library is not None \
+                and library.filepath.endswith('essentials_brushes-mesh_sculpt.blend'):
+            return other
+    return types.SimpleNamespace(name=name, sculpt_brush_type=name.upper(), stroke_method='SPACE',
+                                 spacing=SMOOTHING_BRUSHES[name])
+
+
+def _relaxes_face_sets(stroke, brush):
+    """Shift's stroke with Draw Face Sets, which moves the vertices along the
+    sets' borders and leaves the sets as they are."""
+    return bool(stroke.get('smooth')) and brush.sculpt_brush_type == 'DRAW_FACE_SETS'
 
 
 def strategy(brush):
@@ -674,15 +716,17 @@ def _has_open_edge(obj):
         return True
 
 
-def _ensure_mask_layer(obj):
+def _ensure_mask_layer(obj, smooth=False):
     """The mask the Mask brush writes. On a Multires level it lives in a grid
     layer that only the brush's invoke and the mask operators create, and a
     Mask stroke by EXEC_DEFAULT on a Multires object without it crashed desktop
     5.2.1. A box mask gesture outside the view creates the layer and masks
     nothing (measured: FINISHED, and the Mask stroke after it ran). Its undo
     step is one of the stroke's, counted with the rest. Without Multires the
-    brush makes `.sculpt_mask` itself (measured), and nothing is needed."""
-    if active_multires(obj) is None:
+    brush makes `.sculpt_mask` itself (measured), and nothing is needed, but
+    for Shift's stroke, which smooths the mask there is: on a mesh with none
+    it took the app's Blender down (2026-12-23)."""
+    if active_multires(obj) is None and not (smooth and '.sculpt_mask' not in obj.data.attributes):
         return
     window, area, region = _knife.view3d(WHAT)
     with bpy.context.temp_override(window=window, area=area, region=region):
@@ -991,7 +1035,7 @@ def _spacing(stroke, pressure, delta=0.0, length=0.0):
     pressure still to come over the `length` still to go. Measured against
     desktop 5.2.1 with a pen pressing from 0.25 to 1: Clay Thumb was 24% off
     while this spaced it by the full size."""
-    brush = _brush()
+    brush = _stroking(stroke)
     spacing = brush.spacing
     if brush.stroke_method in ('SPACE', 'LINE') and getattr(brush, 'use_pressure_spacing', False):
         spacing = spacing * (1.5 - pressure)
@@ -1029,7 +1073,7 @@ def _space(stroke, points):
     """The dabs Blender's modal stroke would add for `points`, continuing the
     stroke so far. Points are (x, y, pressure, time) in region pixels."""
     dabs = []
-    brush = _brush()
+    brush = _stroking(stroke)
     # paint_space_stroke_enabled: a Space stroke, and not a grab tool (the
     # cloth brush is spaced whatever it deforms). A Line is spaced too, at
     # its end (`paint_stroke_line_end` calls `paint_space_stroke` without
@@ -1265,15 +1309,11 @@ def begin(name, camera, view, mode='NORMAL'):
         _stroke = None
     if mode not in ('NORMAL', 'INVERT', 'SMOOTH'):
         raise Refusal("A stroke is NORMAL, INVERT or SMOOTH, not " + repr(mode) + ".")
-    try:
-        offered = {item.identifier for item in
-                   bpy.ops.sculpt.brush_stroke.get_rna_type().properties['mode'].enum_items}
-    except Exception:
-        offered = {mode}
-    if mode not in offered:
-        # This Blender's stroke has no SMOOTH of its own (Shift takes the
-        # Smooth brush instead): said in words, where it was a TypeError.
-        raise Refusal("Blender's stroke has no " + mode.capitalize() + " mode here. Take the Smooth brush.")
+    # Shift is the operator's `brush_toggle` and Ctrl its `mode`, which has no
+    # SMOOTH.
+    smooth = mode == 'SMOOTH'
+    if smooth:
+        mode = 'NORMAL'
     # _require makes Blender's undo stack if there is none, before the mark:
     # the step that starts it is the one the stroke is undone back to.
     steps = _undo.blender_steps()
@@ -1289,7 +1329,7 @@ def begin(name, camera, view, mode='NORMAL'):
             raise Refusal("Blender's sculpt brush cannot run on " + obj.name + " here.")
     mark = _orphan_mark if _orphan_mark is not None else _undo.mark()
     if brush.sculpt_brush_type == 'MASK':
-        _ensure_mask_layer(obj)
+        _ensure_mask_layer(obj, smooth)
     _orphan_mark = None
     # On a Multires level nothing a chunk makes can be shown until the stroke
     # ends (`_mirror`), and taking a chunk back to replay it costs a rebuild
@@ -1298,16 +1338,22 @@ def begin(name, camera, view, mode='NORMAL'):
     # Blender's one stroke when the finger lifts — what it shows then is
     # exactly what Blender made, and nothing is shown before.
     deferred = active_multires(obj) is not None
+    smooth_with = _smoothing_name(brush) if smooth else None
+    # Smooth and Blur are spaced brushes that move nothing by the mouse's
+    # travel, whatever the brush they stand in for does.
+    streamed = 'replay' if smooth_with is not None else strategy(brush)
     _stroke = dict(object=obj.name, camera=dict(camera), view=tuple(view), mode=mode,
-                   brush=brush.name, strategy=strategy(brush), deferred=deferred, mapped=mapped,
+                   smooth=smooth, smooth_with=smooth_with, held=brush.name,
+                   brush=brush.name, strategy=streamed, deferred=deferred, mapped=mapped,
                    last=None, dabs=[], open=[], first=None, current=None, location=None,
                    rewindable=False, loads=getattr(_undo, '_loads', 0), segments=0, total=0,
                    anchor=None, mark=mark, top=_undo.mark(), moved=False, rewind_ms=0.0,
                    chunks=0, pushed=0, timings=[], fresh=fresh,
                    all=[], location0=None, has_location0=False, steps=0, cut_ms=0.0, last_ms=0.0,
-                   samples=[], sample_at=0, input_samples=_input_samples(brush),
+                   samples=[], sample_at=0,
+                   input_samples=_input_samples(_stroking(dict(smooth_with=smooth_with))),
                    continuing=(not deferred and keeps_strokes_open()
-                               and strategy(brush) in ('replay', 'anchored')),
+                               and streamed in ('replay', 'anchored')),
                    is_open=False)
     return dict(strategy='deferred' if deferred else _stroke['strategy'], brush=brush.name,
                 scale=mapped[0], region=[mapped[1], mapped[2]])
@@ -1365,8 +1411,10 @@ def _close_open(stroke):
     return pushed
 
 
-def _run(stroke, elements, override_location, opening=0):
-    """One `brush_stroke`, and whether it pushed an undo step.
+def _run(stroke, elements, override_location, opening=0, anchor=False):
+    """One `brush_stroke`, and whether it pushed an undo step. `anchor`: the
+    dab at zero strength under a stroke (`_anchor`), which stays with the brush
+    in hand: that strength is not the smoothing brush's.
 
     Whether it did is read from Blender's stack, not from what the operator
     returns: called by EXEC_DEFAULT it answers FINISHED whether or not its
@@ -1378,7 +1426,7 @@ def _run(stroke, elements, override_location, opening=0):
     # past `undo_steps` when one is pushed, which could be the history's.
     _undo.reserve(stroke['pushed'] + 2)
     before = _undo.mark()
-    brush = _brush()
+    brush = _brush() if anchor else _stroking(stroke)
     strength_scale, pressure_scale = _spacing_attenuation(brush, stroke['mode'])
     if pressure_scale != 1.0:
         elements = [dict(element, pressure=element['pressure'] * pressure_scale) for element in elements]
@@ -1407,6 +1455,8 @@ def _run(stroke, elements, override_location, opening=0):
         # `opening`: 1 leaves the stroke open after these elements, 2 ends
         # the open one (`keeps_strokes_open`).
         more = dict(open=opening) if opening else {}
+        if stroke.get('smooth') and not (anchor and stroke['smooth_with'] is not None):
+            more['brush_toggle'] = 'SMOOTH'
         result = bpy.ops.sculpt.brush_stroke('EXEC_DEFAULT', True, stroke=elements,
                                              mode=stroke['mode'],
                                              override_location=override_location, **more)
@@ -1415,6 +1465,7 @@ def _run(stroke, elements, override_location, opening=0):
             _strength_owner().strength = kept
         if local_area:
             _brush().cloth_simulation_area_type = 'LOCAL'
+    stroke['held'] = getattr(_brush(), 'name', None)
     if 'FINISHED' not in result:
         return False
     if opening == 1:
@@ -1451,7 +1502,7 @@ def _check_between_chunks(stroke):
     if obj is None or obj.name != stroke['object'] or obj.mode != 'SCULPT':
         raise Refusal("The stroke's object left Sculpt Mode part way through.")
     brush = _brush()
-    if brush is None or brush.name != stroke['brush']:
+    if brush is None or brush.name != stroke['held']:
         raise Refusal("The brush changed part way through the stroke.")
     if getattr(_undo, '_loads', 0) != stroke['loads']:
         raise Refusal("A file was loaded part way through the stroke.")
@@ -1600,7 +1651,8 @@ def _anchor(stroke, dab):
     owner.strength = 0.0
     brush.auto_smooth_factor = 0.0
     try:
-        pushed = _run(stroke, _stroke_elements([dab], stroke['location']), stroke['location'] is None)
+        pushed = _run(stroke, _stroke_elements([dab], stroke['location']), stroke['location'] is None,
+                      anchor=True)
     finally:
         owner.strength = saved
         brush.auto_smooth_factor = smooth
@@ -1719,7 +1771,7 @@ def _make_deferred(stroke):
     brushes, first to last for a Line."""
     obj = _check_between_chunks(stroke)
     _check_history(stroke)
-    brush = _brush()
+    brush = _stroking(stroke)
     kind = stroke['strategy']
     window, area, region = _knife.view3d(WHAT)
     space = area.spaces.active
@@ -1815,7 +1867,7 @@ def chunk(points):
     started = time.perf_counter()
     obj = _check_between_chunks(stroke)
     _check_history(stroke)
-    brush = _brush()
+    brush = _stroking(stroke)
     window, area, region = _knife.view3d(WHAT)
     space = area.spaces.active
     rv3d = space.region_3d
@@ -2172,7 +2224,7 @@ _changes = [0]
 
 # Brushes that change what `push_mask` sends — the mask, the face sets, the
 # colour attribute — and so are mirrored whole after every chunk.
-_PAINTING_BRUSHES = {'MASK', 'DRAW_FACE_SETS', 'PAINT', 'SMEAR'}
+_PAINTING_BRUSHES = ATTRIBUTE_TYPES
 
 # Set False to mirror every chunk whole, as before `_mirror_moved`.
 MOVED_ONLY = True
@@ -2208,8 +2260,9 @@ def _mirror_moved(obj, stroke):
     if (move is None or obj.use_dynamic_topology_sculpting or len(obj.modifiers)
             or mesh.shape_keys is not None or active_multires(obj) is not None):
         return False
-    brush = _brush()
-    if brush is None or brush.sculpt_brush_type in _PAINTING_BRUSHES:
+    brush = _stroking(stroke)
+    if brush is None or (brush.sculpt_brush_type in _PAINTING_BRUSHES
+                         and not _relaxes_face_sets(stroke, brush)):
         return False
     try:
         count = len(mesh.vertices)
@@ -2495,10 +2548,12 @@ def _mirror_painted(obj, stroke):
     if (obj.use_dynamic_topology_sculpting or len(obj.modifiers)
             or mesh.shape_keys is not None or active_multires(obj) is not None):
         return False
-    brush = _brush()
+    brush = _stroking(stroke)
     kind = brush.sculpt_brush_type if brush is not None else None
+    if kind is not None and _relaxes_face_sets(stroke, brush):
+        return False
     try:
-        if kind in ('PAINT', 'SMEAR'):
+        if kind in PAINT_TYPES:
             send = getattr(_blenderkit, 'sync_paint', None)
             layer = mesh.color_attributes.active_color
             if send is None or layer is None or layer.domain not in ('POINT', 'CORNER'):
@@ -3669,6 +3724,25 @@ def _aimed(what, point, camera, view):
     space = area.spaces.active
     override = bpy.context.temp_override(window=window, area=area, region=region)
     return override, space, region
+
+
+class aimed_view:
+    """`with aimed_view(what, camera, view):` — Blender's 3D View aimed as the
+    one on screen, and the context inside it: for the operators that work
+    along the view (Grease Pencil's Reproject Strokes ▸ View, Outline ▸ View)."""
+
+    def __init__(self, what, camera, view):
+        self.what, self.camera, self.view = what, camera, view
+
+    def __enter__(self):
+        window, area, region = _knife.view3d(self.what)
+        space = area.spaces.active
+        aim(space, space.region_3d, region, self.camera, self.view)
+        self.override = bpy.context.temp_override(window=window, area=area, region=region)
+        return self.override.__enter__()
+
+    def __exit__(self, *exc):
+        return self.override.__exit__(*exc)
 
 
 FACE_SET_EDIT_MODES = ('GROW', 'SHRINK', 'DELETE_GEOMETRY', 'FAIR_POSITIONS', 'FAIR_TANGENCY')

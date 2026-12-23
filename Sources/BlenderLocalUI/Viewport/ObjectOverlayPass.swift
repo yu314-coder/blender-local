@@ -52,7 +52,7 @@ final class ObjectOverlayPass {
 
     /// `library` is the app's default one unless given — a host tool compiles
     /// ObjectOverlays.metal itself.
-    init?(device: MTLDevice, library: MTLLibrary? = nil) {
+    init?(device: MTLDevice, library: MTLLibrary? = nil, overEverything: Bool = false) {
         guard let library = library ?? device.makeDefaultLibrary(),
               let vertexFunction = library.makeFunction(name: "overlay_line_vertex"),
               let fragmentFunction = library.makeFunction(name: "overlay_line_fragment")
@@ -73,8 +73,8 @@ final class ObjectOverlayPass {
         guard let pipeline = try? device.makeRenderPipelineState(descriptor: d) else { return nil }
 
         let state = MTLDepthStencilDescriptor()
-        state.depthCompareFunction = .lessEqual
-        state.isDepthWriteEnabled = true
+        state.depthCompareFunction = overEverything ? .always : .lessEqual
+        state.isDepthWriteEnabled = !overEverything
         guard let depth = device.makeDepthStencilState(descriptor: state) else { return nil }
         self.pipeline = pipeline
         self.depth = depth
@@ -110,11 +110,11 @@ final class ObjectOverlayPass {
     /// `w` names, measured from the end it is at towards the other end — so
     /// the far end's sides are the near end's, reversed.
     private func appendRibbon(_ line: OverlayGeometry.Line) {
-        let a = line.a, b = line.b
-        let aMinus = OverlayLineVertex(position: SIMD4(a, -1), other: SIMD4(b, 0), color: line.color)
-        let aPlus = OverlayLineVertex(position: SIMD4(a, 1), other: SIMD4(b, 0), color: line.color)
-        let bSameAsAPlus = OverlayLineVertex(position: SIMD4(b, -1), other: SIMD4(a, 0), color: line.color)
-        let bSameAsAMinus = OverlayLineVertex(position: SIMD4(b, 1), other: SIMD4(a, 0), color: line.color)
+        let a = line.a, b = line.b, w = line.width
+        let aMinus = OverlayLineVertex(position: SIMD4(a, -1), other: SIMD4(b, w), color: line.color)
+        let aPlus = OverlayLineVertex(position: SIMD4(a, 1), other: SIMD4(b, w), color: line.color)
+        let bSameAsAPlus = OverlayLineVertex(position: SIMD4(b, -1), other: SIMD4(a, w), color: line.color)
+        let bSameAsAMinus = OverlayLineVertex(position: SIMD4(b, 1), other: SIMD4(a, w), color: line.color)
         vertices += [aMinus, aPlus, bSameAsAPlus, aMinus, bSameAsAPlus, bSameAsAMinus]
     }
 
@@ -137,19 +137,35 @@ final class ObjectOverlayPass {
     /// Where a renderer keeps its pass: one per renderer, so two viewports on
     /// screen never write into each other's buffers mid-frame.
     fileprivate static var association: UInt8 = 0
+    fileprivate static var pathAssociation: UInt8 = 0
 }
 
 extension ViewportRenderer {
-    /// Cameras, lights and empties, as Blender's overlays draw them — unless
-    /// the Overlays toggle is off, which hides them in Blender too.
+    /// Cameras, lights and empties, and the box of hair that Displays As
+    /// Bounds, as Blender's overlays draw them — unless the Overlays toggle is
+    /// off, which hides them in Blender too.
     func drawObjectOverlays(_ encoder: MTLRenderCommandEncoder, viewProjection: simd_float4x4,
                             drawableSize: CGSize) {
         guard options.showOverlays, pointSize.width > 0, pointSize.height > 0 else { return }
         let view = OverlayView(camera: camera, size: pointSize)
-        let geometry = ObjectOverlays.geometry(in: scene, view: view)
+        var geometry = ObjectOverlays.geometry(in: scene, view: view)
+        geometry.append(hairBounds())
         guard !geometry.isEmpty, let pass = objectOverlayPass(device: encoder.device) else { return }
         pass.draw(geometry, encoder: encoder, viewProjection: viewProjection,
                   drawableSize: drawableSize,
+                  pixelsPerPoint: Float(drawableSize.width / pointSize.width))
+    }
+
+    /// The motion paths, over everything, as Blender draws them
+    /// (`MotionPath::draw_color_only` has no depth to test).
+    func drawMotionPaths(_ encoder: MTLRenderCommandEncoder, viewProjection: simd_float4x4, drawableSize: CGSize) {
+        guard options.showOverlays, !scene.motionPaths.isEmpty, pointSize.width > 0, pointSize.height > 0 else { return }
+        let view = OverlayView(camera: camera, size: pointSize)
+        var geometry = OverlayGeometry()
+        for path in scene.motionPaths { geometry.append(path.geometry(at: scene.frameCurrent, view: view)) }
+        guard !geometry.isEmpty, let pass = overlayPass(device: encoder.device, key: &ObjectOverlayPass.pathAssociation,
+                                                        overEverything: true) else { return }
+        pass.draw(geometry, encoder: encoder, viewProjection: viewProjection, drawableSize: drawableSize,
                   pixelsPerPoint: Float(drawableSize.width / pointSize.width))
     }
 
@@ -170,14 +186,18 @@ extension ViewportRenderer {
     }
 
     private func objectOverlayPass(device: MTLDevice) -> ObjectOverlayPass? {
-        let stored = objc_getAssociatedObject(self, &ObjectOverlayPass.association)
+        overlayPass(device: device, key: &ObjectOverlayPass.association, overEverything: false)
+    }
+
+    private func overlayPass(device: MTLDevice, key: UnsafeRawPointer, overEverything: Bool) -> ObjectOverlayPass? {
+        let stored = objc_getAssociatedObject(self, key)
         if let pass = stored as? ObjectOverlayPass { return pass }
         // A pipeline that failed to build once will fail again; say so once
         // and stop asking every frame.
         guard stored == nil else { return nil }
-        let pass = ObjectOverlayPass(device: device)
+        let pass = ObjectOverlayPass(device: device, overEverything: overEverything)
         if pass == nil { print("[Blender Local] the camera, light and empty overlay pipeline did not build") }
-        objc_setAssociatedObject(self, &ObjectOverlayPass.association, pass ?? NSNull(),
+        objc_setAssociatedObject(self, key, pass ?? NSNull(),
                                  .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         return pass
     }

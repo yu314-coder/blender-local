@@ -35,7 +35,10 @@ targets:
     info:
       path: Resources/Info.plist
       properties:
-        UIFileSharingEnabled: true
+        # Off since the user's folder moved to the shared container, which
+        # Files shows through the extension (BlenderLocalFiles): on, Files
+        # also showed the app's own Documents under On My iPad, now empty.
+        UIFileSharingEnabled: false
         # A render goes on when the app is left (iPadOS 26 continued
         # processing, RenderBreak.swift): the one task it asks for.
         BGTaskSchedulerPermittedIdentifiers:
@@ -87,6 +90,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
     sources:
       - path: Sources
+      # Where the user's files are: shared with the Files extension.
+      - path: Shared
       - path: Resources/Assets.xcassets
       # Which of Apple's required-reason APIs the app uses, and why. See the
       # comment in the file.
@@ -119,6 +124,8 @@ targets:
         embed: true
         codeSign: true
       - package: SwiftTerm
+      # Blender Local in the Files app's sidebar (FileProvider/).
+      - target: BlenderLocalFiles
     settings:
       base:
         # iPhone and iPad (user, 2026-11-13). On an iPhone, or any narrow
@@ -148,12 +155,21 @@ targets:
         # files, scripts, and now Documents/Renders — so the Files app shows
         # it. Without these two keys the Render panel's "in Files ▸ Blender
         # Local ▸ Renders" was a promise the app did not keep.
-        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: YES
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: NO
         # Blender Local is a new app record, so it starts at 1.0 (1) — it does
         # not continue BenchCode's build numbering.
-        MARKETING_VERSION: "1.4"
+        MARKETING_VERSION: "1.4.2"
         # Build numbers restart with each version: 1.1 starts at build 1.
-        CURRENT_PROJECT_VERSION: "1"
+        CURRENT_PROJECT_VERSION: "9"
+
+        # The main thread's stack, 8 MB as a Mac's is, not iOS's 1 MB. The
+        # first layout resolves LayoutWorkspace's view types, nested deeply
+        # enough that Swift's runtime ran through 1 MB doing it on iOS 26:
+        # version 1.4 closed at launch on an iPhone 11 (issue 16). Address
+        # space only; pages are used as the stack grows.
+        # Release only: a Debug build links the app's code as a debug dylib,
+        # which the flag is not valid for.
+        "OTHER_LDFLAGS[config=Release]": "$(inherited) -Wl,-stack_size,0x800000"
 
         # ITMS-90683. bpy links FFmpeg's libavdevice, whose AVFoundation input
         # backend references AVCaptureDevice/AVCaptureSession. Blender Local
@@ -218,3 +234,25 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           "$SRCROOT/scripts/compile-python.sh"
+
+  # Blender Local as a location in the Files app's sidebar: a File Provider
+  # extension over the user's folder in the shared container (Shared/AppGroup.swift).
+  BlenderLocalFiles:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: FileProvider
+        excludes: [Info.plist]
+      - path: Shared
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1,2"
+        PRODUCT_BUNDLE_IDENTIFIER: euleryu.blenderkit.Files
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Config/BlenderLocalFiles.entitlements
+        INFOPLIST_FILE: FileProvider/Info.plist
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Blender Local
+        MARKETING_VERSION: "1.4.2"
+        CURRENT_PROJECT_VERSION: "9"
+        SKIP_INSTALL: YES

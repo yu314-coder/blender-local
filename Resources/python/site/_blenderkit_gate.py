@@ -118,6 +118,7 @@ _RUNTIME = frozenset(('location_mass_center', 'rotation_estimate', 'scale_estima
 # `_props(ColorRampElement)` having left the colour out), and a driver can
 # read any colour.
 _NEVER = frozenset(('rna_type', 'name', 'name_full', 'show_expanded', 'is_active', 'is_override_data',
+                    'node_warnings',
                     'execution_time', 'persistent_uid', 'active', 'is_valid', 'error_location',
                     'error_rotation', 'matrix_world', 'matrix_local', 'matrix_basis', 'dimensions',
                     'select', 'select_head', 'select_tail', 'select_control_point', 'select_left_handle',
@@ -140,8 +141,10 @@ _TIME_STRETCH = ('frame_map_old', 'frame_map_new')
 
 # Edit Mode, Sculpt Mode and the paint modes hold a mesh apart from its data
 # (an edit mesh, a sculpt session): its elements are changed by operators,
-# priced as they are called, never by a write.
-_HELD_MODES = frozenset(('EDIT', 'SCULPT', 'VERTEX_PAINT', 'WEIGHT_PAINT', 'TEXTURE_PAINT'))
+# priced as they are called, never by a write. Hair and Grease Pencil have
+# Sculpt Modes of their own.
+_HELD_MODES = frozenset(('EDIT', 'SCULPT', 'VERTEX_PAINT', 'WEIGHT_PAINT', 'TEXTURE_PAINT', 'SCULPT_CURVES',
+                         'SCULPT_GREASE_PENCIL'))
 # Operators whose own run re-reads the whole scene from somewhere else — a
 # file, an undo step, the history — and whose update afterwards is therefore
 # not a change to price: what they load is what Blender held before.
@@ -417,8 +420,7 @@ def _pointer_readable(orig, ident, dg):
     (see the note above): always where its type is one Blender copies (the
     copy then points at a copy, alive until the depsgraph's next rebuild,
     which comes after depsgraph_update_pre)."""
-    rna = orig.bl_rna
-    kind = _uncopied_props.get((rna.identifier, rna.as_pointer(), ident))
+    kind = _uncopied_props.get((_type_key(orig), ident))
     if kind is None:
         return True
     if kind == 'ANY':
@@ -474,14 +476,26 @@ class Struct:
         return "Struct(%s, %s, %s)" % (self.kind, getattr(self.obj, 'name', None), getattr(self.item, 'name', None))
 
 
+def _type_key(struct):
+    """What `struct`'s RNA type is known by in the caches here: its name and
+    address, and for the types Blender makes per node group (a Geometry Nodes
+    modifier's inputs, all named after the socket) its settings. Those go
+    with their group and the next one's may lie at the same address: of 1,125
+    met while Blender's hair groups were added and removed, 23 did, with
+    settings of other kinds (desktop 5.2.1: an Integer compared as an object,
+    an error in place of the modifier)."""
+    rna = struct.bl_rna
+    if isinstance(struct, bpy.types.PropertyGroup):
+        return rna.identifier, tuple((p.identifier, p.type, p.fixed_type.identifier if p.type == 'POINTER' else '')
+                                     for p in rna.properties)
+    return rna.identifier, rna.as_pointer()
+
+
 def _props(struct):
     """(identifier, type, flags) of `struct`'s settings worth comparing, by
     its RNA type, once."""
     rna = struct.bl_rna
-    # By the type itself: a Geometry Nodes modifier's inputs are types made
-    # per group, all named after the socket (`Socket_1`), an Int in one group
-    # and an Object in another.
-    key = (rna.identifier, rna.as_pointer())
+    key = _type_key(struct)
     found = _props_cache.get(key)
     if found is not None:
         return found
@@ -521,9 +535,9 @@ def _props(struct):
                 if p.is_readonly:
                     continue
                 if fixed.identifier == 'ID':
-                    _uncopied_props[(rna.identifier, rna.as_pointer(), ident)] = 'ANY'
+                    _uncopied_props[(key, ident)] = 'ANY'
                 elif fixed.identifier in _UNCOPIED:
-                    _uncopied_props[(rna.identifier, rna.as_pointer(), ident)] = _UNCOPIED[fixed.identifier]
+                    _uncopied_props[(key, ident)] = _UNCOPIED[fixed.identifier]
                 found.append((ident, 'ID', 1))
             else:
                 found.append((ident, 'STRUCT', 0))
@@ -561,7 +575,7 @@ def _owned(orig, ident, value):
     compared. Measured: compared as its own, an object's active shape key
     read the copy's active key against the original's — Thin's Value
     against Basis's — whenever the active key had just changed."""
-    key = (orig.bl_rna.identifier, orig.bl_rna.as_pointer(), ident)
+    key = (_type_key(orig), ident)
     known = _owned_cache.get(key)
     if known is not None:
         return known
@@ -584,6 +598,12 @@ _NOT_ITEMS = frozenset((('AnimData', 'drivers'), ('AnimData', 'nla_tracks'), ('M
                         ('Curve', 'splines'), ('TextCurve', 'splines'), ('SurfaceCurve', 'splines'),
                         ('Spline', 'points'), ('Spline', 'bezier_points'), ('MetaBall', 'elements'),
                         ('Lattice', 'points'), ('Pose', 'bones'), ('PoseBone', 'constraints'),
+                        # Hair's own arrays, compared as `_hair_shape`. Its curves' starts were
+                        # put back one by one for the price: after Edit Mode's Subdivide of
+                        # 13 guides it counted 12 points a curve where Blender had 562.
+                        ('Curves', 'points'), ('Curves', 'curves'), ('Curves', 'position_data'),
+                        ('Curves', 'curve_offset_data'), ('Curves', 'normals'), ('Curves', 'attributes'),
+                        ('Curves', 'color_attributes'),
                         ('FCurve', 'keyframe_points'), ('FCurve', 'sampled_points'), ('FCurve', 'modifiers'),
                         ('Scene', 'view_layers'), ('Scene', 'objects'), ('Scene', 'timeline_markers'),
                         ('Scene', 'keying_sets'), ('Scene', 'keying_sets_all')))
@@ -609,6 +629,20 @@ def _diff_owned_items(orig, ident, a, b, dg, out, structs, depth):
     for x, y in zip(a, b):
         if hasattr(x, 'bl_rna'):
             _diff_struct(x, y, dg, out, depth + 1, structs)
+
+
+# The data each hair object had when Blender last evaluated it, by session id.
+_hair_data = {}
+
+
+def note_hair(*_):
+    """After each evaluation (`depsgraph_update_post`, and a file's load)."""
+    _hair_data.clear()
+    if not len(bpy.data.hair_curves):
+        return                              # most scenes: nothing to go through
+    for o in bpy.data.objects:
+        if o.type == 'CURVES' and o.data is not None:
+            _hair_data[o.session_uid] = o.data.session_uid
 
 
 def _diff_struct(orig, copy, dg, out, depth=0, structs=None):
@@ -656,6 +690,17 @@ def _diff_struct(orig, copy, dg, out, depth=0, structs=None):
             # copy of its own (measured: a cube under an Array, and one with
             # no modifiers, whose evaluated data is not a copy at all); the
             # name is its own's, which is what is compared.
+            if orig.type == 'CURVES':
+                # Hair is the exception: Geometry Nodes hand back a Curves named
+                # "Curves", whatever its own is called. Read as a change, a
+                # refusal put a second fur's data back to the first one's
+                # (desktop 5.2.1: Quick Fur on two meshes, a Density refused on
+                # the second, which then grew on the first's mesh).
+                was = _hair_data.get(orig.session_uid)
+                if a is not None and was is not None and a.session_uid != was:
+                    old = next((c for c in bpy.data.hair_curves if c.session_uid == was), None)
+                    out.append(Change(orig, ident, old if old is not None else Struct('gone'), a, 1))
+                continue
             now = (type(a).__name__, a.name) if a is not None else None
             then = (type(b).__name__, b.name) if b is not None else None
             if now != then:
@@ -1007,7 +1052,7 @@ def _readers(mesh):
         probe.close()
     places, names = False, set()
     for obj in reach:
-        if obj.type == 'META' or len(getattr(obj, 'particle_systems', ())):
+        if obj.type in ('META', 'CURVES') or len(getattr(obj, 'particle_systems', ())):
             places = True
         for m in obj.modifiers:
             if not m.show_viewport:
@@ -1453,9 +1498,9 @@ def _diff(orig, copy, dg, out, structs, edit_only=False):
         # round 3 (October 29), desktop 5.2.1, the budget lowered to 100,000:
         # `add_curves([1000] * 200)` on a Curves object in the scene took it
         # 40 → 200,040 points with no refusal; the type was compared nowhere.
-        counts = (len(orig.points), len(orig.curves))
-        if counts != (len(copy.points), len(copy.curves)):
-            structs.append(Struct('grown', None, None, orig, "%s points" % format(counts[0], ',')))
+        _diff_struct(orig, copy, dg, out, 0, structs)
+        if _hair_shape(orig) != _hair_shape(copy):
+            structs.append(Struct('grown', None, None, orig, "%s points" % format(len(orig.points), ',')))
         return
     if type(orig).__name__ == 'GreasePencil':
         # Its own settings, and its drawings' points as no value puts back:
@@ -1465,6 +1510,12 @@ def _diff(orig, copy, dg, out, structs, edit_only=False):
         if _gp_shape(orig) != _gp_shape(copy):
             structs.append(Struct('grown', None, None, orig, "its strokes"))
         return
+
+
+def _hair_shape(data):
+    """What a count of hair curves reads: their points, how many they are, and
+    the points of the longest, which Interpolate Hair Curves gives every hair."""
+    return len(data.points), len(data.curves), _budget()._sibling('_blenderkit_haircount').longest_curve(data)
 
 
 def _diff_scene_pointer(owner, key, now, then, dg, out):
@@ -2108,7 +2159,7 @@ def _dependencies(objects):
                 if getattr(settings, 'instance_collection', None) is not None:
                     reads.extend(settings.instance_collection.all_objects)
             data = obj.data
-            for key in ('bevel_object', 'taper_object', 'follow_curve'):
+            for key in ('bevel_object', 'taper_object', 'follow_curve', 'surface'):
                 other = getattr(data, key, None) if data is not None else None
                 if isinstance(other, bpy.types.Object):
                     reads.append(other)
@@ -2286,6 +2337,8 @@ def pending(dg=None, edit_only=False, every_edit_mesh=False, layer=None, frame=F
         orig = _original(copy, dg)
         if orig is None:
             continue
+        if name == 'GeometryNodeTree':
+            _budget()._sibling('_blenderkit_haircount').forget()
         seen.add(orig.as_pointer())
         if name == 'Mesh' and update.is_updated_geometry:
             tagged.add(orig.as_pointer())
@@ -2505,6 +2558,8 @@ def _signature(structs):
 
 
 def _data_counts(data):
+    if type(data).__name__ == 'Curves':
+        return _hair_shape(data)
     counts = []
     for name in ('vertices', 'edges', 'polygons', 'loops', 'splines', 'elements', 'points', 'curves'):
         collection = getattr(data, name, None)
@@ -2832,6 +2887,9 @@ def _judge(found, title=None):
     budget = _budget()
     changes = list(found.changes)
     structs = list(found.structs)
+    if any(s.kind in ('new', 'modifier_added') for s in structs) or any(c.key == 'node_group' for c in changes):
+        # A group edited while nothing used it told no update of it.
+        budget._sibling('_blenderkit_haircount').forget()
     # Worked out from the state as written, before anything is put back.
     failed = None
     try:
@@ -3502,6 +3560,8 @@ class calling:
             _calls.append(_calls[-1])
             return self
         settle(self.path)
+        if self.path in _budget()._BAKES and not _busy:
+            _budget().price_simulation(self.path, self.keywords)
         if _real() and not _busy:
             self.edit = _EditGuard.begin(self.path, args=self.args, keywords=self.keywords)
             self.font = _FontGuard.begin(self.path)
@@ -4362,6 +4422,11 @@ def _frame_pre(scene=None, depsgraph=None):
     if _busy or not _real():
         return
     _guard_handlers()
+    call = _in_call()
+    if scene is not None and (depsgraph is None or depsgraph.mode == 'VIEWPORT') and not (
+            call is not None and call[0] in _budget()._BAKES):
+        with _Busy():
+            _budget().bound_simulations(scene)
     _in_handler(scene, depsgraph, frame=True)
 
 
@@ -4638,6 +4703,7 @@ def _post(scene=None, depsgraph=None, *_):
         _refresh_edit(depsgraph)
     except (AttributeError, ReferenceError, RuntimeError, TypeError):
         _edit_snaps.clear()
+    note_hair()
     if _edit_mesh_states:
         editing = {o.data.as_pointer() for o in _edited_meshes()}
         for p in [p for p in _edit_mesh_states if p not in editing]:
@@ -4690,8 +4756,27 @@ def _note_loaded(*_):
             _loaded_layers.add(layer.as_pointer())
     except (AttributeError, ReferenceError, RuntimeError):
         layer = None
+    _budget()._sibling('_blenderkit_haircount').forget()
     _price_script_load(layer)
+    _hold_hair(layer)
     _snapshot_load()
+    note_hair()
+
+
+def _hold_hair(layer):
+    """Hair a load, an undo or a redo brings back that does not fit in the memory
+    left (`_blenderkit_budget.hold_hair`), said by the mirror."""
+    if layer is None or _busy or not _real() or not len(bpy.data.hair_curves):
+        return
+    call = _in_call()
+    try:
+        with _Busy():
+            said = _budget().hold_hair(layer, call is None or call[0] in _FILE_LOADS)
+    except Exception as error:                       # noqa: BLE001 - a handler cannot raise
+        print("[Blender Local] the hair that came back could not be weighed: %s" % error)
+        return
+    if said is not None:
+        _refusals.append((None, said))
 
 
 # The file loads a script makes. What the app opens — the Open sheet, the

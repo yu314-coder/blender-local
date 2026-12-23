@@ -97,7 +97,7 @@ public enum ConsoleShell {
     public static func enterWorkFolder() {
         let files = FileManager.default
         guard files.currentDirectoryPath == "/" else { return }
-        let home = NSHomeDirectory()
+        let home = AppGroup.home
         for folder in [home + "/Documents/Scripts", home + "/Documents"] {
             guard (try? files.createDirectory(atPath: folder, withIntermediateDirectories: true)) != nil,
                   files.changeCurrentDirectoryPath(folder) else { continue }
@@ -134,7 +134,7 @@ public enum ConsoleShell {
     /// The prompt for `mode` on this device, in the folder the shell is in.
     public static func prompt(mode: Mode) -> String {
         prompt(mode: mode, user: user, host: host,
-               cwd: FileManager.default.currentDirectoryPath, home: NSHomeDirectory())
+               cwd: FileManager.default.currentDirectoryPath, home: AppGroup.home)
     }
 
     /// `cwd` with the home folder written `~`, as BenchCode's prompt writes it.

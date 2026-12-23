@@ -385,3 +385,89 @@ def move(uid, link=False, new_collection=None):
     if new_collection is not None:
         return run(collection_uid=uid, is_new=True, new_collection_name=str(new_collection))
     return run(collection_uid=uid)
+
+
+# ---------------------------------------------------------------------------
+# Dragging in the Outliner
+
+def _objects_named(names):
+    found = [bpy.data.objects.get(n) for n in names]
+    if any(o is None for o in found):
+        raise Refusal("An object the Outliner showed is gone.")
+    return found
+
+
+def _object_mode(objects, what):
+    for o in objects:
+        mode = getattr(o, 'mode', 'OBJECT')
+        if mode != 'OBJECT':
+            raise Refusal(what + " needs Object Mode; " + o.name + " is in " + mode.replace('_', ' ').title()
+                          + " Mode.")
+
+
+def drop_objects(names, sources, uid):
+    """Objects dropped on a collection's row (`outliner.collection_drop`):
+    each moves out of the collection it was dragged from, `sources` by
+    position, 0 for the first it is in (`BKE_collection_object_move`)."""
+    objects = _objects_named(names)
+    target = collection(uid)
+    _object_mode(objects, "Move to Collection")
+    for o in objects:
+        instanced = getattr(o, 'instance_collection', None)
+        if instanced is not None and _inside(target, instanced):
+            raise Refusal(o.name + " instances " + instanced.name + ", so it cannot be moved into " + target.name + ".")
+    moved = 0
+    for o, source in zip(objects, sources):
+        origin = collection(source) if source else next(iter(o.users_collection), None)
+        if origin == target:
+            continue
+        if o not in target.objects[:]:
+            target.objects.link(o)
+        if origin is not None and o in origin.objects[:]:
+            origin.objects.unlink(o)
+        moved += 1
+    if not moved:
+        raise Refusal("It is already in " + (target.name if uid != bpy.context.scene.collection.session_uid
+                                             else SCENE_COLLECTION) + ".")
+
+
+def drop_collection(uid, source, into):
+    """A collection dropped on another's row: moved inside it, out of the
+    parent it was dragged from (`BKE_collection_move`)."""
+    moving = collection(uid, master=False)
+    target = collection(into)
+    if _inside(target, moving):
+        raise Refusal(moving.name + " cannot be moved inside itself.")
+    parents = _parents(moving)
+    origin = collection(source) if source else (parents[0] if parents else None)
+    if origin == target:
+        raise Refusal(moving.name + " is already there.")
+    _refuse_busy(moving, "Move to Collection")
+    if target not in parents:
+        target.children.link(moving)
+    if origin is not None and origin in parents:
+        origin.children.unlink(moving)
+
+
+def drop_parent(names, parent):
+    """Objects dropped on an object's row (`outliner.parent_drop`): it becomes
+    their parent, and they stay where they are."""
+    children = [o for o in _objects_named(names) if o.name != parent]
+    target = _objects_named([parent])[0]
+    if not children:
+        raise Refusal("An object cannot be its own parent.")
+    _object_mode(children + [target], "Set Parent")
+    above = target.parent
+    while above is not None:
+        if above in children:
+            raise Refusal(target.name + " is already under " + above.name + ", so it cannot be its parent.")
+        above = above.parent
+    if all(o.parent == target for o in children):
+        raise Refusal(target.name + " is already the parent.")
+    window = bpy.context.window or bpy.context.window_manager.windows[0]
+    everything = children + [target]
+    with bpy.context.temp_override(window=window, object=target, active_object=target, selected_objects=everything,
+                                   selected_editable_objects=everything):
+        bpy.ops.object.parent_set(type='OBJECT', keep_transform=True)
+    if any(o.parent != target for o in children):
+        raise Refusal("Blender did not set the parent.")

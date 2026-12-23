@@ -8,7 +8,8 @@ import UIKit
 /// until it is tapped off, as the pick bar's Toggle Selection does, and while
 /// it is on every gesture in the 3D View reads as if the key were held:
 /// Shift-tap adds to the selection, Alt-tap selects a loop, Ctrl-tap a
-/// shortest path, a Shift-drag extends a box, as Blender's keys do.
+/// shortest path, a Shift-drag extends a box, as Blender's keys do; with a
+/// brush in hand Ctrl turns the stroke round and Shift smooths.
 @Observable
 final class ScreenModifiers {
     static let shared = ScreenModifiers()
@@ -32,13 +33,15 @@ final class ScreenModifiers {
 
 /// The toolbar's Shift, Ctrl and Alt (`ScreenModifiers`).
 struct ScreenModifierKeys: View {
+    /// A brush's strokes, which take Shift and Ctrl alone.
+    var strokes = false
     @Bindable var keys = ScreenModifiers.shared
 
     var body: some View {
         VStack(spacing: 4) {
             key("Shift", isOn: $keys.shift)
             key("Ctrl", isOn: $keys.control)
-            key("Alt", isOn: $keys.alt)
+            if !strokes { key("Alt", isOn: $keys.alt) }
         }
     }
 

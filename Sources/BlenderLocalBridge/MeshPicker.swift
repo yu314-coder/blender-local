@@ -286,7 +286,7 @@ public enum MeshPicker {
         let e1 = b - a, e2 = c - a
         let p = cross(d, e2)
         let det = dot(e1, p)
-        guard abs(det) > 1e-7 else { return nil }
+        guard abs(det) > 1e-7 * length(e1) * length(e2) else { return nil }
         let invDet = 1 / det
         let t0 = o - a
         let u = dot(t0, p) * invDet

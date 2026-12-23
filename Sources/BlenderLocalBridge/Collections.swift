@@ -227,8 +227,10 @@ public enum LocalViewFraming {
 
     /// The world-space box one object adds to what Local View frames:
     /// Blender's `BKE_object_minmax` (object.cc). An object with a box — a
-    /// mesh, a curve, a lattice — adds its box's two corners, min and max,
-    /// each through its matrix (only those two, as Blender does). One without
+    /// mesh, a curve, a lattice, hair with strands — adds its box's two
+    /// corners, min and max, each through its matrix (only those two, as
+    /// Blender does; hair's here are its points', without the 5 mm or so of a
+    /// strand's thickness). One without
     /// — an empty, a light, a camera — adds its location ± its scale, an
     /// empty's times its display size. The app used the object's world bounds,
     /// which for those is the location alone: round 4's review of group 7
@@ -237,15 +239,19 @@ public enum LocalViewFraming {
     /// each at 3.2081, as for a 2 m cube.
     public static func box(of object: BKObject) -> (lo: SIMD3<Float>, hi: SIMD3<Float>) {
         let m = object.modelMatrix
+        func through(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>) -> (lo: SIMD3<Float>, hi: SIMD3<Float>) {
+            let a = (m * SIMD4(lo, 1)), b = (m * SIMD4(hi, 1))
+            let p = SIMD3(a.x, a.y, a.z), q = SIMD3(b.x, b.y, b.z)
+            return (simd_min(p, q), simd_max(p, q))
+        }
+        if object.isHairCurves, let hair = object.hair, hair.pointCount > 0 { return through(hair.low, hair.high) }
         if boxedTypes.contains(object.blenderType), !object.mesh.vertices.isEmpty {
             var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
             var hi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
             for v in object.mesh.vertices {
                 lo = simd_min(lo, v.position); hi = simd_max(hi, v.position)
             }
-            let a = (m * SIMD4(lo, 1)), b = (m * SIMD4(hi, 1))
-            let p = SIMD3(a.x, a.y, a.z), q = SIMD3(b.x, b.y, b.z)
-            return (simd_min(p, q), simd_max(p, q))
+            return through(lo, hi)
         }
         var size = object.shownChannels?.scale ?? object.scale
         if case .empty(let empty)? = object.display { size *= empty.size }
@@ -325,6 +331,27 @@ public enum CollectionsBpy {
         command(hierarchy ? "bpy.ops.outliner.collection_hierarchy_delete()" : "bpy.ops.outliner.delete()",
                 "_blenderkit_collections.delete(\(uid), hierarchy=\(hierarchy ? "True" : "False"))",
                 undo: hierarchy ? "Delete Hierarchy" : "Delete")
+    }
+
+    /// Objects dragged onto a collection's row (`outliner.collection_drop`),
+    /// each out of the collection it was dragged from (0: the first it is in).
+    public static func drop(_ names: [String], from sources: [Int], into uid: Int) -> BlenderCommand {
+        command("bpy.ops.outliner.collection_drop()",
+                "_blenderkit_collections.drop_objects([\(names.map(Bpy.quote).joined(separator: ", "))], "
+                    + "[\(sources.map(String.init).joined(separator: ", "))], \(uid))", undo: "Move to Collection")
+    }
+
+    /// A collection dragged into another.
+    public static func drop(collection uid: Int, from source: Int, into target: Int) -> BlenderCommand {
+        command("bpy.ops.outliner.collection_drop()",
+                "_blenderkit_collections.drop_collection(\(uid), \(source), \(target))", undo: "Move to Collection")
+    }
+
+    /// Objects dragged onto an object's row (`outliner.parent_drop`).
+    public static func drop(_ names: [String], onto parent: String) -> BlenderCommand {
+        command("bpy.ops.outliner.parent_drop()",
+                "_blenderkit_collections.drop_parent([\(names.map(Bpy.quote).joined(separator: ", "))], "
+                    + "\(Bpy.quote(parent)))", undo: "Drop to Set Parent")
     }
 
     /// The restriction toggles, by the property each writes and its name.

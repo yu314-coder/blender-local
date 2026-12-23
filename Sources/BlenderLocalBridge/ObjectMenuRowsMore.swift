@@ -203,9 +203,15 @@ public extension LastOperator {
     static func makeInstanceFace() -> LastOperator {
         var op = LastOperator(name: "Make Instance Face", call: "bpy.ops.object.make_dupli_face",
                               parameters: [], restoration: .throughBlenderUndo)
+        // It gathers meshes and collection instances and passes over the rest.
         op.lead = """
-        if not bpy.context.selected_editable_objects:
+        _bk_sel = list(bpy.context.selected_editable_objects)
+        if not _bk_sel:
             raise RuntimeError('Make Instance Face acts on the selected objects, and none is selected.')
+        if not any(_bk_o.type == 'MESH' or _bk_o.type == 'EMPTY' and _bk_o.instance_type == 'COLLECTION'
+                   for _bk_o in _bk_sel):
+            raise RuntimeError('Make Instance Face works on meshes and collection instances, and none of '
+                               'the selected objects is one. Select a mesh first.')
         """
         return op
     }

@@ -48,6 +48,13 @@ public enum ActiveTool: String, CaseIterable, Identifiable {
     // Draw Mode's primitives (`builtin.line`, `builtin.box`, `builtin.circle`):
     // the shape dragged out, made with the brush as a stroke is.
     case gpLine, gpBox, gpCircle
+    // A Grease Pencil object's Sculpt Mode (`SCULPT_GREASE_PENCIL`): the
+    // Brush tool, for whichever of Blender's sculpt brushes is active.
+    case gpSculpt
+    // A Curves (hair) object's Sculpt Mode (`SCULPT_CURVES`), the toolbar of
+    // 5.2.1: Brush for the brushes that shape hair, and a tool each for
+    // Selection Paint, Density, Add and Delete.
+    case curvesBrush, curvesSelect, curvesDensity, curvesAdd, curvesDelete
 
     public var id: String { rawValue }
 
@@ -118,7 +125,9 @@ public enum ActiveTool: String, CaseIterable, Identifiable {
         // Draw Mode's Draw and Erase: the stroke made as Blender's draw
         // operator makes it, which has no exec to call headless
         // (GreasePencilStroke.swift, `_blenderkit_gpencil`).
-        case .gpDraw, .gpErase, .gpLine, .gpBox, .gpCircle:
+        case .gpDraw, .gpErase, .gpLine, .gpBox, .gpCircle, .gpSculpt:
+            return true
+        case .curvesBrush, .curvesSelect, .curvesDensity, .curvesAdd, .curvesDelete:
             return true
         default:
             return false
@@ -249,6 +258,12 @@ public enum ActiveTool: String, CaseIterable, Identifiable {
         case .paintClone:    return "Clone"
         case .gpDraw:        return "Brush"
         case .gpErase:       return "Erase"
+        case .gpSculpt:      return "Brush"
+        case .curvesBrush:   return "Brush"
+        case .curvesSelect:  return "Selection Paint"
+        case .curvesDensity: return "Density"
+        case .curvesAdd:     return "Add"
+        case .curvesDelete:  return "Delete"
         }
     }
 
@@ -331,6 +346,12 @@ public enum ActiveTool: String, CaseIterable, Identifiable {
         case .paintClone:    return "doc.on.doc"
         case .gpDraw:        return "pencil.tip"
         case .gpErase:       return "eraser"
+        case .gpSculpt:      return "hand.draw"
+        case .curvesBrush:   return "hand.draw"
+        case .curvesSelect:  return "paintbrush.pointed"
+        case .curvesDensity: return "circle.grid.3x3"
+        case .curvesAdd:     return "plus"
+        case .curvesDelete:  return "minus"
         }
     }
 
@@ -399,6 +420,11 @@ public enum ActiveTool: String, CaseIterable, Identifiable {
         case .gpBox:         return "ops.gpencil.primitive_box"
         case .gpCircle:      return "ops.gpencil.primitive_circle"
         case .paintDraw, .gpDraw: return "brush.generic"
+        case .gpSculpt, .curvesBrush: return "brush.sculpt"
+        case .curvesSelect:  return "ops.generic.select_paint"
+        case .curvesDensity: return "ops.curves.sculpt_density"
+        case .curvesAdd:     return "ops.curves.sculpt_add"
+        case .curvesDelete:  return "ops.curves.sculpt_delete"
         case .paintBlur:     return "brush.paint_vertex.blur"
         case .paintAverage:  return "brush.paint_vertex.average"
         case .paintSmear:    return "brush.paint_vertex.smear"
@@ -621,6 +647,10 @@ public enum ActiveTool: String, CaseIterable, Identifiable {
             return .weightPaint
         case .gpDraw, .gpErase, .gpLine, .gpBox, .gpCircle:
             return .drawGreasePencil
+        case .gpSculpt:
+            return .sculptGreasePencil
+        case .curvesBrush, .curvesSelect, .curvesDensity, .curvesAdd, .curvesDelete:
+            return .sculptCurves
         case .extrudeRegion, .insetFaces, .bevel, .loopCut, .knife, .polyBuild,
              .spin, .smoothTool, .randomize, .edgeSlide, .shrinkFatten,
              .shear, .ripRegion:
@@ -652,7 +682,8 @@ public enum ActiveTool: String, CaseIterable, Identifiable {
          ("Paint",     [.paintDraw, .paintBlur, .paintAverage, .paintSmear,
                         .paintClone, .paintFill, .gradient, .sampleWeight]),
          ("Measure",   [.annotate, .annotateLine, .annotatePolygon, .annotateEraser, .measure]),
-         ("Grease Pencil", [.gpDraw, .gpErase, .gpLine, .gpBox, .gpCircle])]
+         ("Grease Pencil", [.gpDraw, .gpErase, .gpLine, .gpBox, .gpCircle, .gpSculpt]),
+         ("Hair", [.curvesBrush, .curvesSelect, .curvesDensity, .curvesAdd, .curvesDelete])]
     }
 
     public static func groups(for mode: InteractionMode) -> [[ActiveTool]] {
@@ -703,6 +734,14 @@ public enum ActiveTool: String, CaseIterable, Identifiable {
         case .drawGreasePencil:
             // Blender's Draw Mode toolbar starts Cursor, then Draw and Erase.
             return [[.cursor], [.gpDraw, .gpErase], [.gpLine, .gpBox, .gpCircle]]
+
+        case .sculptGreasePencil:
+            return [[.cursor], [.gpSculpt]]
+
+        case .sculptCurves:
+            // As Blender's: no Cursor and no transforms.
+            return [[.curvesBrush, .curvesSelect, .curvesDensity, .curvesAdd, .curvesDelete],
+                    [.annotate, .annotateLine, .annotatePolygon, .annotateEraser]]
         }
     }
 
@@ -714,6 +753,8 @@ public enum ActiveTool: String, CaseIterable, Identifiable {
         case .vertexPaint, .weightPaint, .texturePaint: return .paintDraw
         case .object, .edit:                       return .select
         case .drawGreasePencil:                    return .gpDraw
+        case .sculptGreasePencil:                  return .gpSculpt
+        case .sculptCurves:                        return .curvesBrush
         }
     }
 }
@@ -732,12 +773,31 @@ public extension InteractionMode {
         case .sculpt, .texturePaint, .vertexPaint, .weightPaint: return true
         // Draw Mode is Blender's own, entered and left by its mode menu; its
         // tools do not take the view into it or out of it.
-        case .object, .edit, .drawGreasePencil: return false
+        case .object, .edit, .drawGreasePencil, .sculptGreasePencil, .sculptCurves: return false
         }
     }
 }
 
 public extension ActiveTool {
+    /// `wm.tool_set_by_id`'s name for a tool of a hair object's Sculpt Mode;
+    /// nil for every other.
+    var curvesTool: String? {
+        switch self {
+        case .curvesBrush:   return "builtin.brush"
+        case .curvesSelect:  return "builtin_brush.selection_paint"
+        case .curvesDensity: return "builtin_brush.density"
+        case .curvesAdd:     return "builtin_brush.add"
+        case .curvesDelete:  return "builtin_brush.delete"
+        default:             return nil
+        }
+    }
+
+    /// The hair tool `wm.tool_set_by_id` calls `name`.
+    init?(curvesTool name: String) {
+        guard let tool = Self.allCases.first(where: { $0.curvesTool == name }) else { return nil }
+        self = tool
+    }
+
     /// The brush modes this tool is a brush in.
     ///
     /// Blender's paint modes share their first brushes: Draw, Blur and Smear

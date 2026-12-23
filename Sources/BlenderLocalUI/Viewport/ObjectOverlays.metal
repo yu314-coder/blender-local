@@ -13,7 +13,7 @@ struct OverlayLineVertex {
     float4 position;   // xyz: this end, in world space. w: which side of the
                        // line this corner is, -1 or +1; 0 for a corner of a
                        // filled triangle, which is not spread.
-    float4 other;      // xyz: the segment's other end.
+    float4 other;      // xyz: the segment's other end. w: the line's width.
     float4 color;
 };
 
@@ -59,7 +59,8 @@ vertex OverlayLineOut overlay_line_vertex(uint vid [[vertex_id]],
     float2 d = sb - sa;
     float len = length(d);
     float2 normal = len > 1e-6 ? float2(-d.y, d.x) / len : float2(0.0, 1.0);
-    float2 offset = normal * (u.viewport.z * 0.5 * v.position.w);
+    // `other.w`: this line's own width in points, or 0 for the pass's.
+    float2 offset = normal * (u.viewport.z * (v.other.w > 0.0 ? v.other.w : 1.0) * 0.5 * v.position.w);
     a.xy += offset / halfViewport * a.w;
     out.position = a;
     return out;

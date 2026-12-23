@@ -21,6 +21,7 @@ struct PreferencesSheet: View {
     @State private var showFeatureTest = false
     @State private var language = Translation.chosen
     @AppStorage(ViewportCamera.reverseOrbitKey) private var reverseOrbit = false
+    @AppStorage(BTheme.presetKey) private var themePreset = BTheme.Preset.dark.rawValue
     @AppStorage(ViewportInfoRow.shownKey) private var showStatusBar = true
     @AppStorage(TouchUndo.key) private var twoFingerUndo = true
     @AppStorage(PencilAction.doubleTapKey) private var pencilDoubleTap = PencilAction.doubleTapDefault.rawValue
@@ -41,6 +42,16 @@ struct PreferencesSheet: View {
                     Text("Translation")
                 } footer: {
                     Text("Automatic uses the iPad's language, or the one set for Blender Local in Settings. Blender's own names come from Blender's translations.")
+                }
+                // Blender's Preferences ▸ Themes, with its two presets.
+                Section {
+                    Picker("Presets", selection: $themePreset) {
+                        ForEach(BTheme.Preset.allCases) { preset in
+                            Text(preset.label).tag(preset.rawValue)
+                        }
+                    }
+                } header: {
+                    Text("Themes")
                 }
                 // Blender's Preferences ▸ Navigation ▸ Orbit & Pan has no
                 // such option; the name is the app's own.
@@ -98,6 +109,9 @@ struct PreferencesSheet: View {
                     }
                     Button { UIApplication.shared.open(Feedback.issues) } label: {
                         Label("Report a Bug on GitHub", systemImage: "ladybug")
+                    }
+                    Button { UIApplication.shared.open(Feedback.discord) } label: {
+                        Label("Join the Discord Server", systemImage: "bubble.left.and.bubble.right")
                     }
                 } header: {
                     Text("Feedback")

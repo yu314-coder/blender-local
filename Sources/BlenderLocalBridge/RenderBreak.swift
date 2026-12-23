@@ -1,5 +1,7 @@
 import Foundation
+#if os(iOS)
 import BackgroundTasks
+#endif
 
 /// Stopping a render that is under way.
 ///
@@ -33,6 +35,7 @@ public enum RenderBreak {
     public static func clear() { flag()?.pointee = 0 }
 }
 
+#if os(iOS)
 /// A render that goes on when the app is left.
 ///
 /// iPadOS 26's continued processing: work its owner started keeps running
@@ -120,3 +123,15 @@ public final class RenderInBackground {
         held = nil
     }
 }
+#else
+/// A Mac has no continued processing; the checks under scripts/ compile this
+/// folder for one.
+@MainActor
+public final class RenderInBackground {
+    public static let shared = RenderInBackground()
+    public private(set) var state = "not on a Mac"
+    public func begin(title: String, onStop: @escaping () -> Void) {}
+    public func update(fraction: Double?, text: String) {}
+    public func end(success: Bool) {}
+}
+#endif

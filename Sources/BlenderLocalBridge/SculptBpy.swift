@@ -740,7 +740,8 @@ public struct SculptBrushSettings: Decodable, Equatable, Sendable {
 
 /// The brush's panels, as Blender's own panel code draws them for the brush
 /// in hand (`_blenderkit_brushpanel.panels`): Brush Settings, Advanced, Color
-/// Picker, Texture, Stroke, Stabilize Stroke, Falloff.
+/// Picker, Texture, Stroke, Stabilize Stroke, Falloff; in a hair object's
+/// Sculpt Mode, that mode's (`CurvesSculptBpy.panelsQuery`).
 public struct SculptBrushPanels: Decodable, Equatable, Sendable {
     public enum Value: Decodable, Equatable, Sendable {
         case flag(Bool), number(Double), choice(String), colour([Double])
@@ -770,6 +771,9 @@ public struct SculptBrushPanels: Decodable, Equatable, Sendable {
         public var subtype: String?
         public var whole: Bool?
         public var items: [[String]]?
+        /// A row of kind "curve": one of the brush's curves, as the node
+        /// editor's curves are (a Custom falloff, a hair brush's Curve Falloff).
+        public var curves: NodeTreeState.Curves?
 
         public var id: String { (owner ?? "") + "/" + (name ?? label) }
         public var isLive: Bool { enabled ?? true }

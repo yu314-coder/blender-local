@@ -7,7 +7,9 @@ import SwiftUI
 ///
 /// The channels, the keys, the curves' shapes and every change are Blender's
 /// (`_blenderkit_fcurves`): a curve is drawn from `FCurve.evaluate`, and an
-/// edit is Blender's own operator under the editor it belongs to.
+/// edit is Blender's own operator under the editor it belongs to. A Grease
+/// Pencil object's layers are rows of the Dope Sheet too, their drawings the
+/// keys.
 ///
 /// Touch: drag the strip to scrub, drag empty space to pan, pinch to zoom,
 /// tap a key or a handle to select it, drag one to move the selection, tap
@@ -37,6 +39,10 @@ struct AnimationEditorsView: View {
     @State private var extend = false
     /// Key ▸ Duplicate waits for the drag that places the copies.
     @State private var duplicating = false
+    /// Its own keys once touched, as Blender's go to the editor in use.
+    @State private var keyboard = AnimationEditorKeyboard()
+    /// Where the channel list was scrolled to when a drag of it began.
+    @State private var listScroll: Double?
     /// `use_only_selected_keyframe_handles`: off in Blender, where every
     /// Bézier key shows its handles.
     @State private var selectedHandlesOnly = false
@@ -60,6 +66,12 @@ struct AnimationEditorsView: View {
     private var rowHeight: CGFloat { AnimationEditorRow.height }
     private var listWidth: CGFloat { UIDevice.current.userInterfaceIdiom == .phone ? 132 : 200 }
 
+    /// A frame of a row that stands for several channels; nil, every one.
+    private struct Column: Equatable {
+        var frame: Double
+        var channels: [String]?
+    }
+
     private struct Hit: Equatable {
         var curve: String
         var index: Int
@@ -69,12 +81,16 @@ struct AnimationEditorsView: View {
 
     private enum Gesture: Equatable {
         case scrub
+        /// Down on a key of the Dope Sheet: a tap, a drag of it, or — going up
+        /// or down — a drag of the rows.
+        case pressed(hit: Hit?, column: Column?, from: AnimationEditorWindow)
         case pan(from: AnimationEditorWindow)
         /// The selection carried by `frames` and `value`; `hit` is what the
         /// finger went down on.
         case keys(hit: Hit, frames: Double, value: Double)
-        /// A column of the summary or of a data-block's row.
-        case column(frame: Double, frames: Double)
+        /// A column of the summary, or of a row that stands for some
+        /// channels: a data-block's, a group's.
+        case column(frame: Double, channels: [String]?, frames: Double)
         /// A marker of the strip along the bottom, carried by whole frames.
         case marker(index: Int, frames: Int)
     }
@@ -92,8 +108,20 @@ struct AnimationEditorsView: View {
                     BEditorDivider(.vertical)
                     canvas(shown)
                 }
-            } else if state != nil {
-                if scene.animation.onlySelectedKeys, scene.mode == .object {
+            } else if let state {
+                if kind == .graph, state.drawn == true {
+                    // Only a Grease Pencil object's drawings are keyed.
+                    VStack(spacing: 10) {
+                        Text("Drawings have no curves: their keyframes are in the Dope Sheet")
+                            .font(BTheme.Font.ui(13))
+                            .foregroundStyle(BTheme.textDim)
+                            .multilineTextAlignment(.center)
+                        BButton(Translation.iface(AnimationEditorKind.dopeSheet.title),
+                                icon: "square.grid.3x3.topleft.filled") { show(.dopeSheet) }
+                    }
+                    .padding(20)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if scene.animation.onlySelectedKeys, scene.mode == .object {
                     VStack(spacing: 10) {
                         Text(scene.animation.onlySelectedKeysHint)
                             .font(BTheme.Font.ui(13))
@@ -143,14 +171,15 @@ struct AnimationEditorsView: View {
             menus = AnimationEditorMenus.parse(text)
         }
         let source: String
-        if kind == .graph, size.width > 40 {
+        if kind == .graph {
             // Three screens of curve, so a pan has something to show before
             // the next reading.
             let span = Double(size.width) / window.perFrame
             let first = window.frame0 - span, last = window.frame0 + 2 * span
-            source = AnimationEditorsBpy.state(first: first, last: last, samples: Int(size.width * 1.5))
+            source = AnimationEditorsBpy.graph(first: first, last: last,
+                                               samples: size.width > 40 ? Int(size.width * 1.5) : 0)
         } else {
-            source = AnimationEditorsBpy.state()
+            source = AnimationEditorsBpy.dopeSheet
         }
         guard let text = bridge.capture(source), let parsed = AnimationEditorState.parse(text) else { return }
         if parsed != state { state = parsed }
@@ -160,7 +189,16 @@ struct AnimationEditorsView: View {
         }
     }
 
+    private func show(_ other: AnimationEditorKind) {
+        kind = other
+        framed = false
+        tick &+= 1
+    }
+
     private func send(_ command: MaterialBpy.Command) {
+        // What the search leaves out of the list, Blender's operators leave
+        // alone.
+        let command = AnimationEditorsBpy.searching(filter, command)
         _ = bridge?.run(command.call, undo: command.undo, executing: command.executed)
         tick &+= 1
     }
@@ -185,7 +223,7 @@ struct AnimationEditorsView: View {
         HStack(spacing: narrow ? 8 : 14) {
             Menu {
                 ForEach(AnimationEditorKind.allCases) { other in
-                    Button(Translation.iface(other.title)) { kind = other; framed = false; tick &+= 1 }
+                    Button(Translation.iface(other.title)) { show(other) }
                 }
             } label: {
                 HStack(spacing: 5) {
@@ -346,6 +384,9 @@ struct AnimationEditorsView: View {
                     send(AnimationEditorsBpy.setGroupExpanded(curve.key, open, kind: kind))
                 }
             }
+            for folder in block.drawings.compactMap(\.folder) where folder.expanded != open {
+                send(AnimationEditorsBpy.setFolderExpanded(block.name, folder.name, open))
+            }
         }
     }
 
@@ -438,13 +479,23 @@ struct AnimationEditorsView: View {
             .padding(.horizontal, 6)
             .frame(height: Self.scrubHeight)
             .background(TimelineColours.scrubBack)
-            GeometryReader { _ in
+            GeometryReader { area in
                 VStack(spacing: 0) {
                     ForEach(rows) { row in
                         channelRow(row).frame(height: rowHeight - 1).padding(.bottom, 1)
                     }
                 }
-                .offset(y: -window.scroll)
+                .offset(y: -held(rows.count).scroll)
+                .frame(width: area.size.width, height: area.size.height, alignment: .top)
+                .contentShape(Rectangle())
+                // The rows' own taps and toggles stay: this begins past them.
+                .simultaneousGesture(DragGesture(minimumDistance: 8)
+                    .onChanged { value in
+                        let from = listScroll ?? held(rows.count).scroll
+                        listScroll = from
+                        window.scroll = min(max(from - Double(value.translation.height), 0), most(rows.count))
+                    }
+                    .onEnded { _ in listScroll = nil })
             }
             .clipped()
         }
@@ -488,16 +539,19 @@ struct AnimationEditorsView: View {
                 rowLabel(Translation.iface("Summary"), colour: BTheme.text)
             }
             .background(Color(hex: 0x4C2626))
-        case .block(let block, let open):
+        case .block(let block, let open, let depth, _):
             HStack(spacing: 0) {
-                arrow(open: open) {
-                    if folds.blocks.contains(block.id) { folds.blocks.remove(block.id) } else { folds.blocks.insert(block.id) }
-                }
+                arrow(open: open) { toggleFold(of: block) }
                 Button {
-                    if block.kind == "OBJECT" { send(AnimationEditorsBpy.clickBlock(block.name, extend: extend)) }
+                    if block.kind == "OBJECT" {
+                        send(AnimationEditorsBpy.clickBlock(block.name, extend: extend))
+                    } else if !block.drawings.isEmpty {
+                        // `click_select_channel_grease_pencil_datablock`.
+                        toggleFold(of: block)
+                    }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: Self.icon(objectType: block.type))
+                        Image(systemName: Self.icon(objectType: block.drawings.isEmpty ? block.type : "GREASEPENCIL"))
                             .font(.system(size: 11, weight: .semibold))
                             .frame(width: 16)
                         rowLabel(block.name, colour: block.active ? Color(hex: 0xFFAA40) : (block.select ? .white : BTheme.text))
@@ -507,8 +561,10 @@ struct AnimationEditorsView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .background(Color(hex: block.select ? 0x184D7F : 0x16365C))
-        case .action(let block, let open):
+            .padding(.leading, CGFloat(depth) * indent)
+            // `channels` and, under an object, `channels_sub` of the theme.
+            .background(Color(hex: depth > 0 ? 0x0E2B4C : block.select ? 0x184D7F : 0x16365C))
+        case .action(let block, let open, let depth):
             HStack(spacing: 0) {
                 arrow(open: open) {
                     if folds.actions.contains(block.id) { folds.actions.remove(block.id) } else { folds.actions.insert(block.id) }
@@ -519,9 +575,9 @@ struct AnimationEditorsView: View {
                     .frame(width: 18)
                 rowLabel(block.action, colour: BTheme.text)
             }
-            .padding(.leading, 10)
+            .padding(.leading, CGFloat(depth) * indent)
             .background(Color(hex: 0x0E2B4C))
-        case .group(let block, let group, let open, let curves):
+        case .group(_, let group, let open, let depth, let curves):
             HStack(spacing: 0) {
                 arrow(open: open) {
                     if let first = curves.first { send(AnimationEditorsBpy.setGroupExpanded(first.key, !open, kind: kind)) }
@@ -534,7 +590,7 @@ struct AnimationEditorsView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.leading, block.action.isEmpty ? 10 : 20)
+            .padding(.leading, CGFloat(depth) * indent)
             // `channel_group` and `active_channels_group` of the default theme.
             .background(Color(hex: group.select ? 0x5F7F58 : 0x3F5239))
             .contextMenu {
@@ -544,6 +600,26 @@ struct AnimationEditorsView: View {
                     }
                 }
             }
+        case .folder(let block, let folder, let open, let depth, _):
+            // The whole row folds it, as in Blender
+            // (`click_select_channel_grease_pencil_layer_group`).
+            let toggle = { send(AnimationEditorsBpy.setFolderExpanded(block.name, folder.name, !open)) }
+            HStack(spacing: 0) {
+                arrow(open: open, toggle: toggle)
+                Button(action: toggle) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "folder").font(.system(size: 10)).foregroundStyle(BTheme.text)
+                        rowLabel(folder.name, colour: folder.select ? .white : BTheme.text)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                visibleAndLock(hide: folder.hide, lock: folder.lock) { setting, on in
+                    send(AnimationEditorsBpy.setFolder(block.name, folder.name, setting, on))
+                }
+            }
+            .padding(.leading, CGFloat(depth) * indent)
+            .background(Color(hex: folder.select ? 0x5F7F58 : 0x3F5239))
         case .curve(let curve, let depth):
             HStack(spacing: 0) {
                 Button { send(AnimationEditorsBpy.clickChannel(curve.key, extend: extend)) } label: {
@@ -558,18 +634,14 @@ struct AnimationEditorsView: View {
                             .lineLimit(1)
                         Spacer(minLength: 0)
                     }
-                    .padding(.leading, 12 + CGFloat(depth) * 10)
+                    .padding(.leading, 12 + CGFloat(depth) * indent)
                     .frame(maxHeight: .infinity)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                if kind == .graph {
-                    rowToggle(curve.hide ? "eye.slash" : "eye", on: !curve.hide, label: "Hide") {
-                        send(AnimationEditorsBpy.setChannel(curve.key, "hide", !curve.hide))
-                    }
-                }
-                rowToggle(curve.lock ? "lock.fill" : "lock.open", on: curve.lock, label: "Lock") {
-                    send(AnimationEditorsBpy.setChannel(curve.key, "lock", !curve.lock))
+                .accessibilityAddTraits(curve.active ? .isSelected : [])
+                visibleAndLock(hide: kind == .graph || curve.layer ? curve.hide : nil, lock: curve.lock) { setting, on in
+                    send(AnimationEditorsBpy.setChannel(curve.key, setting, on))
                 }
             }
             .background(curve.select ? Color.white.opacity(0.10) : Color(hex: 0x282828))
@@ -579,6 +651,22 @@ struct AnimationEditorsView: View {
                 }
             }
         }
+    }
+
+    private func toggleFold(of block: AnimationEditorState.Block) {
+        if folds.blocks.contains(block.id) { folds.blocks.remove(block.id) } else { folds.blocks.insert(block.id) }
+    }
+
+    /// How far a row is set in for each row it is under.
+    private var indent: CGFloat { UIDevice.current.userInterfaceIdiom == .phone ? 7 : 10 }
+
+    /// A row's eye, when it has one, and its lock.
+    @ViewBuilder private func visibleAndLock(hide: Bool?, lock: Bool,
+                                             set: @escaping (String, Bool) -> Void) -> some View {
+        if let hide {
+            rowToggle(hide ? "eye.slash" : "eye", on: !hide, label: "Hide") { set("hide", !hide) }
+        }
+        rowToggle(lock ? "lock.fill" : "lock.open", on: lock, label: "Lock") { set("lock", !lock) }
     }
 
     private func rowLabel(_ text: String, colour: Color) -> some View {
@@ -602,9 +690,10 @@ struct AnimationEditorsView: View {
     }
 
     /// Blender's name for an F-Curve's channel: "X Location", and the struct
-    /// after it when the property is not the data-block's own.
+    /// after it when the property is not the data-block's own. A layer's is
+    /// the name it was given.
     static func name(_ curve: AnimationEditorState.Curve) -> String {
-        guard curve.valid else { return curve.label }
+        guard curve.valid, !curve.layer else { return curve.label }
         var text = Translation.iface(curve.label)
         if !curve.axis.isEmpty { text = curve.axis + " " + text }
         if !curve.struct.isEmpty { text += " (" + curve.struct + ")" }
@@ -621,6 +710,7 @@ struct AnimationEditorsView: View {
     private func canvas(_ state: AnimationEditorState) -> some View {
         let rows = rows(state)
         let moved = movedBy
+        let window = held(rows.count)
         return GeometryReader { geo in
             Canvas { context, canvasSize in
                 AnimationEditorCanvas(state: state, rows: rows, kind: kind, window: window, moved: moved,
@@ -632,7 +722,15 @@ struct AnimationEditorsView: View {
                     .draw(in: &context, size: canvasSize)
             }
             .contentShape(Rectangle())
+            .background(AnimationEditorKeys(keyboard: keyboard, run: key))
             .gesture(drag(state, rows: rows))
+            .onHover { inside in
+                if inside {
+                    if !TextEntryFocus.shared.isEditing { keyboard.take() }
+                } else {
+                    keyboard.giveBack()
+                }
+            }
             .simultaneousGesture(pinch)
             .clipped()
             .onAppear { size = geo.size; tick &+= 1 }
@@ -644,10 +742,28 @@ struct AnimationEditorsView: View {
     /// What a drag in progress carries the selection by.
     private var movedBy: AnimationEditorCanvas.Moved? {
         switch gesture {
+        // The copies are the selection's, whatever the finger is on.
+        case .keys(_, let frames, let value) where duplicating:
+            return .init(curve: nil, index: -1, part: 0, frames: frames, value: value, withSelection: true)
+        case .column(_, _, let frames) where duplicating:
+            return .init(curve: nil, index: -1, part: 0, frames: frames, value: 0, withSelection: true)
         case .keys(let hit, let frames, let value):
-            return .init(curve: hit.curve, index: hit.index, part: hit.part, frames: frames, value: value)
-        case .column(let frame, let frames):
-            return .init(curve: nil, index: 0, part: 0, frames: frames, value: 0, column: frame)
+            // As Blender's side decides it (`drag`): what was not selected is
+            // selected alone, and so is a handle of a selected key.
+            var with = false
+            if let curve = state?.curves.first(where: { $0.key == hit.curve }), curve.keys.indices.contains(hit.index) {
+                let key = curve.keys[hit.index]
+                with = hit.part == 0 ? key.selected : !key.selected && key.selection & (hit.part == 1 ? 2 : 4) != 0
+            }
+            return .init(curve: hit.curve, index: hit.index, part: hit.part, frames: frames, value: value,
+                         withSelection: with)
+        case .column(let frame, let channels, let frames):
+            let with = state?.curves.contains { curve in
+                channels?.contains(curve.key) != false
+                    && curve.keys.contains { abs($0.frame - frame) < 0.5 && $0.anySelected }
+            } ?? false
+            return .init(curve: nil, index: 0, part: 0, frames: frames, value: 0, column: frame, channels: channels,
+                         withSelection: with)
         default:
             return nil
         }
@@ -661,6 +777,21 @@ struct AnimationEditorsView: View {
 
     private var graphHeight: CGFloat { max(size.height - Self.scrubHeight - markerStrip, 60) }
 
+    /// How far the rows can be scrolled. The Graph Editor's list runs down
+    /// past the markers' strip.
+    private func most(_ rows: Int) -> Double {
+        let shown = kind == .graph ? max(size.height - Self.scrubHeight, 60) : graphHeight
+        return max(0, Double(rows) * Double(rowHeight) - Double(shown))
+    }
+
+    /// The view with its scroll held to the rows there are: folding, a search
+    /// or another object can leave fewer (`view2d_curRect_clamp_y`).
+    private func held(_ rows: Int) -> AnimationEditorWindow {
+        var held = window
+        held.scroll = min(max(held.scroll, 0), most(rows))
+        return held
+    }
+
     private func point(_ frame: Double, _ value: Double) -> CGPoint {
         CGPoint(x: window.x(frame), y: Double(Self.scrubHeight) + window.y(value, height: Double(graphHeight)))
     }
@@ -673,7 +804,20 @@ struct AnimationEditorsView: View {
         return near
     }
 
-    private func hit(_ p: CGPoint, in state: AnimationEditorState, rows: [AnimationEditorRow]) -> (Hit?, Double?) {
+    /// The channels a row's keys stand for when they are not all there are:
+    /// a click there takes those alone (`actkeys_mselect_single`).
+    /// `state` is what is listed, `all` how many channels there are without
+    /// the search.
+    private static func channels(of row: AnimationEditorRow, in state: AnimationEditorState, all: Int) -> [String]? {
+        var under = row.curves.map(\.key)
+        if case .summary = row { under = state.curves.map(\.key) }
+        return under.count == all ? nil : under
+    }
+
+    /// What is under a touch: a key or a handle of a channel, or the frame of
+    /// a column and the channels it is of.
+    private func hit(_ p: CGPoint, in state: AnimationEditorState,
+                     rows: [AnimationEditorRow]) -> (Hit?, Column?) {
         let reach: CGFloat = 20
         if kind == .graph {
             var best: (Hit, CGFloat)?
@@ -698,19 +842,21 @@ struct AnimationEditorsView: View {
             }
             return (best?.0, nil)
         }
-        let index = Int(floor((p.y - Self.scrubHeight + window.scroll) / rowHeight))
+        let index = Int(floor((p.y - Self.scrubHeight + held(rows.count).scroll) / rowHeight))
         guard rows.indices.contains(index) else { return (nil, nil) }
+        let all = (self.state ?? state).curves.count
         switch rows[index] {
         case .curve(let curve, _):
-            guard !curve.lock else { return (nil, nil) }
             let near = curve.keys.enumerated().min { abs(window.x($0.1.frame) - p.x) < abs(window.x($1.1.frame) - p.x) }
             if let near, abs(window.x(near.1.frame) - p.x) < 16 {
                 return (Hit(curve: curve.key, index: near.0, part: 0), nil)
             }
-        case .summary:
-            return (nil, column(near: p.x, in: state.curves))
-        case .block, .action, .group:
-            return (nil, column(near: p.x, in: rows[index].curves))
+        case .summary, .block, .action, .group, .folder:
+            var curves = rows[index].curves
+            if case .summary = rows[index] { curves = state.curves }
+            return (nil, column(near: p.x, in: curves).map {
+                Column(frame: $0, channels: Self.channels(of: rows[index], in: state, all: all))
+            })
         }
         return (nil, nil)
     }
@@ -726,6 +872,7 @@ struct AnimationEditorsView: View {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 if gesture == nil {
+                    keyboard.take()
                     if value.startLocation.y < Self.scrubHeight {
                         gesture = .scrub
                     } else if markerStrip > 0, value.startLocation.y > size.height - markerStrip,
@@ -733,16 +880,25 @@ struct AnimationEditorsView: View {
                         gesture = .marker(index: index, frames: 0)
                     } else {
                         let (key, column) = hit(value.startLocation, in: state, rows: rows)
-                        if let key {
+                        if kind == .dopeSheet, key != nil || column != nil {
+                            gesture = .pressed(hit: key, column: column, from: held(rows.count))
+                        } else if let key {
                             gesture = .keys(hit: key, frames: 0, value: 0)
-                        } else if let column {
-                            gesture = .column(frame: column, frames: 0)
                         } else {
-                            gesture = .pan(from: window)
+                            gesture = .pan(from: held(rows.count))
                         }
                     }
                 }
                 let dx = Double(value.translation.width), dy = Double(value.translation.height)
+                if case .pressed(let hit, let column, let from) = gesture, hypot(dx, dy) > 6 {
+                    if abs(dy) > abs(dx) {
+                        gesture = .pan(from: from)
+                    } else if let hit {
+                        gesture = .keys(hit: hit, frames: 0, value: 0)
+                    } else if let column {
+                        gesture = .column(frame: column.frame, channels: column.channels, frames: 0)
+                    }
+                }
                 switch gesture {
                 case .scrub:
                     driver.scrub(to: Int(window.frame(atX: Double(value.location.x)).rounded()))
@@ -752,8 +908,7 @@ struct AnimationEditorsView: View {
                     if kind == .graph {
                         next.centre = from.centre + dy / from.perUnit
                     } else {
-                        let most = max(0, Double(rows.count) * Double(rowHeight) - Double(graphHeight))
-                        next.scroll = min(max(from.scroll - dy, 0), most)
+                        next.scroll = min(max(from.scroll - dy, 0), most(rows.count))
                     }
                     window = next
                 case .keys(let hit, _, _):
@@ -761,11 +916,11 @@ struct AnimationEditorsView: View {
                     gesture = kind == .graph
                         ? .keys(hit: hit, frames: frames, value: -dy / window.perUnit)
                         : .keys(hit: hit, frames: frames.rounded(), value: 0)
-                case .column(let frame, _):
-                    gesture = .column(frame: frame, frames: (dx / window.perFrame).rounded())
+                case .column(let frame, let channels, _):
+                    gesture = .column(frame: frame, channels: channels, frames: (dx / window.perFrame).rounded())
                 case .marker(let index, _):
                     gesture = .marker(index: index, frames: Int((dx / window.perFrame).rounded()))
-                case nil:
+                case .pressed, nil:
                     break
                 }
             }
@@ -776,6 +931,12 @@ struct AnimationEditorsView: View {
                 switch ended {
                 case .scrub, nil:
                     break
+                case .pressed(let hit, let column, _):
+                    if let hit {
+                        send(AnimationEditorsBpy.clickKey(hit.curve, index: hit.index, part: 0, extend: extend, kind: kind))
+                    } else if let column {
+                        send(AnimationEditorsBpy.clickColumn(frame: column.frame, extend: extend, channels: column.channels))
+                    }
                 case .pan:
                     if moved {
                         tick &+= 1
@@ -808,15 +969,32 @@ struct AnimationEditorsView: View {
                         _ = controller.editor.moveMarkers(by: frames, duplicate: false)
                     }
                     tick &+= 1
-                case .column(let frame, let frames):
-                    send(AnimationEditorsBpy.clickColumn(frame: frame, extend: moved ? false : extend))
-                    if moved, frames != 0 {
-                        send(duplicating ? AnimationEditorsBpy.duplicateMove(frames: frames, value: 0, kind: kind)
-                                         : AnimationEditorsBpy.move(frames: frames, value: 0, kind: kind))
+                case .column(let frame, let channels, let frames):
+                    if duplicating {
                         duplicating = false
+                        send(AnimationEditorsBpy.duplicateMove(frames: frames, value: 0, kind: kind))
+                    } else if frames != 0 {
+                        send(AnimationEditorsBpy.dragColumn(frame: frame, channels: channels, frames: frames))
                     }
                 }
             }
+    }
+
+    /// A key pressed while the editor has the keyboard. With nothing selected
+    /// Blender's side says so; none of them reaches the 3D View's object.
+    private func key(_ token: String) {
+        guard session.usesRealBlender, !session.isRunning, let state, !state.blocks.isEmpty else { return }
+        switch token {
+        case "all": send(AnimationEditorsBpy.selectAll("SELECT", kind: kind))
+        case "none": send(AnimationEditorsBpy.selectAll("DESELECT", kind: kind))
+        case "invert": send(AnimationEditorsBpy.selectAll("INVERT", kind: kind))
+        case "delete": send(AnimationEditorsBpy.delete(kind: kind))
+        case "duplicate": if state.hasSelection { duplicating = true }
+        case "insert": send(AnimationEditorsBpy.insert("ALL", kind: kind))
+        case "view.all": frame(state, selectedOnly: false)
+        case "cancel": duplicating = false
+        default: break
+        }
     }
 
     private var pinch: some SwiftUI.Gesture {
@@ -846,7 +1024,10 @@ struct AnimationEditorsView: View {
     /// `drag:<curve>;<key>;<part>;<frames>;<value>`, `move:<frames>;<value>`,
     /// `dup:<frames>;<value>`, `interp:<id>`, `handle:<id>`, `extrap:<id>`,
     /// `type:<id>`, `all`, `none`, `delete`, `hide:<curve>`, `lock:<curve>`,
-    /// `frame`, `scrub:<frame>`. Curves are counted down the list from 0.
+    /// `frame`, `scrub:<frame>`, `row:<row>;<frame>` (a key of a row that
+    /// stands for others), `channel:<curve>`, `fold:folder`, `eye:folder`.
+    /// Curves are counted down the list from 0, a data-block's layers after
+    /// its F-Curves.
     private func runDebugOps() async {
         guard let list = AnimationEditorsDebug.pending, state != nil else { return }
         AnimationEditorsDebug.pending = nil
@@ -859,10 +1040,24 @@ struct AnimationEditorsView: View {
             func curve(_ i: Int) -> String? { a.indices.contains(i) ? Int(a[i]).flatMap { curves.indices.contains($0) ? curves[$0].key : nil } : nil }
             func number(_ i: Int) -> Double { a.indices.contains(i) ? Double(a[i]) ?? 0 : 0 }
             switch parts[0] {
-            case "mode": kind = a.first == "graph" ? .graph : .dopeSheet; framed = false; tick &+= 1
+            case "mode": show(a.first == "graph" ? .graph : .dopeSheet)
             case "extend": extend.toggle()
             case "key": if let c = curve(0) { send(AnimationEditorsBpy.clickKey(c, index: Int(number(1)), part: Int(number(2)), extend: extend, kind: kind)) }
             case "column": send(AnimationEditorsBpy.clickColumn(frame: number(0), extend: extend))
+            case "row":
+                let listed = rows(shownState(state))
+                if listed.indices.contains(Int(number(0))) {
+                    send(AnimationEditorsBpy.clickColumn(frame: number(1), extend: extend,
+                                                         channels: Self.channels(of: listed[Int(number(0))], in: shownState(state),
+                                                                                 all: state.curves.count)))
+                }
+            case "dragcolumn": send(AnimationEditorsBpy.dragColumn(frame: number(0), channels: nil, frames: number(1)))
+            case "press": key(a.first ?? "")
+            case "channel": if let c = curve(0) { send(AnimationEditorsBpy.clickChannel(c, extend: extend)) }
+            case "eye":
+                if let b = state.blocks.first(where: { !$0.drawings.isEmpty }), let g = b.drawings.compactMap(\.folder).first {
+                    send(AnimationEditorsBpy.setFolder(b.name, g.name, "hide", !g.hide))
+                }
             case "drag": if let c = curve(0) { send(AnimationEditorsBpy.drag(c, index: Int(number(1)), part: Int(number(2)), frames: number(3), value: number(4), kind: kind)) }
             case "move": send(AnimationEditorsBpy.move(frames: number(0), value: number(1), kind: kind))
             case "dup": send(AnimationEditorsBpy.duplicateMove(frames: number(0), value: number(1), kind: kind))
@@ -888,6 +1083,10 @@ struct AnimationEditorsView: View {
                     if let b = state.blocks.first, let g = b.groups.first, let c = b.curves.first(where: { $0.group == g.name }) {
                         send(AnimationEditorsBpy.setGroupExpanded(c.key, !(kind == .graph ? g.expanded_graph : g.expanded), kind: kind))
                     }
+                case "folder":
+                    if let b = state.blocks.first(where: { !$0.drawings.isEmpty }), let g = b.drawings.compactMap(\.folder).first {
+                        send(AnimationEditorsBpy.setFolderExpanded(b.name, g.name, !g.expanded))
+                    }
                 case "all": fold(all: true)
                 case "none": fold(all: false)
                 default: break
@@ -908,7 +1107,7 @@ struct AnimationEditorsView: View {
             read()
             if let now = self.state {
                 let text = now.curves.enumerated().map { i, c in
-                    "\(i)\(c.select ? "*" : "")\(c.hide ? "h" : "")\(c.lock ? "l" : "") \(Self.name(c)): "
+                    "\(i)\(c.select ? "*" : "")\(c.active ? "+" : "")\(c.hide ? "h" : "")\(c.lock ? "l" : "") \(Self.name(c)): "
                         + c.keys.map { String(format: "%g=%.3g%@", $0.frame, $0.value, $0.selection == 0 ? "" : "s\($0.selection)") }.joined(separator: " ")
                 }
                 print("[bk-curves] \(token) [\(kind.rawValue), frame \(scene.frameCurrent), sampled \(now.sampled)]: "
@@ -916,10 +1115,11 @@ struct AnimationEditorsView: View {
                 let listed = rows(shownState(now)).map { row -> String in
                     switch row {
                     case .summary(let open): return "Summary\(open ? "v" : ">")"
-                    case .block(let b, let open): return "\(b.name)\(open ? "v" : ">")\(b.select ? "*" : "")"
-                    case .action(let b, let open): return "\(b.action)\(open ? "v" : ">")"
-                    case .group(_, let g, let open, _): return "\(g.name)\(open ? "v" : ">")\(g.select ? "*" : "")"
-                    case .curve(let c, _): return Self.name(c)
+                    case .block(let b, let open, let d, _): return "\(d).\(b.name)\(open ? "v" : ">")\(b.select ? "*" : "")"
+                    case .action(let b, let open, let d): return "\(d).\(b.action)\(open ? "v" : ">")"
+                    case .group(_, let g, let open, let d, _): return "\(d).\(g.name)\(open ? "v" : ">")\(g.select ? "*" : "")"
+                    case .folder(_, let g, let open, let d, _): return "\(d).[\(g.name)]\(open ? "v" : ">")\(g.hide ? "h" : "")"
+                    case .curve(let c, let d): return "\(d).\(Self.name(c))"
                     }
                 }
                 let marks = scene.animation.markers.map { "\($0.name)@\($0.frame)\($0.selected ? "*" : "")" }
@@ -967,6 +1167,10 @@ struct AnimationEditorCanvas {
         var frames: Double
         var value: Double
         var column: Double?
+        /// The channels a column's keys are of; nil, every one.
+        var channels: [String]?
+        /// What is selected goes along with what was grabbed.
+        var withSelection = false
     }
 
     struct MarkerMove: Equatable {
@@ -1094,9 +1298,11 @@ struct AnimationEditorCanvas {
             let shade: Color
             switch row {
             case .summary: shade = Color(hex: 0x3B2B2B)
-            case .block(let block, _): shade = Color(hex: block.select ? 0x293744 : 0x26313C)
+            case .block(let block, _, let depth, _):
+                shade = Color(hex: depth > 0 ? 0x1E2D3E : block.select ? 0x293744 : 0x26313C)
             case .action: shade = Color(hex: 0x1E2D3E)
-            case .group(_, let group, _, _): shade = Color(hex: group.select ? 0x34422F : 0x2C362A)
+            case .group(_, let group, _, _, _): shade = Color(hex: group.select ? 0x34422F : 0x2C362A)
+            case .folder(_, let folder, _, _, _): shade = Color(hex: folder.select ? 0x34422F : 0x2C362A)
             case .curve(let curve, _): shade = Color.white.opacity(curve.select ? 0.06 : 0.025)
             }
             clipped.fill(Path(band), with: .color(shade))
@@ -1110,8 +1316,10 @@ struct AnimationEditorCanvas {
         static func < (a: HandleShape, b: HandleShape) -> Bool { a.rawValue < b.rawValue }
     }
 
-    /// `bezt_handle_type` (keyframes_keylist.cc).
+    /// `bezt_handle_type` (keyframes_keylist.cc). A drawing, which has no
+    /// handles (-1), is a diamond.
     private func shape(_ key: AnimationEditorState.Key) -> HandleShape {
+        guard key.leftType >= 0 else { return .free }
         func name(_ code: Int) -> String { handleCodes.first { $0.value == code }?.key ?? "AUTO_CLAMPED" }
         let l = name(key.leftType), r = name(key.rightType)
         if l == "AUTO_CLAMPED" && r == "AUTO_CLAMPED" { return .autoClamped }
@@ -1127,21 +1335,24 @@ struct AnimationEditorCanvas {
         var selected: Bool
         var type: KeyframeType
         var shape: HandleShape
+        /// A drawing, shown held until the next key of the row.
+        var held = false
     }
 
     /// One row's keys as columns: selected if any key on the frame is.
     private func merged(_ curves: [AnimationEditorState.Curve]) -> [Mark] {
         var byFrame: [Double: Mark] = [:]
         for curve in curves {
-            for key in curve.keys {
-                let frame = shifted(key, in: curve.key, index: nil).0
+            for (index, key) in curve.keys.enumerated() {
+                let frame = shifted(key, in: curve, index: index).0
                 if var known = byFrame[frame] {
                     known.selected = known.selected || key.selected
                     if key.keyType == .keyframe { known.type = .keyframe }
                     known.shape = max(known.shape, shape(key))
                     byFrame[frame] = known
                 } else {
-                    byFrame[frame] = Mark(frame: frame, selected: key.selected, type: key.keyType, shape: shape(key))
+                    byFrame[frame] = Mark(frame: frame, selected: key.selected, type: key.keyType, shape: shape(key),
+                                          held: curve.layer)
                 }
             }
         }
@@ -1149,19 +1360,25 @@ struct AnimationEditorCanvas {
     }
 
     /// Where a key is while a drag carries the selection.
-    private func shifted(_ key: AnimationEditorState.Key, in curve: String, index: Int?) -> (Double, Double) {
-        guard let moved else { return (key.frame, key.value) }
+    private func shifted(_ key: AnimationEditorState.Key, in curve: AnimationEditorState.Curve,
+                         index: Int) -> (Double, Double) {
+        // Blender's operators pass over a locked channel.
+        guard let moved, !curve.held else { return (key.frame, key.value) }
+        let grabbed: Bool
         if let column = moved.column {
-            return abs(key.frame - column) < 0.5 ? (key.frame + moved.frames, key.value) : (key.frame, key.value)
+            grabbed = abs(key.frame - column) < 0.5 && moved.channels?.contains(curve.key) != false
+        } else {
+            grabbed = moved.curve == curve.key && moved.index == index
         }
-        let carried = key.selected || (moved.curve == curve && moved.index == index)
+        let carried = grabbed || (moved.withSelection && key.selected)
         return carried ? (key.frame + moved.frames, key.value) : (key.frame, key.value)
     }
 
     /// The stretches a row holds still over: both ends keyed on every curve
     /// of the row, with the same value (`ActKeyBlockInfo`'s static hold).
     private func holds(_ curves: [AnimationEditorState.Curve]) -> [(Double, Double, Bool)] {
-        guard moved == nil, let first = curves.first, curves.count <= 64 else { return [] }
+        guard moved == nil, let first = curves.first, curves.count <= 64,
+              !curves.contains(where: \.layer) else { return [] }
         var found: [(Double, Double, Bool)] = []
         for (a, b) in zip(first.keys, first.keys.dropFirst()) {
             var still = true, selected = true
@@ -1218,12 +1435,13 @@ struct AnimationEditorCanvas {
             let keys: [Mark]
             if case .curve(let curve, _) = row {
                 keys = curve.keys.enumerated().map { index, key in
-                    Mark(frame: shifted(key, in: curve.key, index: index).0, selected: key.selected, type: key.keyType,
-                         shape: shape(key))
+                    Mark(frame: shifted(key, in: curve, index: index).0, selected: key.selected, type: key.keyType,
+                         shape: shape(key), held: curve.layer)
                 }
             } else {
                 keys = merged(curves)
             }
+            drawHeldDrawings(&c, body, keys, y: y)
             for (from, to, selected) in holds(curves) {
                 let a = window.x(from), b = window.x(to)
                 guard b > 0, a < body.width else { continue }
@@ -1244,6 +1462,20 @@ struct AnimationEditorCanvas {
                     }
                 }
             }
+        }
+    }
+
+    /// A drawing stays until the next one: a bar from its key to just short of
+    /// the next, rounded at the end (`draw_keylist_block_gpencil`).
+    private func drawHeldDrawings(_ c: inout GraphicsContext, _ body: CGRect, _ keys: [Mark], y: CGFloat) {
+        let keys = keys.sorted { $0.frame < $1.frame }
+        for (key, next) in zip(keys, keys.dropFirst()) where key.held {
+            // `screenspace_margin`, by the size the next key is drawn at.
+            let a = window.x(key.frame), b = max(window.x(next.frame) - 8 * next.type.size, a)
+            guard b > a, b > 0, a < body.width else { continue }
+            let bar = CGRect(x: a, y: y - 3.4, width: b - a, height: 6.8)
+            c.fill(Path(roundedRect: bar, cornerRadii: RectangleCornerRadii(bottomTrailing: 3.4, topTrailing: 3.4)),
+                   with: .color(key.selected ? TimelineColours.keySelected.opacity(0.35) : Color.white.opacity(0.16)))
         }
     }
 
@@ -1343,13 +1575,14 @@ struct AnimationEditorCanvas {
         guard let moved, moved.column == nil else { return point(base.0, base.1, body) }
         let grabbed = moved.curve == curve.key && moved.index == index
         let carried: Bool
-        if moved.part == 0 {
-            // The key under the finger is selected by the drag if it was not.
+        if curve.held {
+            carried = false
+        } else if !moved.withSelection {
+            // Not selected yet, or a handle of a selected key: it goes alone.
+            carried = grabbed && (moved.part == 0 || part == moved.part)
+        } else if moved.part == 0 {
             let whole = key.selected || grabbed
             carried = whole || (part == 1 && key.selection & 2 != 0) || (part == 2 && key.selection & 4 != 0)
-        } else if grabbed, key.selected || key.selection & (moved.part == 1 ? 2 : 4) == 0 {
-            // A handle taken alone.
-            carried = part == moved.part
         } else {
             carried = (part == 0 && key.selected) || (part == 1 && key.selection & 2 != 0)
                 || (part == 2 && key.selection & 4 != 0) || (part != 0 && key.selected)

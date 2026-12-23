@@ -24,6 +24,8 @@ public struct UVEditState: Equatable, Sendable {
     /// Nil for a mesh with no UV map.
     public var mapName: String?
     public var mode: SelectMode = .vertex
+    /// Island selection (`ToolSettings.use_uv_select_island`).
+    public var island = false
     /// Blender's index of each face shown (hidden faces are left out).
     public var faces: [UInt32] = []
     /// The first corner of each face in the arrays below, and one past the last.
@@ -39,6 +41,7 @@ public struct UVEditState: Equatable, Sendable {
         var edit: Bool
         var map: String?
         var mode: String?
+        var island: Bool?
         var faces: String?
         var counts: String?
         var uvs: String?
@@ -54,6 +57,7 @@ public struct UVEditState: Equatable, Sendable {
         editing = wire.edit
         mapName = wire.map
         mode = wire.mode.flatMap(SelectMode.init(rawValue:)) ?? .vertex
+        island = wire.island ?? false
         guard wire.map != nil else { return }
         func bytes(_ text: String?) -> Data? { text.flatMap { Data(base64Encoded: $0) } }
         guard let f = bytes(wire.faces), let c = bytes(wire.counts), let u = bytes(wire.uvs),
@@ -118,6 +122,8 @@ public struct UVEditState: Equatable, Sendable {
     /// UV vertex or edge within `radius` (in UV units), or the face the point
     /// is inside.
     public func hit(at p: SIMD2<Float>, radius: Float) -> Hit? {
+        // Island selection takes the island under the point, wherever on it.
+        if island, let inside = face(at: p) { return Hit(face: inside, corner: 0) }
         switch mode {
         case .vertex:
             var best: (Hit, Float)?
@@ -203,6 +209,27 @@ public enum UVEditBpy {
 
     public static func box(_ a: SIMD2<Float>, _ b: SIMD2<Float>, extend: Bool) -> String {
         module + "_blenderkit_uvedit.box(\(a.x), \(a.y), \(b.x), \(b.y), \(extend ? "True" : "False"))"
+    }
+
+    /// The Island selection button beside the select modes.
+    public static func setIsland(_ on: Bool) -> String {
+        module + "_blenderkit_uvedit.set_island(\(on ? "True" : "False"))"
+    }
+
+    private static func flat(_ points: [SIMD2<Float>]) -> String {
+        "[" + points.map { "\($0.x),\($0.y)" }.joined(separator: ",") + "]"
+    }
+
+    /// Select Circle dragged through `points` of UV space with a brush of `radius`.
+    public static func circle(_ points: [SIMD2<Float>], radius: Float, extend: Bool, deselect: Bool) -> String {
+        module + "_blenderkit_uvedit.circle(\(flat(points)), \(radius), "
+            + "\(extend ? "True" : "False"), \(deselect ? "True" : "False"))"
+    }
+
+    /// Select Lasso: the closed outline through `points`.
+    public static func lasso(_ points: [SIMD2<Float>], extend: Bool, deselect: Bool) -> String {
+        module + "_blenderkit_uvedit.lasso(\(flat(points)), "
+            + "\(extend ? "True" : "False"), \(deselect ? "True" : "False"))"
     }
 
     public static func selectLinked(face: UInt32) -> String {

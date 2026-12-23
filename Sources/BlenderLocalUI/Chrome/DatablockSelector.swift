@@ -59,7 +59,7 @@ struct BDatablockSelector: View {
     private func action(_ icon: String, enabled: Bool) -> some View {
         Image(systemName: icon)
             .font(.system(size: 9))
-            .foregroundStyle(enabled ? BTheme.text : Color(hex: 0x353535))
+            .foregroundStyle(enabled ? BTheme.text : BTheme.text.opacity(0.3))
             .frame(width: 22, height: 24)
             .background(BTheme.fieldTopbar)
     }

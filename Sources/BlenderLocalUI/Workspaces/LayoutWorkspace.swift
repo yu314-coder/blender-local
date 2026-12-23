@@ -17,6 +17,9 @@ struct LayoutWorkspace: View {
     /// The Shading tab: this same view with the Shader Editor under the 3D
     /// View and Material Preview, until the tab is left.
     var shadingTab: Bool = false
+    /// The Geometry Nodes tab: this same view with the Geometry Node Editor
+    /// under the 3D View.
+    var geometryTab: Bool = false
     /// Blender's Animation workspace: the 3D View over the Dope Sheet, whose
     /// footer carries the playback controls.
     var animationTab: Bool = false
@@ -36,6 +39,8 @@ struct LayoutWorkspace: View {
     @State private var sculptGroupPick: [ActiveTool: ActiveTool] = [:]
     /// The object whose too-few-vertices card was closed.
     @State private var coarseDismissed: String?
+    /// What a hair brush is missing (`curvesNotice`), once its card is closed.
+    @State private var curvesNoticeClosed: String?
     @State private var shading: ViewportShading = .solid
     @State private var options = ViewportOptions()
     /// Circle select's radius in view points, Blender's tool setting
@@ -136,6 +141,7 @@ struct LayoutWorkspace: View {
     /// The 3D View's size, for Local View's framing, which fits the
     /// narrower side as Blender's does.
     @State private var viewportSize = CGSize(width: 4, height: 3)
+    @State private var hasSmokeDomains = false
     /// What Edit Mode's overlays were last read for (`measureChanged`).
     @State private var measuredFor: MeasureKey?
     @State private var newCollectionName = ""
@@ -186,6 +192,7 @@ struct LayoutWorkspace: View {
             bridge?.showReport(t.label, held)
             return
         }
+        if chooseInSculptMode(t) { return }
         // Only the modes the app offers (`InteractionMode.isOffered`): a
         // brush needs a mode the app does not offer.
         if let needed = t.requiredMode, !needed.isOffered { return }
@@ -230,6 +237,21 @@ struct LayoutWorkspace: View {
             scene.paintBlender = bridge?.paintState()
         }
         tool = t
+    }
+
+    /// The tools of hair's Sculpt Mode, which Blender takes in hand with the
+    /// brush it keeps for each; and a tool that hair's or a Grease Pencil
+    /// object's Sculpt Mode has not got, refused in words. False leaves the
+    /// tool to `choose`.
+    private func chooseInSculptMode(_ t: ActiveTool) -> Bool {
+        if let python = CurvesSculptBpy.setTool(t) {
+            if scene.mode != .sculptCurves { enterCurvesSculpt() }
+            guard sculptingHair, let bridge, !session.isRunning else { return true }
+            bridge.run(python)
+            readCurvesSculpt()
+            return true
+        }
+        return !scene.mode.takes(t) && refusedInSculptMode(t.label)
     }
 
     /// Blender's Weight Paint or Vertex Paint, as its mode menu's row enters
@@ -301,15 +323,67 @@ struct LayoutWorkspace: View {
     /// The active object is a lattice, in its Edit Mode or not.
     private var activeIsLattice: Bool { scene.active?.blenderType == "LATTICE" }
 
+    /// The active object is a Grease Pencil object, whose Edit Mode edits its
+    /// strokes' points (`_blenderkit_points`) with Blender's `grease_pencil`
+    /// operators.
+    private var activeIsGreasePencil: Bool { scene.active?.isGreasePencil == true }
+    private var sculptingGreasePencil: Bool { scene.mode == .sculptGreasePencil && session.usesRealBlender }
+    /// The active object is hair (a Curves object), whose one mode besides
+    /// Object Mode here is a Sculpt Mode of its own.
+    private var activeIsHair: Bool { scene.active?.isHairCurves == true && session.usesRealBlender }
+    private var sculptingHair: Bool { scene.mode == .sculptCurves && session.usesRealBlender }
+    /// A Grease Pencil object in any of its own modes.
+    private var drawing: Bool {
+        activeIsGreasePencil && session.usesRealBlender
+            && [.drawGreasePencil, .sculptGreasePencil, .edit].contains(scene.mode)
+    }
+
+    /// Rows of a Grease Pencil menu, submenus and all.
+    private func pencilRows(_ rows: [PointsBpy.PencilRow]) -> AnyView {
+        AnyView(ForEach(rows.indices, id: \.self) { i in
+            switch rows[i] {
+            case .row(let command): Button(command.label) { runPoints(command) }
+            case .menu(let title, let inner): Menu(title) { pencilRows(inner) }
+            case .separator: Divider()
+            }
+        })
+    }
+
+    private func readSmoke() {
+        guard hasSmokeDomains else {
+            if !scene.smokeVolumes.isEmpty { scene.smokeVolumes = [] }
+            return
+        }
+        guard let bridge, !session.isRunning,
+              let text = bridge.capture("import _blenderkit_smoke\nprint(_blenderkit_smoke.volumes())"),
+              let line = text.split(separator: "\n").last, let data = String(line).data(using: .utf8),
+              let volumes = try? JSONDecoder().decode([SmokeVolume].self, from: data) else { return }
+        if volumes != scene.smokeVolumes { scene.smokeVolumes = volumes }
+    }
+
     /// Runs a Curve or Lattice menu row, a CANCELLED said in words.
     private func runPoints(_ command: PointsBpy.Command) {
         guard let bridge, !session.isRunning else { return }
+        var command = command
+        if command.needsOnScreenView {
+            let c = camera
+            command = command.aimed(
+                camera: SculptCamera(target: c.target, distance: c.distance, azimuth: c.azimuth,
+                                     elevation: c.elevation, fovY: c.fovY, orthographic: c.isOrthographic,
+                                     near: c.near, far: c.far, roll: c.roll),
+                viewWidth: Float(viewportSize.width), viewHeight: Float(viewportSize.height))
+        }
         bridge.run(command.python, undo: command.undo, executing: command.executed)
     }
 
     /// Select All, None or Invert, by what is being edited.
     private func selectAllCommand(_ action: String) -> String {
+        if sculptingHair {
+            let row: CurvesSculptBpy.Row = action == "SELECT" ? .all : action == "DESELECT" ? .none : .invert
+            return row.python
+        }
         if editingPoints, activeIsArmature { return PointsBpy.selectAllBones(action, posing: posing) }
+        if editingPoints, activeIsGreasePencil { return PointsBpy.selectAllStrokes(action) }
         if editingPoints { return PointsBpy.selectAll(action, lattice: activeIsLattice) }
         switch action {
         case "SELECT": return Bpy.selectAll(editing: editing)
@@ -328,6 +402,11 @@ struct LayoutWorkspace: View {
     /// Tab: toggles by Blender's own mode, read when the key is pressed.
     private func toggleEditing() {
         if !editing, openBodyText() { return }
+        // Hair is edited in its Sculpt Mode, so Tab goes there and back.
+        if activeIsHair {
+            if scene.mode == .sculptCurves { leaveCurvesSculpt() } else { enterCurvesSculpt() }
+            return
+        }
         bridge?.run(Bpy.toggleEditMode, undo: UndoStep.editMode)
     }
 
@@ -369,7 +448,7 @@ struct LayoutWorkspace: View {
     var body: some View {
         let _ = LaunchTrace.once("layout workspace body")
         VStack(spacing: 0) {
-            headerRow
+            headerRow.typeBoundary()
             // Blender's tool settings, the row under the header: the brush,
             // Size, Strength and Direction, the Brush, Stroke and Falloff
             // panels, then Dyntopo and Remesh — or the settings of the
@@ -381,6 +460,10 @@ struct LayoutWorkspace: View {
                 }
                 .background(BTheme.header)
                 .overlay(alignment: .top) { Rectangle().fill(BTheme.outline).frame(height: 1) }
+            } else if sculptingHair {
+                CurvesSculptHeader(scene: scene, session: session, bridge: bridge, tool: tool)
+                    .background(BTheme.header)
+                    .overlay(alignment: .top) { Rectangle().fill(BTheme.outline).frame(height: 1) }
             }
 
             // Blender's layout: the toolbar down the left edge, and the
@@ -398,10 +481,11 @@ struct LayoutWorkspace: View {
                 if uvTab && !compact {
                     UVEditor(scene: scene, session: session, bridge: bridge, close: leaveShading,
                              enterEdit: { setEditing(true) })
+                        .staysDark()
                         .frame(maxWidth: .infinity)
                     BEditorDivider(.vertical)
                 }
-                if showsToolbar { toolShelf.helpAnchor(.toolbar) }
+                if showsToolbar { toolShelf.helpAnchor(.toolbar).typeBoundary() }
                 GeometryReader { geo in
                     let wide = geo.size.width >= geo.size.height
                     let layout = wide ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
@@ -480,7 +564,8 @@ struct LayoutWorkspace: View {
                             // (MeasureOverlay.swift).
                             AnnotateOverlay(scene: scene, camera: camera, erasing: tool == .annotateEraser)
                             MeasureOverlay(scene: scene, camera: camera, showsRulers: tool == .measure,
-                                           overlays: options.measure, editingMesh: editingMesh)
+                                           overlays: options.measure, editingMesh: editingMesh,
+                                           overlaysShown: options.showOverlays)
                             // Loop Cut's and the Knife's bar; with any other tool while
                             // editing a mesh, the pick bar; the Cursor's and the Measure
                             // tool's settings; then the Statistics overlay's rows.
@@ -612,6 +697,7 @@ struct LayoutWorkspace: View {
                                         .padding(.bottom, 50)
                                 }
                             }
+                            if sculptingHair { curvesSculptOverlay }
                             if let coarse = coarseSculptMesh {
                                 VStack {
                                     coarseMeshCard(name: coarse.name, vertices: coarse.vertices, reached: coarse.reached)
@@ -633,6 +719,7 @@ struct LayoutWorkspace: View {
                             }
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                            .typeBoundary()
                             }
                         }.foregroundStyle(BTheme.text)
                         if let split {
@@ -662,26 +749,30 @@ struct LayoutWorkspace: View {
                     }
                     .animation(.easeOut(duration: 0.2), value: showsEditors)
                 }
+                .typeBoundary()
             }
             // The Timeline's own menus (T, R, V, X, Shift+S, its right-click)
             // open over the workspace as the 3D View's do.
-            if showsShaderEditor || shadingTab {
+            if showsShaderEditor || shadingTab || geometryTab {
                 ShaderEditorView(scene: scene, session: session, bridge: bridge,
-                                 close: { showsShaderEditor = false; if shadingTab { leaveShading() } },
-                                 openMenu: { popupMenu = $0 })
+                                 close: { showsShaderEditor = false; if shadingTab || geometryTab { leaveShading() } },
+                                 openMenu: { popupMenu = $0 }, geometry: geometryTab)
+                    .staysDark()
                     .onAppear { shadingTabChanged(shadingTab) }
                     .onChange(of: shadingTab) { _, on in shadingTabChanged(on) }
                     .onDisappear { shadingTabChanged(false) }
-                    .frame(height: shadingTab ? tabEditorHeight : shaderEditorHeight)
+                    .frame(height: shadingTab || geometryTab ? tabEditorHeight : shaderEditorHeight)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if uvTab && compact {
                 UVEditor(scene: scene, session: session, bridge: bridge, close: leaveShading,
                              enterEdit: { setEditing(true) })
+                    .staysDark()
                     .frame(height: tabEditorHeight)
             }
             if showsSequencer {
                 SequencerView(scene: scene, session: session, bridge: bridge, close: { showsSequencer = false })
+                    .staysDark()
                     .frame(height: shaderEditorHeight)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -690,8 +781,11 @@ struct LayoutWorkspace: View {
                           editorHeight: animationTab ? animationTabHeight : shaderEditorHeight,
                           animationTab: animationTab,
                           closeEditor: { showsAnimationEditor = false; if animationTab { leaveShading() } })
+                .staysDark()
                 .helpAnchor(.timeline)
         }
+        // The rows end here and the modifiers begin: see typeBoundary().
+        .typeBoundary()
         // The height the workspace is offered, not the height its rows came
         // to: measured on the rows, a window made shorter kept the editors
         // at the taller window's height, and they covered the 3D View.
@@ -784,6 +878,22 @@ struct LayoutWorkspace: View {
             print("[bk-render] Render menu: \(action.title)")
             fflush(stdout)
             action.post()
+            // `-render-close-after <s>`: Done pressed that long after, with the
+            // render under way; `-render-reopen-after <s>`: Render ▸ View
+            // Render that long after that. The render goes on in between
+            // (`RenderJob`), and the lines it prints say so.
+            if let j = args.firstIndex(of: "-render-close-after"), j + 1 < args.count, let wait = Double(args[j + 1]) {
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1e9))
+                print("[bk-render] Done pressed · rendering \(RenderJob.shared.rendering)")
+                fflush(stdout)
+                panel = nil
+                if let k = args.firstIndex(of: "-render-reopen-after"), k + 1 < args.count, let back = Double(args[k + 1]) {
+                    try? await Task.sleep(nanoseconds: UInt64(back * 1e9))
+                    print("[bk-render] View Render · rendering \(RenderJob.shared.rendering) · sheet \(panel ?? "closed")")
+                    fflush(stdout)
+                    RenderPanelAction.viewRender.post()
+                }
+            }
         }
         // `-sculpt-enter` picks Sculpt from the Sculpt menu (`choose`) once a
         // `-eval64` script has finished: Blender's Sculpt Mode on the active
@@ -834,12 +944,31 @@ struct LayoutWorkspace: View {
         .task { if ProcessInfo.processInfo.arguments.contains("-xray") { options.xray = true } }
         // `-shading solid|material|wireframe` picks Viewport Shading, as the
         // header's buttons do, for a picture of a material in either.
+        // The smoke of gas Fluid domains, read again when the scene or the
+        // frame changes; a scene without one is asked once per change only.
+        .task(id: "\(session.backendRevision)|\(session.isRunning)") {
+            guard let bridge, session.usesRealBlender, !session.isRunning else { return }
+            let found = bridge.capture("import _blenderkit_smoke\nprint(_blenderkit_smoke.has_domains())")?
+                .trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("True") ?? false
+            if found != hasSmokeDomains { hasSmokeDomains = found }
+            readSmoke()
+        }
+        .task(id: scene.frameCurrent) {
+            // Blender may still be on the frame: wait for it, as the frame's own read does.
+            for _ in 0..<20 where session.isRunning { try? await Task.sleep(nanoseconds: 20_000_000) }
+            if !Task.isCancelled { readSmoke() }
+        }
         .task {
             let args = ProcessInfo.processInfo.arguments
             if let i = args.firstIndex(of: "-shading"), i + 1 < args.count,
                let picked = ViewportShading(rawValue: args[i + 1]) {
                 shading = picked
             }
+            #if DEBUG
+            // `-quad-view` opens View ▸ Area ▸ Toggle Quad View, for a
+            // picture of four views in one shading.
+            if args.contains("-quad-view") { split = .quad }
+            #endif
         }
         #if DEBUG
         // `-demo-orbit <degrees a second>[,<seconds before it starts>]` turns
@@ -858,6 +987,20 @@ struct LayoutWorkspace: View {
                 last = now
             }
         }
+        // `-demo-view <distance>,<azimuth°>,<elevation°>[,<x>,<y>,<z>[,<seconds>]]`
+        // is the view, about that point, for a screenshot or a recording, set
+        // that long after launch (a `-eval64` script frames the scene when it ends).
+        .task {
+            let args = ProcessInfo.processInfo.arguments
+            guard let i = args.firstIndex(of: "-demo-view"), i + 1 < args.count else { return }
+            let n = args[i + 1].split(separator: ",").compactMap { Float($0) }
+            guard n.count >= 3 else { return }
+            try? await Task.sleep(nanoseconds: UInt64((n.count >= 7 ? Double(n[6]) : 1.5) * 1e9))
+            camera.distance = n[0]
+            camera.azimuth = n[1] * .pi / 180
+            camera.elevation = n[2] * .pi / 180
+            if n.count >= 6 { camera.target = SIMD3(n[3], n[4], n[5]) }
+        }
         // `-measure-overlays stats,length,eangle,area,fangle`: Viewport
         // Overlays' Statistics and Measurement switches, as the More menu
         // sets them, for `-measure-ops`.
@@ -871,6 +1014,7 @@ struct LayoutWorkspace: View {
             }
         }
         #endif
+        .typeBoundary()
         // `-region-action intersect` picks the select tools' mode, as the
         // Select tool menu's Mode rows do.
         .task {
@@ -1376,13 +1520,64 @@ struct LayoutWorkspace: View {
                     case "handle":    command = parts.count > 2 ? PointsBpy.handleType(parts[2]) : nil
                     case "cyclic":    command = PointsBpy.toggleCyclic
                     case "switch":    command = PointsBpy.switchDirection
+                    case "tilt", "radius":
+                        let v = parts.count > 2 ? Double(parts[2]) ?? 0 : 0
+                        let outcome = bridge.perform(parts[1] == "tilt" ? .curveTilt(angle: v) : .curveRadius(factor: v))
+                        let held = bridge.capture("""
+                            _o = bpy.context.view_layer.objects.active
+                            _o.update_from_editmode()
+                            _p = [p for s in _o.data.splines for p in (s.bezier_points if s.type == 'BEZIER' else s.points)]
+                            print(_o.mode, 'tilt', [round(p.tilt, 3) for p in _p], 'radius', [round(p.radius, 3) for p in _p])
+                            """)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?"
+                        said = (outcome.succeeded ? "ok" : (outcome.error ?? "failed")) + "; " + held
+                        command = nil
+                    case "split":     command = PointsBpy.curveSplit
+                    case "separate":  command = PointsBpy.curveSeparate
+                    case "dissolve":  command = PointsBpy.curveDissolve
+                    case "decimate":  command = PointsBpy.decimate(ratio: parts.count > 2 ? Double(parts[2]) ?? 0.5 : 0.5)
+                    case "spline":    command = PointsBpy.splineType(parts.count > 2 ? parts[2] : "POLY", "")
+                    case "points":
+                        command = PointsBpy.curveControlPointRows.compactMap { $0 }
+                            .first { $0.python.contains("curve." + (parts.count > 2 ? parts[2] : "") + "(") }
+                    case "select":
+                        let all = PointsBpy.curveSelectRows.compactMap { $0 } + PointsBpy.curveSelectSimilar
+                            + PointsBpy.curveSelectEnds
+                        if let row = all.first(where: { $0.python.contains((parts.count > 2 ? parts[2] : "?") + "(")
+                            && (parts.count < 4 || $0.python.contains(parts[3])) }) {
+                            let outcome = bridge.run(row.python, undo: row.undo)
+                            said = "select \(row.python): \(outcome.succeeded ? "ok" : outcome.error ?? "failed")"
+                        } else { said = "no such select row" }
+                        command = nil
                     case "regular":   command = PointsBpy.makeRegular
                     case "flip":      command = PointsBpy.flip(parts.count > 2 ? parts[2] : "U")
                     default:          command = nil
                     }
-                    guard let command else { said = "no such row"; break }
+                    guard let command else { if said.isEmpty { said = "no such row" }; break }
                     runPoints(command)
                     said = "sent \(command.python)"
+                case "stroke":
+                    // A Grease Pencil object's Stroke, Point and Grease Pencil rows.
+                    guard parts.count >= 2 else { said = "stroke:<row>"; break }
+                    let rows: [String: PointsBpy.Command] = [
+                        "subdivide": PointsBpy.strokeSubdivide(cuts: parts.count > 2 ? Int(parts[2]) ?? 1 : 1),
+                        "simplify": PointsBpy.strokeSimplify, "smooth": PointsBpy.strokeSmooth,
+                        "extrude": PointsBpy.strokeExtrude, "duplicate": PointsBpy.strokeDuplicate,
+                        "close": PointsBpy.strokeClose, "cyclic": PointsBpy.strokeToggleCyclic,
+                        "switch": PointsBpy.strokeSwitchDirection, "join": PointsBpy.strokeJoin,
+                        "delete": PointsBpy.strokeDelete, "dissolve": PointsBpy.strokeDissolve]
+                    // `stroke:op:<text>`: the first new menu row whose call holds the text.
+                    let extra = parts[1] == "op" && parts.count > 2
+                        ? (PointsBpy.pencilMenuRows + PointsBpy.pencilStrokeRows + PointsBpy.pencilPointRows)
+                            .flatMap(\.commands).first { $0.python.contains(parts[2...].joined(separator: ":")) }
+                        : nil
+                    guard let command = extra ?? rows[parts[1]] else { said = "no such row"; break }
+                    runPoints(command)
+                    let held = bridge.capture("""
+                        _d = bpy.context.view_layer.objects.active.data.layers.active.current_frame().drawing
+                        _p = [p.position for s in _d.strokes for p in s.points]
+                        print(len(_d.strokes), 'strokes', len(_p), 'points, y', round(min(v.y for v in _p), 3), 'to', round(max(v.y for v in _p), 3), 'x', round(min(v.x for v in _p), 3), 'to', round(max(v.x for v in _p), 3), 'r', round(min(v.length for v in _p), 3), 'to', round(max(v.length for v in _p), 3))
+                        """)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?"
+                    said = "sent \(command.python); \(held)"
                 case "bone":
                     guard parts.count >= 2 else { said = "bone:<row>"; break }
                     let command: PointsBpy.Command?
@@ -1504,6 +1699,22 @@ struct LayoutWorkspace: View {
                 let shown = scene.editedPoints.map { "the viewport shows \($0.cage.count) points, selected \($0.cage.selected.sorted())" }
                     ?? "no points on screen"
                 print("[bk] points-ops \(token) (\(Int(took)) ms): \(said)")
+                if parts[0] == "curve" {
+                    // What Blender holds of each spline after the row, and what the banner said.
+                    let held = bridge.capture("""
+                        _o = bpy.context.view_layer.objects.active
+                        _o.update_from_editmode()
+                        print(len(bpy.data.objects), ' | '.join('%s n%d sel%s tilt%.2f rad%.2f y%.3f' % (
+                            s.type, len(s.bezier_points) or len(s.points),
+                            [i for i, p in enumerate(s.bezier_points) if p.select_control_point] if s.type == 'BEZIER'
+                            else [i for i, p in enumerate(s.points) if p.select],
+                            sum(p.tilt for p in (s.bezier_points if s.type == 'BEZIER' else s.points)),
+                            sum(p.radius for p in (s.bezier_points if s.type == 'BEZIER' else s.points)),
+                            sum(abs(p.co[1]) for p in (s.bezier_points if s.type == 'BEZIER' else s.points)))
+                            for s in _o.data.splines))
+                        """)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?"
+                    print("[bk]   objects \(held); banner \(bridge.report.map { $0.message } ?? "none")")
+                }
                 print("[bk]   \(scene.mode.bpyMode) mode; Blender: \(blenderPoints()); \(shown); "
                       + "banner: \(bridge.report.map { "\($0.operation): \($0.message)" } ?? "none")")
                 fflush(stdout)
@@ -1544,6 +1755,7 @@ struct LayoutWorkspace: View {
             print("[bk] menu-ops: done"); fflush(stdout)
         }
         #endif
+        .typeBoundary()
         .overlay {
             if let popupMenu {
                 if popupMenu.pie {
@@ -1610,17 +1822,19 @@ struct LayoutWorkspace: View {
             BodyTextSheet(scene: scene, bridge: bridge, object: text) { bodyTextObject = nil }
                 .presentationDetents([.medium])
         }
-        .focusedSceneValue(\.objectAddActions, keysLive ? ObjectAddActions(add: { bridge?.add($0, at: scene.cursor, view: camera) },
-                                                                          addImage: session.usesRealBlender ? { imageRequest = $0 } : nil) : nil)
+        .focusedSceneValue(\.objectAddActions, keysLive ? ObjectAddActions(add: { addAtCursor($0) },
+                                                                          addImage: session.usesRealBlender ? { askImage($0) } : nil,
+                                                                          growsHair: objectRelations.canGrowHair) : nil)
         // The keyboard. Withdrawn while a sheet covers the view, while the
         // operator search is open, and while a text field has the keyboard —
         // so a letter typed into the Outliner or the search is a letter.
         .focusedSceneValue(\.viewportKeys, keysLive ? viewportKeys : nil)
+        .typeBoundary()
         .background { keyAliases }
         .onChange(of: bridge?.report?.id) { _, _ in showReport() }
         // Blender's mode moved out from under a brush — Tab, Edit Mesh, a
         // script — and a brush in hand would now mean nothing.
-        .onChange(of: scene.mode) { _, mode in
+        .onChange(of: scene.mode) { was, mode in
             if !mode.isBrushMode, tool.isBrush { tool = .select }
             // Draw Mode's toolbar is Cursor, Draw and Erase: an Undo back
             // into it, or a script's mode_set, lands on Draw.
@@ -1629,7 +1843,18 @@ struct LayoutWorkspace: View {
                 scene.greasePencilDraw = bridge?.greasePencilState()
             }
             if mode != .drawGreasePencil, tool.requiredMode == .drawGreasePencil { tool = .select }
+            // A Grease Pencil object's Sculpt Mode: Cursor and the Brush.
+            if mode == .sculptGreasePencil, tool != .cursor, tool != .gpSculpt {
+                tool = .gpSculpt
+                scene.greasePencilSculpt = bridge?.greasePencilSculptState()
+            }
+            if mode != .sculptGreasePencil, tool == .gpSculpt { tool = .select }
+            followHairMode(from: was, to: mode)
             leaveHiddenMode()
+        }
+        // Picking a brush can change Blender's tool: the lit one is Blender's.
+        .onChange(of: scene.curvesSculpt?.tool) { _, _ in
+            if sculptingHair, tool.curvesTool != nil, let held = scene.curvesSculpt?.activeTool { tool = held }
         }
         // A script that left Blender in a mode the app does not offer, once
         // it has finished.
@@ -2357,9 +2582,71 @@ struct LayoutWorkspace: View {
         if let group = ActiveTool.sculptGestureGroups.first(where: { $0.contains(next) }) {
             sculptGroupPick[group[0]] = next
         }
+        if next.annotateMode != nil { sculptGroupPick[.annotate] = next }
+    }
+
+    /// Blender's mode as hair's Sculpt Mode needs it. An Undo back into it, a
+    /// script's `mode_set` or a file saved in it lands on the tool Blender has
+    /// in hand; left in whatever way — its object deleted, another made active
+    /// — its tools are put away.
+    private func followHairMode(from was: InteractionMode, to mode: InteractionMode) {
+        if mode == .sculptCurves {
+            if tool.curvesTool == nil { readCurvesSculpt() }
+        } else if was == .sculptCurves {
+            scene.curvesSculpt = nil
+            if tool.curvesTool != nil || tool.annotateMode != nil { tool = .select }
+        }
+    }
+
+    /// Blender's settings for sculpting hair, and the tool it has in hand.
+    /// What is shown stays while Blender is busy.
+    private func readCurvesSculpt() {
+        if let state = bridge?.curvesSculptState() { scene.curvesSculpt = state }
+        tool = scene.curvesSculpt?.activeTool ?? .curvesBrush
+    }
+
+    /// Blender's Sculpt Curves keymap, while hair is in its Sculpt Mode.
+    private var hairKeys: HairSculptKeys? {
+        guard sculptingHair else { return nil }
+        return HairSculptKeys(
+            row: { CurvesSculptMenus.run($0, scene: scene, session: session, bridge: bridge) },
+            setDomain: { CurvesSculptMenus.setDomain($0, scene: scene, session: session, bridge: bridge) },
+            scaleBrush: { up in
+                guard let bridge, !session.isRunning, session.gestureHold == nil else { return }
+                bridge.run(CurvesSculptBpy.scaleSize(up: up))
+                if let state = bridge.curvesSculptState() { scene.curvesSculpt = state }
+            })
+    }
+
+    /// Over the 3D View in hair's Sculpt Mode: what the brush in hand is
+    /// missing, and Blender's asset shelf along the bottom.
+    private var curvesSculptOverlay: some View {
+        VStack(spacing: 0) {
+            if let notice = curvesNotice, notice != curvesNoticeClosed {
+                CurvesSculptNotice(text: notice) { curvesNoticeClosed = notice }
+                    .padding(.top, 56).padding(.leading, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Spacer(minLength: 0)
+            CurvesSculptBrushShelf(scene: scene, session: session, bridge: bridge, picked: { tool = $0 })
+                .padding(.bottom, 50)
+        }
+    }
+
+    private var curvesNotice: String? {
+        guard tool.curvesTool != nil, let hair = scene.active, let state = scene.curvesSculpt else { return nil }
+        return CurvesSculptTools.missing(state, on: hair.name, strands: hair.hairInfo?.strands)
     }
 
     private var sculptingInBlender: Bool { scene.mode == .sculpt && session.usesRealBlender }
+
+    /// Draw Mode and Grease Pencil Sculpt Mode work on strokes: Delete and
+    /// Duplicate would take the object, which Blender's keys there never do.
+    private func refusedWhileDrawing(_ what: String) -> Bool {
+        guard scene.mode == .drawGreasePencil || scene.mode == .sculptGreasePencil else { return false }
+        bridge?.showReport(what, "Blender's \(scene.mode.label) has no \(what). Switch to Object Mode first.")
+        return true
+    }
 
     /// The object and mesh operations, refused in Blender's Sculpt Mode with
     /// a sentence on the banner: Blender offers none of them there (its sculpt
@@ -2368,7 +2655,7 @@ struct LayoutWorkspace: View {
     /// mode they need — `primitive_cube_add` there crashes Blender (measured in
     /// 5.2.1). Returns whether it refused.
     private func refusedInSculptMode(_ what: String) -> Bool {
-        if sculptingInBlender {
+        if scene.mode.isSculptMode, session.usesRealBlender {
             bridge?.showReport(what, "Blender's Sculpt Mode has no \(what). Switch to Object Mode first.")
             return true
         }
@@ -2379,6 +2666,18 @@ struct LayoutWorkspace: View {
             return true
         }
         return false
+    }
+
+    /// A row of the Add menu, at the 3D cursor.
+    private func addAtCursor(_ addition: ObjectAddition) {
+        guard !refusedInSculptMode("Add") else { return }
+        bridge?.add(addition, at: scene.cursor, view: camera)
+    }
+
+    /// Add ▸ Image: the picture is asked for first.
+    private func askImage(_ kind: ReferenceImages.Kind) {
+        guard !refusedInSculptMode("Add") else { return }
+        imageRequest = kind
     }
 
     /// Shift+Numpad 1, 3 and 7: Align View to Active. Blender's matrix where
@@ -2404,9 +2703,11 @@ struct LayoutWorkspace: View {
             // Bevel, Inset and the rest are the mesh's; the Curve or
             // Lattice menu has what a curve or a lattice has.
             bridge?.showReport(op.displayName, "\(op.displayName) works on meshes. The "
-                               + (activeIsArmature ? (posing ? "Pose" : "Armature") : activeIsLattice ? "Lattice" : "Curve")
+                               + (activeIsArmature ? (posing ? "Pose" : "Armature") : activeIsLattice ? "Lattice"
+                                  : activeIsGreasePencil ? "Stroke" : "Curve")
                                + " menu has the "
-                               + (activeIsArmature ? "armature's" : activeIsLattice ? "lattice's" : "curve's") + " tools.")
+                               + (activeIsArmature ? "armature's" : activeIsLattice ? "lattice's"
+                                  : activeIsGreasePencil ? "Grease Pencil object's" : "curve's") + " tools.")
             return
         }
         guard !refusedInSculptMode(op.displayName) else { return }
@@ -2503,10 +2804,10 @@ struct LayoutWorkspace: View {
             canToggleLocalView: session.usesRealBlender && !session.isRunning
                 && (scene.localView != nil || !scene.selection.isEmpty || editing),
             openMenu: { openMenu($0) },
-            addObject: { bridge?.add($0, at: scene.cursor, view: camera) },
-            addImage: session.usesRealBlender ? { imageRequest = $0 } : nil,
+            addObject: { addAtCursor($0) },
+            addImage: session.usesRealBlender ? { askImage($0) } : nil,
             mode: scene.mode,
-            editingCurve: editingPoints && !activeIsLattice && !activeIsArmature,
+            editingCurve: editingPoints && !activeIsLattice && !activeIsArmature && !activeIsGreasePencil,
             editingLattice: editingPoints && activeIsLattice,
             selectedCount: scene.selection.count,
             activeType: scene.active?.blenderType,
@@ -2538,6 +2839,8 @@ struct LayoutWorkspace: View {
             },
             insertKeyframe: { keyframe(insert: true) },
             deleteKeyframes: { keyframe(insert: false) },
+            drawing: drawing,
+            drawingRow: { runPoints($0) },
             orbit: { azimuth, elevation in camera.orbit(dx: azimuth, dy: elevation) },
             pan: { dx, dy in camera.pan(dx: dx, dy: dy) },
             toggleSnap: { bridge?.run(ToolsBpy.useSnap(!scene.tools.useSnap)) },
@@ -2581,7 +2884,8 @@ struct LayoutWorkspace: View {
             insertKeyingSet: { identifier in _ = bridge?.run(BpyAnimation.insertKeyingSet(identifier)) },
             zoomRegion: { MetalViewportView.Coordinator.forTransform?.beginZoomRegion() },
             rollView: { angle in camera.roll(by: angle) },
-            alignView: { viewpoint in alignView(viewpoint) })
+            alignView: { viewpoint in alignView(viewpoint) },
+            hair: hairKeys)
     }
 
     #if DEBUG
@@ -2690,8 +2994,63 @@ struct LayoutWorkspace: View {
             case "edit": toggleEditing()
             // The mode menu's Draw Mode, as a tap on it runs it (`drawMode`).
             case "draw": enterMode(.drawGreasePencil)
+            case "sculpt": enterMeshMode(.sculpt)
+            case "editmode": enterMeshMode(.edit)
+            case "object": toObjectMode()
             default: said = "no such action"
             }
+        case "gpstroke":
+            // `x0,y0,x1,y1[,n]` in the 3D View's points: one drag of the
+            // brush in a Grease Pencil object's or hair's Sculpt Mode, as a
+            // finger's.
+            let n = rest.split(separator: ",").compactMap { Double($0) }
+            guard n.count >= 4, let c = MetalViewportView.Coordinator.forTransform, let view = c.view else {
+                said = "no stroke"; break
+            }
+            let steps = n.count > 4 ? max(2, Int(n[4])) : 30
+            let owner = ObjectIdentifier(c)
+            let a = CGPoint(x: n[0], y: n[1]), b = CGPoint(x: n[2], y: n[3])
+            _ = c.sculptDrag(.began(touchedDown: a), at: a, pressure: 1, owner: owner, in: view)
+            for i in 1...steps {
+                let t = CGFloat(i) / CGFloat(steps)
+                _ = c.sculptDrag(.changed, at: CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t),
+                                 pressure: 1, owner: owner, in: view)
+                try? await Task.sleep(nanoseconds: 16_000_000)
+            }
+            _ = c.sculptDrag(.ended, at: b, pressure: 1, owner: owner, in: view)
+            said = "stroked \((sculptingHair ? scene.curvesSculpt?.brush : scene.greasePencilSculpt?.brush) ?? "no brush")"
+        case "hairbrush":
+            bridge?.run(CurvesSculptBpy.activate(rest))
+            readCurvesSculpt()
+            said = "brush \(scene.curvesSculpt?.brush ?? "none"), tool \(tool.label)"
+        case "gpbrush":
+            bridge?.run(GreasePencilSculptBpy.activate(rest))
+            scene.greasePencilSculpt = bridge?.greasePencilSculptState()
+            said = "brush \(scene.greasePencilSculpt?.brush ?? "none")"
+        case "objop":
+            // A row of the Object or Add menu that no key opens, as a tap runs
+            // it: `quick-fur`, `quick-smoke`, `quick-liquid`, `empty-hair`,
+            // `attach`, or `convert=<MESH|CURVE|CURVES|POINTCLOUD|GREASEPENCIL>`.
+            let effects = Dictionary(uniqueKeysWithValues: QuickEffect.allCases.map { ("quick-" + $0.rawValue, $0) })
+            if let effect = effects[rest] {
+                performObjectRow(.quickEffect(effect))
+            } else if rest == "empty-hair" {
+                bridge?.add(.curve(.emptyHair), at: scene.cursor, view: camera)
+            } else if rest == "attach" {
+                performObjectRow(.attachCurvesToSurface())
+            } else if let target = LastOperator.ConvertTarget(rawValue: String(rest.dropFirst("convert=".count))) {
+                performObjectRow(.convert(to: target))
+            } else {
+                said = "no such row"; break
+            }
+            said = "panel \(bridge?.adjustable?.name ?? "closed")"
+        case "redo":
+            // `<parameter>=<value>` in Adjust Last Operation, let go.
+            let pair = rest.split(separator: "=").map(String.init)
+            guard pair.count == 2, let value = Double(pair[1]), var op = bridge?.adjustable,
+                  op.parameters.contains(where: { $0.key == pair[0] }) else { said = "no such field"; break }
+            op[pair[0]] = value
+            said = bridge?.readjust(op).map { "re-ran \($0.python)" } ?? "refused"
         case "zoombox":
             // Shift+B's box, `x,y,w,h` in the 3D View's points, let go.
             let n = rest.split(separator: ",").compactMap { Double($0) }
@@ -2820,6 +3179,8 @@ struct LayoutWorkspace: View {
         // Draw Mode (`PAINT_GREASE_PENCIL`), always: on anything but a
         // Grease Pencil object it adds one first (`drawMode`).
         if session.usesRealBlender { modes.append(.drawGreasePencil) }
+        if activeIsGreasePencil, session.usesRealBlender { modes.append(.sculptGreasePencil) }
+        if activeIsHair { modes.append(.sculptCurves) }
         if canEdit {
             modes.append(.sculpt)
             if session.usesRealBlender { modes += PaintModeBpy.modes }
@@ -2838,6 +3199,8 @@ struct LayoutWorkspace: View {
         case .texturePaint: choose(.paintDraw)
         case .vertexPaint, .weightPaint: enterPaintMode(mode)
         case .drawGreasePencil: drawMode()
+        case .sculptGreasePencil: enterGreasePencilSculpt()
+        case .sculptCurves: enterCurvesSculpt()
         }
     }
 
@@ -2941,7 +3304,7 @@ struct LayoutWorkspace: View {
             MeasureActions.remove(scene)
             return
         }
-        guard !refusedInSculptMode("Delete") else { return }
+        guard !refusedInSculptMode("Delete"), !refusedWhileDrawing("Delete") else { return }
         guard let bridge else { return }
         // Blender's `object.delete` needs a selection, not an active object:
         // after a delete nothing is active, and Select All or a box select
@@ -2956,6 +3319,10 @@ struct LayoutWorkspace: View {
                 return
             }
             runPoints(PointsBpy.deleteBones)
+            return
+        }
+        if editingPoints, activeIsGreasePencil {
+            runPoints(PointsBpy.strokeDelete)
             return
         }
         if editingPoints {
@@ -2977,10 +3344,16 @@ struct LayoutWorkspace: View {
     /// stay in the Outliner with their eye closed, hidden faces leave the
     /// viewport — and Show Hidden is where they return from.
     private func showHide(_ what: Bpy.ShowHide) {
-        guard !refusedInSculptMode("Show/Hide") else { return }
+        // A Grease Pencil object's own modes hide its layers (`drawing`).
+        guard drawing || !refusedInSculptMode("Show/Hide") else { return }
         guard let bridge, !session.isRunning else { return }
         if editingPoints, activeIsArmature {
             bridge.run(PointsBpy.showHideBones(what, posing: posing), undo: what.undoName(editing: true))
+            return
+        }
+        if drawing {
+            // Blender hides a Grease Pencil object's layers, not its points.
+            runPoints(PointsBpy.showHideLayers(what))
             return
         }
         if editingPoints {
@@ -3011,7 +3384,8 @@ struct LayoutWorkspace: View {
         guard !refusedInSculptMode(smooth ? "Shade Smooth" : "Shade Flat") else { return }
         guard let bridge, scene.active != nil, !session.isRunning else { return }
         bridge.run(smooth ? Bpy.shadeSmooth : Bpy.shadeFlat,
-                   undo: smooth ? UndoStep.shadeSmooth : UndoStep.shadeFlat)
+                   undo: smooth ? UndoStep.shadeSmooth : UndoStep.shadeFlat,
+                   setup: Bpy.shadeGuard(smooth: smooth))
     }
 
     /// What Set Origin and Apply may do, and what they would do to.
@@ -3047,7 +3421,7 @@ struct LayoutWorkspace: View {
             let aspect = Float(viewportSize.width / max(viewportSize.height, 1))
             if let box = LocalViewFraming.box(of: held),
                let framed = LocalViewFraming.frame(lo: box.lo, hi: box.hi, fovY: camera.fovY,
-                                                   aspect: aspect > 0 ? aspect : 1, clipStart: camera.near) {
+                                                   aspect: aspect > 0 ? aspect : 1, clipStart: ViewportCamera.nearestFramed / 1.5) {
                 camera.target = framed.centre
                 camera.distance = framed.distance
             }
@@ -3094,7 +3468,7 @@ struct LayoutWorkspace: View {
     /// not the object. Elsewhere in Edit Mode (a curve's or a lattice's
     /// points) it is refused in words rather than copying the whole object.
     private func duplicateSelected() {
-        guard !refusedInSculptMode("Duplicate Objects") else { return }
+        guard !refusedInSculptMode("Duplicate Objects"), !refusedWhileDrawing("Duplicate Objects") else { return }
         guard let bridge, !session.isRunning else { return }
         // As Delete: Blender duplicates the selection, active object or not.
         guard let active = scene.active else {
@@ -3123,9 +3497,12 @@ struct LayoutWorkspace: View {
         // In Sculpt Mode the tools are brushes, and going round the
         // transform tools would leave the brush: the double tap flips the
         // brush's Direction instead, Add to Subtract, as the header's + and
-        // − do (Blender's Ctrl) and as a Pencil's eraser switch would.
+        // − do (Blender's Ctrl) and as a Pencil's eraser switch would. For
+        // hair and a Grease Pencil object it is the toolbar's Ctrl.
         case .nextTool:
-            if scene.mode == .sculpt { scene.sculpt.invert.toggle() } else { choose(tool.next) }
+            if scene.mode == .sculpt { scene.sculpt.invert.toggle() }
+            else if scene.mode.isSculptMode { ScreenModifiers.shared.control.toggle() }
+            else { choose(tool.next) }
         case .contextMenu:    openMenu(.context, at: point)
         case .undo:           if !session.isRunning { session.performUndo() }
         case .redo:           if !session.isRunning { session.performRedo() }
@@ -3271,10 +3648,18 @@ struct LayoutWorkspace: View {
                             // Sculpt Mode has neither.
                             SculptMenus(scene: scene, session: session, bridge: bridge, compact: compactHeader,
                                         choose: { choose($0) })
+                        } else if sculptingGreasePencil {
+                            GreasePencilSculptHeader(scene: scene, session: session, bridge: bridge)
+                        } else if sculptingHair {
+                            // Blender's header there: Control Point and Curve,
+                            // Select and Curves. The brush and its settings
+                            // are the row below.
+                            CurvesSculptMenus(scene: scene, session: session, bridge: bridge, compact: compactHeader)
                         } else if scene.mode == .drawGreasePencil {
                             // Blender's Draw Mode tool header: the brush, its
                             // colour (the material), Size and Strength; the
-                            // eraser's Mode for Erase.
+                            // eraser's Mode for Erase. Its Draw menu first.
+                            drawMenu
                             GreasePencilHeader(scene: scene, session: session, bridge: bridge, tool: tool)
                         } else if paintingInBlender {
                             // Blender's Weight Paint and Vertex Paint headers:
@@ -3386,7 +3771,7 @@ struct LayoutWorkspace: View {
             if canEdit || session.usesRealBlender, InteractionMode.sculpt.isOffered {
                 Button { enterMeshMode(.sculpt) } label: {
                     Label(InteractionMode.sculpt.label,
-                          systemImage: current == .sculpt ? "checkmark" : InteractionMode.sculpt.icon)
+                          systemImage: current.isSculptMode ? "checkmark" : InteractionMode.sculpt.icon)
                 }
             }
             if canEdit {
@@ -3421,6 +3806,8 @@ struct LayoutWorkspace: View {
     private func toObjectMode() {
         if editing { setEditing(false) }
         else if scene.mode == .drawGreasePencil { leaveDrawMode() }
+        else if scene.mode == .sculptGreasePencil { leaveGreasePencilSculpt() }
+        else if scene.mode == .sculptCurves { leaveCurvesSculpt() }
         else if scene.mode != .object { choose(.select) }
     }
 
@@ -3489,6 +3876,22 @@ struct LayoutWorkspace: View {
             bridge.showReport(mode.label, held)
             return
         }
+        // A Grease Pencil object has a Sculpt Mode of its own, as Blender's
+        // mode menu lists for it; its Edit Mode is its strokes' points.
+        if mode == .sculpt, activeIsGreasePencil, session.usesRealBlender {
+            enterGreasePencilSculpt()
+            return
+        }
+        // So has hair, which has no Edit Mode here: Blender's switch says so
+        // (`Bpy.needsEditable`), and no mesh is looked for in its place.
+        if activeIsHair {
+            if mode == .sculpt { enterCurvesSculpt() } else { setEditing(true) }
+            return
+        }
+        if scene.mode == .sculptGreasePencil {
+            leaveGreasePencilSculpt()
+            guard scene.mode != .sculptGreasePencil else { return }
+        }
         if scene.active?.hasEditMode != true, !(mode == .edit && canEditPoints) {
             toObjectMode()
             guard scene.mode == .object else { return }
@@ -3507,6 +3910,59 @@ struct LayoutWorkspace: View {
             if scene.mode == .drawGreasePencil { leaveDrawMode() }
             choose(.sculptDraw)
         }
+    }
+
+    /// Sculpt Mode on the active Grease Pencil object (`SCULPT_GREASE_PENCIL`):
+    /// Blender's switch, one undo step, then its Brush tool in hand.
+    private func enterGreasePencilSculpt() {
+        guard let bridge, session.usesRealBlender, scene.mode != .sculptGreasePencil else { return }
+        if let held = session.gestureHold {
+            bridge.showReport(InteractionMode.sculptGreasePencil.label, held)
+            return
+        }
+        bridge.run(GreasePencilSculptBpy.enter, undo: GreasePencilSculptBpy.modeUndo)
+        guard scene.mode == .sculptGreasePencil else { return }
+        scene.greasePencilSculpt = bridge.greasePencilSculptState()
+        // A file's first visit to the mode has no brush yet: Blender's
+        // default for it is Smooth, the first of the Essentials.
+        if scene.greasePencilSculpt?.brush == nil, let first = scene.greasePencilSculpt?.brushes?.first {
+            bridge.run(GreasePencilSculptBpy.activate(first))
+            scene.greasePencilSculpt = bridge.greasePencilSculptState()
+        }
+        tool = .gpSculpt
+    }
+
+    private func leaveGreasePencilSculpt() {
+        guard let bridge else { return }
+        if let held = session.gestureHold {
+            bridge.showReport(InteractionMode.object.label, held)
+            return
+        }
+        bridge.run(GreasePencilSculptBpy.leave, undo: GreasePencilSculptBpy.modeUndo)
+        if scene.mode != .sculptGreasePencil { tool = .select }
+    }
+
+    /// Sculpt Mode on the active hair (`SCULPT_CURVES`): Blender's switch, one
+    /// undo step, then the tool Blender has in hand for it.
+    private func enterCurvesSculpt() {
+        guard let bridge, session.usesRealBlender, scene.mode != .sculptCurves else { return }
+        if let held = session.gestureHold {
+            bridge.showReport(InteractionMode.sculptCurves.label, held)
+            return
+        }
+        bridge.run(CurvesSculptBpy.enter, undo: CurvesSculptBpy.modeUndo)
+        guard scene.mode == .sculptCurves else { return }
+        readCurvesSculpt()
+    }
+
+    private func leaveCurvesSculpt() {
+        guard let bridge else { return }
+        if let held = session.gestureHold {
+            bridge.showReport(InteractionMode.object.label, held)
+            return
+        }
+        bridge.run(CurvesSculptBpy.leave, undo: CurvesSculptBpy.modeUndo)
+        if scene.mode != .sculptCurves { tool = .select }
     }
 
     private func leaveDrawMode() {
@@ -3547,6 +4003,17 @@ struct LayoutWorkspace: View {
                         }
                         .accessibilityLabel(item.label)
                     }
+                } else if scene.mode == .sculptGreasePencil {
+                    // Blender's toolbar there: Cursor and the Brush tool,
+                    // whose brushes are in the header's menu.
+                    ForEach([ActiveTool.cursor, .gpSculpt], id: \.self) { item in
+                        Button { tool = item } label: {
+                            shelfItem(item.label, icon: item.icon, blender: item.blenderIcon, active: tool == item)
+                        }
+                        .accessibilityLabel(item.label)
+                    }
+                } else if sculptingHair {
+                    curvesSculptToolbar
                 } else if sculptingInBlender {
                     // Blender's Sculpt Mode toolbar: the Brush tool (its
                     // brushes are in the shelf along the bottom of the view),
@@ -3596,9 +4063,11 @@ struct LayoutWorkspace: View {
                 }
                 // Shift, Ctrl and Alt for a finger (ScreenModifiers), under
                 // the tools, as Blender's iPad design keeps them in reach.
-                if scene.mode == .object || editing {
+                // With a brush Ctrl turns it round and Shift smooths.
+                let brushes = scene.mode.isSculptMode || paintingInBlender
+                if scene.mode == .object || editing || brushes {
                     Rectangle().fill(BTheme.outline).frame(width: 36, height: 1).padding(.vertical, 4)
-                    ScreenModifierKeys().helpAnchor(.modifierKeys)
+                    ScreenModifierKeys(strokes: brushes).helpAnchor(.modifierKeys)
                 }
             }
             .padding(.vertical, 6)
@@ -3795,6 +4264,39 @@ struct LayoutWorkspace: View {
                 toolButton(.annotateEraser)
             }
         }
+    }
+
+    /// Blender's toolbar in hair's Sculpt Mode: Brush, Selection Paint,
+    /// Density, Add and Delete, then Annotate, one button for its four tools
+    /// that shows the one last used and lists them all when held.
+    @ViewBuilder private var curvesSculptToolbar: some View {
+        let groups = ActiveTool.groups(for: .sculptCurves)
+        ForEach(groups[0], id: \.self) { item in
+            Button { choose(item) } label: {
+                shelfItem(item.label, icon: item.icon, blender: item.blenderIcon, active: tool == item)
+            }
+            .accessibilityLabel(Translation.iface(item.label))
+            .accessibilityAddTraits(tool == item ? .isSelected : [])
+        }
+        Rectangle().fill(BTheme.outline).frame(width: 36, height: 1).padding(.vertical, 4)
+        let shown = groups[1].first { $0 == tool } ?? sculptGroupPick[.annotate] ?? .annotate
+        Menu {
+            ForEach(groups[1], id: \.self) { item in
+                Button { choose(item) } label: {
+                    ToolMenuLabel(title: Translation.iface(item.label), blender: item.blenderIcon, symbol: item.icon)
+                }
+            }
+        } label: {
+            shelfItem(shown.label, icon: shown.icon, blender: shown.blenderIcon, active: tool == shown)
+                .overlay(alignment: .bottomTrailing) {
+                    Image(systemName: "arrowtriangle.down.fill")
+                        .font(.system(size: 5)).rotationEffect(.degrees(-45))
+                        .foregroundStyle(tool == shown ? Color.white : BTheme.textDim).padding(4)
+                }
+        } primaryAction: {
+            choose(shown)
+        }
+        .accessibilityLabel(Translation.iface(shown.label))
     }
 
     private var toolbarRule: some View {
@@ -4019,8 +4521,36 @@ struct LayoutWorkspace: View {
                     }
                 }
             }
+            if activeIsGreasePencil {
+                Divider()
+                ForEach(PointsBpy.strokeSelectRows, id: \.label) { row in
+                    Button(row.label) { bridge?.run(row.python, undo: row.undo) }
+                }
+            }
+            if !activeIsArmature, !activeIsGreasePencil, !activeIsLattice {
+                // Blender's curve Select menu (`VIEW3D_MT_select_edit_curve`).
+                Divider()
+                let rows = PointsBpy.curveSelectRows
+                ForEach(rows.indices, id: \.self) { i in
+                    if let row = rows[i] {
+                        Button(row.label) { bridge?.run(row.python, undo: row.undo) }
+                    } else {
+                        Divider()
+                    }
+                }
+                Menu("Select Similar") {
+                    ForEach(PointsBpy.curveSelectSimilar, id: \.label) { row in
+                        Button(row.label) { bridge?.run(row.python, undo: row.undo) }
+                    }
+                }
+                Divider()
+                ForEach(PointsBpy.curveSelectEnds, id: \.label) { row in
+                    Button(row.label) { bridge?.run(row.python, undo: row.undo) }
+                }
+            }
             Divider()
             Text(activeIsArmature ? "Tap a bone, or one of its ends. Shift adds."
+                 : activeIsGreasePencil ? "Tap a point of a stroke. Shift adds."
                  : "Tap a point; a knot takes its handles. Shift adds.")
         } label: { menuLabel("Select", icon: "selection.pin.in.out") }
         if activeIsArmature, posing {
@@ -4135,6 +4665,45 @@ struct LayoutWorkspace: View {
             Menu {
                 Button(PointsBpy.addBone.label) { runPoints(PointsBpy.addBone) }
             } label: { menuLabel("Add", icon: "plus") }
+        } else if activeIsGreasePencil {
+            // Blender's Stroke and Point menus (`VIEW3D_MT_edit_greasepencil_stroke`,
+            // `VIEW3D_MT_edit_greasepencil_point`), the rows that need no pointer.
+            Menu {
+                Menu("Subdivide") {
+                    ForEach(1...4, id: \.self) { cuts in
+                        Button(PointsBpy.strokeSubdivide(cuts: cuts).label) {
+                            runPoints(PointsBpy.strokeSubdivide(cuts: cuts))
+                        }
+                    }
+                }
+                Button(PointsBpy.strokeSimplify.label) { runPoints(PointsBpy.strokeSimplify) }
+                Divider()
+                Button(PointsBpy.strokeJoin.label) { runPoints(PointsBpy.strokeJoin) }
+                Divider()
+                Button(PointsBpy.strokeClose.label) { runPoints(PointsBpy.strokeClose) }
+                Button(PointsBpy.strokeToggleCyclic.label) { runPoints(PointsBpy.strokeToggleCyclic) }
+                Button(PointsBpy.strokeSwitchDirection.label) { runPoints(PointsBpy.strokeSwitchDirection) }
+                Divider()
+                pencilRows(PointsBpy.pencilStrokeRows)
+            } label: { menuLabel("Stroke", icon: "scribble") }
+            Menu {
+                // Extrude in place, as E does before the mouse moves: the
+                // new points are selected and the Move tool takes them.
+                Button(PointsBpy.strokeExtrude.label) { runPoints(PointsBpy.strokeExtrude) }
+                Divider()
+                Button(PointsBpy.strokeSmooth.label) { runPoints(PointsBpy.strokeSmooth) }
+                Divider()
+                pencilRows(PointsBpy.pencilPointRows)
+            } label: { menuLabel("Point", icon: "smallcircle.filled.circle") }
+            Menu {
+                pencilRows(Array(PointsBpy.pencilMenuRows.prefix(2)))
+                Button(PointsBpy.strokeDuplicate.label) { runPoints(PointsBpy.strokeDuplicate) }
+                Divider()
+                pencilRows(Array(PointsBpy.pencilMenuRows.dropFirst(2)))
+                Divider()
+                Button(PointsBpy.strokeDelete.label) { runPoints(PointsBpy.strokeDelete) }
+                Button(PointsBpy.strokeDissolve.label) { runPoints(PointsBpy.strokeDissolve) }
+            } label: { menuLabel("Grease Pencil", icon: InteractionMode.drawGreasePencil.icon) }
         } else if activeIsLattice {
             Menu {
                 Button(PointsBpy.makeRegular.label) { runPoints(PointsBpy.makeRegular) }
@@ -4157,8 +4726,38 @@ struct LayoutWorkspace: View {
                 Menu("Delete") {
                     Button(PointsBpy.delete(segments: false).label) { runPoints(PointsBpy.delete(segments: false)) }
                     Button(PointsBpy.delete(segments: true).label) { runPoints(PointsBpy.delete(segments: true)) }
+                    Divider()
+                    Button(PointsBpy.curveDissolve.label) { runPoints(PointsBpy.curveDissolve) }
+                }
+                Button(PointsBpy.curveSplit.label) { runPoints(PointsBpy.curveSplit) }
+                Button(PointsBpy.curveSeparate.label) { runPoints(PointsBpy.curveSeparate) }
+                Menu("Clean Up") {
+                    Menu("Decimate Curve") {
+                        ForEach([0.75, 0.5, 0.25], id: \.self) { ratio in
+                            Button(PointsBpy.decimate(ratio: ratio).label) { runPoints(PointsBpy.decimate(ratio: ratio)) }
+                        }
+                    }
                 }
                 Divider()
+                Menu("Transform") {
+                    Button("Radius") { bridge?.perform(.curveRadius()) }
+                }
+                Menu("Control Points") {
+                    Button("Tilt") { bridge?.perform(.curveTilt()) }
+                    let rows = PointsBpy.curveControlPointRows
+                    ForEach(rows.indices, id: \.self) { i in
+                        if let row = rows[i] {
+                            Button(row.label) { runPoints(row) }
+                        } else {
+                            Divider()
+                        }
+                    }
+                }
+                Menu("Set Spline Type") {
+                    ForEach(PointsBpy.splineTypes, id: \.identifier) { type in
+                        Button(type.label) { runPoints(PointsBpy.splineType(type.identifier, type.label)) }
+                    }
+                }
                 Menu("Set Handle Type") {
                     ForEach(PointsBpy.handleTypes, id: \.identifier) { type in
                         Button(type.label) { runPoints(PointsBpy.handleType(type.identifier)) }
@@ -4468,6 +5067,34 @@ struct LayoutWorkspace: View {
 
     /// A header menu's title. On a narrow window (`compactHeader`) the icon
     /// goes, as Blender's header shows its menus: the words.
+    /// Draw Mode's Draw menu (`VIEW3D_MT_paint_grease_pencil`).
+    private var drawMenu: some View {
+        Menu {
+            if let object = scene.active, let info = object.greasePencilInfo {
+                // GREASE_PENCIL_MT_layer_active, the top layer first.
+                Menu("Active Layer") {
+                    Button("New Layer") { bridge?.run(GreasePencilBpy.layerAdd, undo: GreasePencilBpy.layerAddUndo) }
+                    Divider()
+                    ForEach(Array(info.layers.enumerated().reversed()), id: \.offset) { index, layer in
+                        Button {
+                            // The ticked one again would be an empty undo step.
+                            if index != info.activeLayer {
+                                bridge?.run(GreasePencilBpy.layerActive(object.name, layer: layer.name),
+                                            undo: GreasePencilBpy.layerActiveUndo)
+                            }
+                        } label: {
+                            if index == info.activeLayer { Label(layer.name, systemImage: "checkmark") }
+                            else { Text(verbatim: layer.name) }
+                        }
+                    }
+                }
+            }
+            Divider()
+            pencilRows(PointsBpy.pencilDrawRows)
+        } label: { menuLabel("Draw", icon: "scribble.variable") }
+        .disabled(session.isRunning)
+    }
+
     private func menuLabel(_ title: String, icon: String, active: Bool = false) -> some View {
         HStack(spacing: 6) {
             if !compactHeader { Image(systemName: icon) }
@@ -4504,7 +5131,8 @@ struct LayoutWorkspace: View {
                 }
             } label: { Label("Mesh", systemImage: "cube") }
             ObjectAddItems(add: { bridge?.add($0, at: scene.cursor, view: camera) },
-                           addImage: session.usesRealBlender ? { imageRequest = $0 } : nil)
+                           addImage: session.usesRealBlender ? { imageRequest = $0 } : nil,
+                           growsHair: objectRelations.canGrowHair)
         } label: { menuLabel("Add", icon: "plus") }
     }
 
@@ -4512,12 +5140,12 @@ struct LayoutWorkspace: View {
     /// transforms, Set Origin, Mirror, Clear, Apply and Snap; Duplicate
     /// Objects, Duplicate Linked and Join; Copy and Paste Objects; Collection;
     /// Relations, Parent, Modifiers, Constraints and Link/Transfer Data; the
-    /// shading rows; Convert; Show/Hide; then Delete and Delete Global, where
-    /// Blender keeps them. These rows were in More, mixed with the view's,
-    /// and Delete was its last row (the user, November 3: "hard to del
-    /// things"). Each row is one the app already ran from More, the Mac menu
-    /// bar or a key; a row Blender has and the app cannot run (Bend,
-    /// Quick Effects) is left out, as the key menus leave theirs.
+    /// shading rows; Quick Effects; Convert; Show/Hide; then Delete and Delete
+    /// Global, where Blender keeps them. These rows were in More, mixed with
+    /// the view's, and Delete was its last row (the user, November 3: "hard to
+    /// del things"). Each row is one the app already ran from More, the Mac
+    /// menu bar or a key; a row Blender has and the app cannot run (Bend) is
+    /// left out, as the key menus leave theirs.
     private var objectMenu: some View {
         Menu {
             Menu("Transform") {
@@ -4566,10 +5194,12 @@ struct LayoutWorkspace: View {
             LinkTransferDataMenu(state: objectRelations, perform: performObjectRow)
             Divider()
             ShadingItems(meshInObjectMode: canEdit && !session.isRunning,
-                         hasObject: scene.active != nil && !session.isRunning,
+                         hasObject: objectRelations.canShade && !session.isRunning,
                          essentialsLibrary: session.essentialsLibrary,
                          shade: { setShading(smooth: $0) },
                          perform: { op in if !refusedInSculptMode(op.name) { bridge?.perform(op) } })
+            Divider()
+            ObjectQuickEffectsMenu(state: objectRelations, perform: performObjectRow)
             Divider()
             ObjectConvertMenu(state: objectRelations, perform: performObjectRow)
             Divider()
@@ -5193,7 +5823,7 @@ struct LayoutWorkspace: View {
         }
         .frame(minWidth: 340, idealWidth: 360)
         .background(BTheme.menuBack)
-        .preferredColorScheme(.dark)
+        .themedScheme()
     }
 
     /// Blender's header settings at its right end — Transform Orientations,
@@ -5328,7 +5958,7 @@ struct LayoutWorkspace: View {
         }
         .frame(minWidth: 340, idealWidth: 380)
         .background(BTheme.menuBack)
-        .preferredColorScheme(.dark)
+        .themedScheme()
     }
 
     private func transformNote(_ text: String) -> some View {
@@ -5471,7 +6101,7 @@ struct LayoutWorkspace: View {
         // model built from primitives look unfinished.
         snapActionsMenu
         ShadingItems(meshInObjectMode: canEdit && !editing && !session.isRunning,
-                     hasObject: scene.active != nil && !session.isRunning,
+                     hasObject: objectRelations.canShade && !session.isRunning,
                      essentialsLibrary: session.essentialsLibrary,
                      shade: { setShading(smooth: $0) },
                      perform: { op in if !refusedInSculptMode(op.name) { bridge?.perform(op) } })
@@ -5495,7 +6125,7 @@ struct LayoutWorkspace: View {
                             askNewCollection: askNewCollection)
         Divider()
         // Blender's Object ▸ Show/Hide, or the Mesh menu's while editing.
-        ShowHideMenu(editing: editing, run: showHide)
+        ShowHideMenu(editing: editing, drawing: drawing, run: showHide)
             .disabled(scene.objects.isEmpty || session.isRunning)
         Button("Delete", role: .destructive) {
             deleteSelected()
@@ -6410,7 +7040,7 @@ extension BKObject {
 /// that says a header runs on past the screen (`LayoutWorkspace.headerRow`).
 /// iOS 17 cannot tell, and keeps the fade while the content is wider than the
 /// view.
-private struct ScrolledToEnd: ViewModifier {
+struct ScrolledToEnd: ViewModifier {
     @Binding var atEnd: Bool
 
     func body(content: Content) -> some View {
@@ -6503,6 +7133,7 @@ struct ViewportInfoRow: View {
                     }
                 }
                 Spacer(minLength: 0)
+                HairShownLabel(scene: scene)
             }
             .padding(.horizontal, 14)
             .frame(height: 44)
@@ -6586,18 +7217,26 @@ struct ViewportInfoRow: View {
         case .gpDraw:  hints = [Hint(gesture: "Drag", action: "Draw"), Hint(gesture: "Ctrl Drag", action: "Erase")]
         case .gpErase: hints = [Hint(gesture: "Drag", action: "Erase")]
         case .gpLine, .gpBox, .gpCircle: hints = [Hint(gesture: "Drag", action: tool.label)]
+        // A Grease Pencil object's Sculpt Mode: Blender's keymap there — the
+        // stroke, Ctrl's `mode='INVERT'` and Shift's `mode='SMOOTH'`.
+        case .gpSculpt: hints = [Hint(gesture: "Drag", action: "Sculpt"), Hint(gesture: "Ctrl Drag", action: "Invert"),
+                                 Hint(gesture: "Shift Drag", action: "Smooth")]
         // Sculpt Mode: a drag is the brush's stroke, or the tool's gesture.
         // Blender's filters: the drag's distance to the right is the strength.
         case .meshFilter: hints = [Hint(gesture: "Drag left or right", action: tool.label)]
         case .colorFilter, .clothFilter: hints = [Hint(gesture: "Drag left or right", action: tool.label)]
         case .faceSetEdit, .maskByColor: hints = [Hint(gesture: "Tap", action: tool.label)]
         case .sculptMove, .sculptRotate, .sculptScale, .sculptTransformTool: hints = [Hint(gesture: "Drag", action: tool.label)]
+        // Hair's Sculpt Mode, by the brush in hand.
+        case _ where scene.mode == .sculptCurves:
+            hints = CurvesSculptTools.hints(tool, scene.curvesSculpt).map { Hint(gesture: $0.gesture, action: $0.action) }
         case _ where scene.mode == .sculpt && tool.sculptGesture != nil:
             hints = [Hint(gesture: "Drag", action: tool.label)]
         case _ where scene.mode == .sculpt:
             // A finger's drag that starts off the mesh turns the view
             // (`brushOrbit`); nothing said so (GitHub issue 12).
-            hints = [Hint(gesture: "Drag", action: "Sculpt"), Hint(gesture: "Drag elsewhere", action: "Rotate View")]
+            hints = [Hint(gesture: "Drag", action: "Sculpt"), Hint(gesture: "Drag elsewhere", action: "Rotate View"),
+                     Hint(gesture: "Ctrl Drag", action: "Invert"), Hint(gesture: "Shift Drag", action: "Smooth")]
         default:       hints = [Hint(gesture: "Tap", action: select), Hint(gesture: "Drag", action: "Rotate View")]
         }
         return hints + [Hint(gesture: "Two fingers", action: "Move View"), Hint(gesture: "Pinch", action: "Zoom")]

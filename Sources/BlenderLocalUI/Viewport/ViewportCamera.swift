@@ -22,8 +22,23 @@ public struct ViewportCamera {
 
     /// Blender's default 50 mm lens on a 36 mm sensor: 2·atan(18/50) ≈ 39.6°.
     public var fovY: Float = 2 * atan(18.0 / 50.0)
-    public var near: Float = 0.05
+    /// The clip start: 0.05 m, and a tenth of the distance once that is less,
+    /// so what the view closes in on is never cut away. Blender keeps its
+    /// 0.01 m and leaves lowering it to the user; here nothing asks for it.
+    public var near: Float { min(0.05, distance * 0.1) }
     public var far: Float = 1000
+
+    /// How near and how far zooming goes. The near end is Blender's
+    /// (`ED_view3d_dist_soft_min_get`: a thousandth of the grid's 1 m). It was
+    /// 0.4 m, which kept small objects small (blender-local issue 19).
+    public static let distanceRange: ClosedRange<Float> = 0.001...500
+    /// Blender's nearest distance for a perspective view it frames itself:
+    /// one and a half times its default clip start, 0.01 m.
+    public static let nearestFramed: Float = 0.015
+
+    public static func clampedDistance(_ d: Float) -> Float {
+        min(max(d, distanceRange.lowerBound), distanceRange.upperBound)
+    }
 
     /// Numpad 5 in Blender. Orthographic drops the perspective divide, which is
     /// what makes the axis views usable for modelling.
@@ -216,7 +231,7 @@ public struct ViewportCamera {
 
     /// Scroll wheel on desktop; pinch here.
     public mutating func dolly(factor: Float) {
-        distance = min(max(distance * factor, 0.4), 500)
+        distance = Self.clampedDistance(distance * factor)
     }
 
     /// `View > Frame All` (Home). Fits every object the viewport draws.
@@ -240,6 +255,12 @@ public struct ViewportCamera {
         var hi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
         var found = false
         for obj in objects where obj.visible {
+            if obj.hair != nil {
+                let b = obj.worldBounds
+                lo = min(lo, b.min); hi = max(hi, b.max)
+                found = true
+                continue
+            }
             let m = obj.modelMatrix
             if obj.mesh.vertices.isEmpty {
                 let w = m.columns.3.xyz
@@ -253,6 +274,7 @@ public struct ViewportCamera {
         }
         // Nothing drawn: Blender's View All returns FINISHED and moves nothing.
         guard found else { return }
+        if lo == hi, let box = LocalViewFraming.box(of: objects.filter(\.visible)) { (lo, hi) = box }
         frame(lo: lo, hi: hi)
     }
 
@@ -279,11 +301,15 @@ public struct ViewportCamera {
                 found = true
             }
         } else {
-            for obj in scene.objects where scene.selection.contains(obj.id) {
+            let selected = scene.objects.filter { scene.selection.contains($0.id) }
+            for obj in selected {
                 let b = obj.worldBounds
                 lo = min(lo, b.min); hi = max(hi, b.max)
                 found = true
             }
+            // A light, a camera or an empty alone is a point here; Blender
+            // counts its scale around it (`BKE_object_minmax`).
+            if lo == hi, let box = LocalViewFraming.box(of: selected) { (lo, hi) = box }
         }
         guard found else { return false }
         frame(lo: lo, hi: hi)
@@ -292,8 +318,13 @@ public struct ViewportCamera {
 
     private mutating func frame(lo: SIMD3<Float>, hi: SIMD3<Float>) {
         target = (lo + hi) * 0.5
-        let radius = max(length(hi - lo) * 0.5, 0.5)
-        distance = radius / tan(fovY * 0.5) * 1.5
+        let size = hi - lo
+        // A single point, as one selected vertex is: an orthographic view
+        // keeps its zoom, a perspective one goes to the nearest distance
+        // (`view3d_from_minmax`).
+        if isOrthographic, max(size.x, size.y, size.z) < 0.0001 { return }
+        let fitted = length(size) * 0.5 / tan(fovY * 0.5) * 1.5
+        distance = max(fitted, isOrthographic ? Self.distanceRange.lowerBound : Self.nearestFramed)
     }
 
     /// Whether `objects` sit badly in the current view — overflowing it,
@@ -309,6 +340,11 @@ public struct ViewportCamera {
         var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
         var hi = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
         for obj in visible {
+            if obj.hair != nil {
+                let b = obj.worldBounds
+                lo = min(lo, b.min); hi = max(hi, b.max)
+                continue
+            }
             let m = obj.modelMatrix
             for v in obj.mesh.vertices {
                 let w = (m * SIMD4(v.position, 1)).xyz
@@ -334,12 +370,7 @@ public struct ViewportCamera {
     /// Turns a point in view coordinates into a world-space ray, so a tap can
     /// select an object.
     public func ray(atNDC ndc: SIMD2<Float>, aspect: Float) -> (origin: SIMD3<Float>, direction: SIMD3<Float>) {
-        let invVP = viewProjection(aspect: aspect).inverse
-        let nearPoint = invVP * SIMD4(ndc.x, ndc.y, 0, 1)
-        let farPoint  = invVP * SIMD4(ndc.x, ndc.y, 1, 1)
-        let o = nearPoint.xyz / nearPoint.w
-        let f = farPoint.xyz / farPoint.w
-        return (o, normalize(f - o))
+        viewProjection(aspect: aspect).sightLine(atNDC: ndc) ?? (eye, normalize(target - eye))
     }
 }
 

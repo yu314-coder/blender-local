@@ -69,9 +69,11 @@ public struct MaterialPanelState: Decodable, Equatable, Sendable {
         /// The range the interface drags within (the declaration's).
         public var min: Double?
         public var max: Double?
+        /// A data-block socket's choices: `[name, shown]`, the first none.
+        public var options: [[String]]?
 
         enum CodingKeys: String, CodingKey {
-            case id, index, label, type, hideValue = "hide_value", inactive, link, value, subtype, min, max
+            case id, index, label, type, hideValue = "hide_value", inactive, link, value, subtype, min, max, options
         }
 
         /// The range of a Factor, which Blender draws as a slider; nil for a
@@ -253,7 +255,8 @@ public enum MaterialBpy {
 
     private static func command(_ call: String, undo: String?, _ function: String,
                                 _ arguments: [String]) -> Command {
-        Command(call: call, undo: undo,
+        Command(call: call.replacingOccurrences(of: "\u{1}.node_tree", with: "").replacingOccurrences(of: "\u{1}", with: ""),
+                undo: undo,
                 executed: module + "\n_bk_mat.\(function)(\(arguments.joined(separator: ", ")))")
     }
 
@@ -264,7 +267,17 @@ public enum MaterialBpy {
         return s.contains(".") || s.contains("e") ? s : s + ".0"
     }
     private static func py(_ b: Bool) -> String { b ? "True" : "False" }
-    private static func material(_ name: String) -> String { "bpy.data.materials[\(q(name))]" }
+    /// The tree's owner as the Info log names it. A node group is its own
+    /// tree: the mark after it has `command` drop the `.node_tree` that follows.
+    private static func material(_ name: String) -> String {
+        if name.hasPrefix(ShaderEditorBpy.geometryMark) {
+            return "bpy.data.node_groups[\(q(String(name.dropFirst(ShaderEditorBpy.geometryMark.count))))]\u{1}"
+        }
+        if name.hasPrefix(ShaderEditorBpy.worldMark) {
+            return "bpy.data.worlds[\(q(String(name.dropFirst(ShaderEditorBpy.worldMark.count))))]"
+        }
+        return "bpy.data.materials[\(q(name))]"
+    }
 
     /// The tab's whole state, printed.
     public static func state(object name: String) -> String {
@@ -446,7 +459,11 @@ public enum MaterialBpy {
     /// A number, a switch or a vector into one input. `value` is Python.
     public static func setInput(_ input: MaterialPanelState.Input, value: String, node: String,
                                 material materialName: String, editing: Bool) -> Command {
-        command("\(inputPath(materialName, node: node, index: input.index)) = \(value)",
+        // From 1000 on the row is one of the node's own number buttons
+        // (`_blenderkit_material.NUMBER_BUTTONS`): the node's property.
+        command(input.index >= 1000
+                    ? "\(material(materialName)).node_tree.nodes[\(q(node))].\(input.id) = \(value)"
+                    : "\(inputPath(materialName, node: node, index: input.index)) = \(value)",
                 undo: editing ? nil : input.label, "set_input",
                 [q(materialName), q(node), "\(input.index)", value])
     }

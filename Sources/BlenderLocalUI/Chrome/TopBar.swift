@@ -55,7 +55,10 @@ enum Workspace: String, CaseIterable, Identifiable {
     ///
     /// UV Editing (1.4): the same 3D View in Edit Mode beside the UV Editor,
     /// in Blender's order of tabs.
-    static var visible: [Workspace] { [.scripting, .layout, .uvEditing, .shading, .animation] }
+    ///
+    /// Geometry Nodes (1.4.2): the same 3D View over the Geometry Node Editor,
+    /// which is the Shader Editor's canvas on the modifier's node group.
+    static var visible: [Workspace] { [.scripting, .layout, .uvEditing, .shading, .animation, .geometryNodes] }
 
     var id: String { rawValue }
 
@@ -92,8 +95,11 @@ struct TopBar: View {
     var bridge: BpyBridge?
     @Binding var showSearch: Bool
     @State private var savedFiles: [URL] = []
-    /// Preferences, from the gear or File ▸ Preferences….
+    /// Preferences, from the gear or Edit ▸ Preferences….
     @State private var showPreferences = false
+    @State private var showHowTo = false
+    @State private var renaming = false
+    @State private var batchRenaming = false
     /// An iPhone or a narrow window: tighter spacing, and the run status
     /// (also in the console) leaves its room to the menus.
     @Environment(\.horizontalSizeClass) private var hSize
@@ -103,20 +109,53 @@ struct TopBar: View {
     @State private var barWidth: CGFloat = 0
     /// An iPhone held upright: one workspace button, no gear, no names.
     private var compact: Bool { barWidth > 0 ? barWidth < 600 : hSize == .compact }
-    /// Narrower than an iPad on its side: the run status leaves, and the
-    /// memory gauge keeps only its graph.
-    /// Five tabs need about 530 points to show their names whole, beside
-    /// everything else on the bar.
-    private var foldsTabs: Bool { compact || (barWidth > 0 && barWidth < 1010) }
-    private var tight: Bool { compact || (barWidth > 0 && barWidth < 1000) }
+    /// What fits is worked out from the names as they are in the chosen
+    /// language: a fixed width put File off the left edge in German, and in
+    /// English once the run status had something to say. The numbers are the
+    /// rest of the bar, measured: Undo, Redo, the graph, Help and Preferences
+    /// take 318 points; the run status as a dot 41 more; the memory gauge's
+    /// number and the run status in words 223 more.
+    private var foldsTabs: Bool { compact || (barWidth > 0 && barWidth < BarNames.menus + BarNames.tabs + 318) }
+    private var showsRunDot: Bool { !compact && barWidth >= BarNames.menus + (foldsTabs ? 150 : BarNames.tabs) + 359 }
+    private var tight: Bool { compact || (barWidth > 0 && barWidth < BarNames.menus + BarNames.tabs + 582) }
+    /// The Edit menu's rows go into File where not even one tab fits beside it.
+    private var foldsEdit: Bool { compact || (barWidth > 0 && barWidth < BarNames.menus + 150 + 318) }
+
+    /// The widths of the menus' and the tabs' names, in this language.
+    private enum BarNames {
+        static var menus: CGFloat {
+            ["File", "Edit", "Render"].reduce(0) { $0 + max(44, width($1, 12, .regular) + 20) + 14 }
+        }
+        static var tabs: CGFloat {
+            Workspace.visible.reduce(4 + 2 * CGFloat(Workspace.visible.count - 1)) { $0 + width($1.rawValue, 13, .semibold) + 20 }
+        }
+        private static var known: [String: CGFloat] = [:]
+        private static func width(_ name: String, _ size: CGFloat, _ weight: UIFont.Weight) -> CGFloat {
+            let shown = Translation.iface(name)
+            if let width = known["\(size)" + shown] { return width }
+            let width = (shown as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: size, weight: weight)]).width.rounded(.up)
+            known["\(size)" + shown] = width
+            return width
+        }
+    }
 
     var body: some View {
         HStack(spacing: compact ? 4 : tight ? 8 : 12) {
             HStack(spacing: 0) {
                 FileMenu(scene: scene, session: session, bridge: bridge, savedFiles: $savedFiles,
-                         showPreferences: $showPreferences)
+                         showPreferences: $showPreferences, editRows: foldsEdit ? editRows : nil)
                     .helpAnchor(.fileMenu)
                     .fixedSize()
+                if !foldsEdit {
+                    Menu { editRows } label: {
+                        Text("Edit")
+                            .padding(.horizontal, 10)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .menuStyle(BlenderMenuStyle())
+                    .fixedSize()
+                }
                 // Blender's Render menu, after File as in its top bar.
                 RenderMenu(session: session)
                     .fixedSize()
@@ -132,6 +171,7 @@ struct TopBar: View {
                         Text(Workspace.uvEditing.rawValue).tag(Workspace.uvEditing)
                         Text(Workspace.shading.rawValue).tag(Workspace.shading)
                         Text(Workspace.animation.rawValue).tag(Workspace.animation)
+                        Text(Workspace.geometryNodes.rawValue).tag(Workspace.geometryNodes)
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -149,14 +189,30 @@ struct TopBar: View {
                 .accessibilityLabel("Workspace")
                 .helpAnchor(.workspaces)
             } else {
-                Picker("Workspace", selection: $workspace) {
-                    Text("Scripting").tag(Workspace.scripting)
-                    Text(Workspace.layout.rawValue).tag(Workspace.layout)
-                    Text(Workspace.uvEditing.rawValue).tag(Workspace.uvEditing)
-                    Text(Workspace.shading.rawValue).tag(Workspace.shading)
-                    Text(Workspace.animation.rawValue).tag(Workspace.animation)
-                }.pickerStyle(.segmented).frame(maxWidth: tight ? 520 : 620)
-                    .helpAnchor(.workspaces)
+                // Each tab as wide as its name: six equal segments cut
+                // "Geometry Nodes" short on an 11-inch iPad.
+                HStack(spacing: 2) {
+                    ForEach(Workspace.visible, id: \.self) { ws in
+                        Button { workspace = ws } label: {
+                            Text(ws.rawValue)
+                                .font(BTheme.Font.ui(13, weight: workspace == ws ? .semibold : .regular))
+                                .foregroundStyle(BTheme.text)
+                                .lineLimit(1)
+                                .fixedSize()
+                                .padding(.horizontal, 10)
+                                .frame(height: 28)
+                                .background(RoundedRectangle(cornerRadius: 7)
+                                    .fill(workspace == ws ? Color.white.opacity(0.24) : Color.clear))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(workspace == ws ? .isSelected : [])
+                    }
+                }
+                .padding(2)
+                .background(RoundedRectangle(cornerRadius: 9).fill(Color.white.opacity(0.08)))
+                .accessibilityLabel("Workspace")
+                .helpAnchor(.workspaces)
             }
             // Undo, Redo and what the last run did, the same on both tabs.
             //
@@ -179,8 +235,8 @@ struct TopBar: View {
                 // Memory, over the last minute (MemoryGauge).
                 MemoryGauge(compact: tight)
                     .padding(.trailing, tight ? 0 : 6)
-                if !tight {
-                    RunStatusPill(session: session)
+                if !tight || showsRunDot {
+                    RunStatusPill(session: session, dot: tight)
                 }
             }
             .helpAnchor(.history)
@@ -188,9 +244,14 @@ struct TopBar: View {
             // The help tour (HelpTour.swift): each part of the screen and how
             // to use it. It opens by itself on the first launch; this brings
             // it back. In Layout, where the parts it shows are.
-            // Its menu also holds Send Feedback and Report a Bug (Feedback.swift),
-            // as Blender's Help menu holds Report a Bug.
+            // Its menu also holds Send Feedback, Report a Bug and Join the
+            // Discord Server (Feedback.swift), as Blender's Help menu holds
+            // Report a Bug.
             Menu {
+                // Steps for common tasks (HowTo.swift).
+                Button { showHowTo = true } label: {
+                    Label("How Do I…", systemImage: "list.number")
+                }
                 Button {
                     workspace = .layout
                     HelpTour.shared.start()
@@ -213,6 +274,9 @@ struct TopBar: View {
                 }
                 Button { UIApplication.shared.open(Feedback.issues) } label: {
                     Label("Report a Bug", systemImage: "ladybug")
+                }
+                Button { UIApplication.shared.open(Feedback.discord) } label: {
+                    Label("Join the Discord Server", systemImage: "bubble.left.and.bubble.right")
                 }
                 // An iPhone held upright has no room for the gear beside
                 // this: Preferences is here instead.
@@ -266,9 +330,12 @@ struct TopBar: View {
             Rectangle().fill(BTheme.editorOutline).frame(height: BTheme.Metric.hairline)
         }
         .onAppear { savedFiles = SceneDocument.listSaved() }
+        .modifier(EditMenuSheets(scene: scene, session: session, bridge: bridge, renaming: $renaming,
+                                 batchRenaming: $batchRenaming))
         .sheet(isPresented: $showPreferences) {
             PreferencesSheet(scene: scene, session: session, bridge: bridge, workspace: $workspace)
         }
+        .sheet(isPresented: $showHowTo) { HowToSheet() }
         // Ctrl+Comma, Blender's key for Preferences.
         .onReceive(NotificationCenter.default.publisher(for: .openPreferences)) { _ in showPreferences = true }
         #if DEBUG
@@ -279,7 +346,16 @@ struct TopBar: View {
                     || ProcessInfo.processInfo.arguments.contains("-preferences") else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 3) { showPreferences = true }
         }
+        .onAppear {
+            guard HowToSheet.requested != nil else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { showHowTo = true }
+        }
         #endif
+    }
+
+    private var editRows: EditMenuRows {
+        EditMenuRows(scene: scene, session: session, undo: undo, bridge: bridge, showSearch: $showSearch,
+                     showPreferences: $showPreferences, renaming: $renaming, batchRenaming: $batchRenaming)
     }
 
     private var canUndo: Bool {
@@ -399,8 +475,28 @@ struct TopBar: View {
 /// the 3D View is still worth knowing about.
 struct RunStatusPill: View {
     var session: BpySession
+    /// Only its colour, on a bar with no room for the words.
+    var dot = false
 
     var body: some View {
+        if dot {
+            Group {
+                if session.isRunning {
+                    ProgressView().controlSize(.small).tint(BTheme.active)
+                } else {
+                    Circle().fill(session.lastRun.map { $0.succeeded ? BTheme.textDim : BTheme.error } ?? BTheme.textDim)
+                        .frame(width: 8, height: 8)
+                }
+            }
+            .frame(width: 34, height: 28)
+            .accessibilityLabel(session.isRunning ? "Running"
+                                : session.lastRun?.succeeded == false ? "Run failed" : "Ready")
+        } else {
+            words
+        }
+    }
+
+    private var words: some View {
         HStack(spacing: 7) {
             if session.isRunning {
                 ProgressView().controlSize(.small).tint(BTheme.active)

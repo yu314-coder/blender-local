@@ -1,4 +1,5 @@
 import SwiftUI
+import FileProvider
 
 @main
 struct BlenderLocalApp: App {
@@ -6,6 +7,17 @@ struct BlenderLocalApp: App {
         // The interface language's table, before the first view asks for text.
         LaunchTrace.waitForProfiler()
         LaunchTrace.mark("app init")
+        // The user's folder is the one Files shows in its sidebar (`AppGroup`):
+        // what the app kept in its own Documents moves there, and `~` follows,
+        // before the interpreter or anything else looks for a file.
+        let left = AppGroup.migrate()
+        AppGroup.exportHome()
+        #if DEBUG
+        print("[bk-files] group \(AppGroup.isAvailable) · documents \(AppGroup.documentsURL.path) · left behind \(left)"
+              + " · HOME \(String(cString: getenv("HOME"))) · NSHome \(NSHomeDirectory())"
+              + " · support \(FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.path ?? "?")")
+        fflush(stdout)
+        #endif
         BpyPrewarm.start()
         Translation.load()
         LaunchTrace.mark("translations loaded")
@@ -17,9 +29,8 @@ struct BlenderLocalApp: App {
         let _ = LaunchTrace.once("scene body")
         WindowGroup {
             RootView()
-                // Blender has no light theme in this app; the whole interface is
-                // themed from Blender's own dark values.
-                .preferredColorScheme(.dark)
+                // Preferences ▸ Themes: Blender Dark or Blender Light.
+                .themedScheme()
                 .statusBarHidden()
         }
         // The Magic Keyboard's way in: every command and its key, per tab.

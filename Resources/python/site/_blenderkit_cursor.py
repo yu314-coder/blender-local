@@ -653,3 +653,4 @@ def push():
     send('cursor', '', record())
     send('units', '', units_record())
     send('file', '', file_record())
+    send('autopack', '', '1' if getattr(bpy.data, 'use_autopack', False) else '0')

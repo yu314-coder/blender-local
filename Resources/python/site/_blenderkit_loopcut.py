@@ -48,7 +48,7 @@ def _edited_mesh(what="Loop Cut"):
     if obj is None:
         raise RuntimeError(what + " cuts the mesh being edited, and no object is active.")
     if obj.type != 'MESH':
-        raise RuntimeError(what + " cuts a mesh, and %s is a %s." % (obj.name, obj.type.lower()))
+        raise RuntimeError(what + " cuts a mesh, and %s is not one." % obj.name)
     if obj.mode != 'EDIT':
         raise RuntimeError(what + " cuts the mesh being edited. Go into Edit Mode first.")
     return obj

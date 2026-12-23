@@ -542,6 +542,22 @@ def push_frame(scene, changed):
                                               wire[1].tobytes())
                 except (ValueError, ImportError, AttributeError, RuntimeError):
                     pass
+            if geometry and not hidden and obj.type in ('CURVES', 'MESH') and getattr(obj, 'mode', '') != 'EDIT':
+                # Hair moved by its dynamics, its surface or a keyed setting.
+                try:
+                    import _blenderkit_hair
+                    if _blenderkit_hair.grows(obj):
+                        if depsgraph is None:
+                            depsgraph = bpy.context.evaluated_depsgraph_get()
+                        surface = _blenderkit_hair.mesh_of(obj, depsgraph)
+                        if surface is not None:
+                            _blenderkit.anim_mesh(obj.name, *surface)
+                        _blenderkit_hair.push(obj, depsgraph)
+                except ValueError:
+                    rebuild = True                  # not on screen yet, as below
+                except Exception as error:          # noqa: BLE001 - the frame goes on
+                    print(f"[Blender Local] the hair of {obj.name} at frame {scene.frame_current} "
+                          f"could not be read: {error}")
             if geometry and not hidden and obj.type in _DRAWN:
                 if depsgraph is None:
                     depsgraph = bpy.context.evaluated_depsgraph_get()
@@ -801,6 +817,53 @@ def deselect_timeline_keys(scene):
                     fcurve.keyframe_points.foreach_set(flag, zeros)
 
 
+# A Grease Pencil object's own modes, whose keys are its drawings.
+DRAWING_MODES = ('PAINT_GREASE_PENCIL', 'EDIT_GREASE_PENCIL', 'SCULPT_GREASE_PENCIL',
+                 'WEIGHT_GREASE_PENCIL', 'VERTEX_GREASE_PENCIL')
+
+
+def _drawings_insert():
+    """Insert Keyframe while drawing: I over Blender's Timeline
+    (`action.keyframe_insert`, All Channels), a keyframe on every layer listed
+    there — blank, or with Additive Drawing a copy of the drawing before it.
+    The 3D View's own `anim.keyframe_insert` knows Object and Pose Mode alone
+    and says "Unsupported context mode"."""
+    import _blenderkit_gpencil
+    import _blenderkit_keys
+
+    def held():
+        found = {}
+        for channel in _blenderkit_keys.timeline_channels():
+            fcurve = getattr(channel, 'fcurve', None)
+            found[channel.key] = (list(channel.frames()) if fcurve is None else
+                                  [(point.co.x, point.co.y, point.type) for point in fcurve.keyframe_points])
+        return found
+
+    # Every listed channel is keyed, other objects' and F-Curves too, and a
+    # key on this frame is replaced, which adds none.
+    before = held()
+    _blenderkit_keys.insert('ALL')
+    after = held()
+    if after == before:
+        raise RuntimeError("No keyframes were inserted")
+    return sum(map(len, after.values())) - sum(map(len, before.values()))
+
+
+def _drawings_delete(context):
+    """Delete Keyframe while drawing: the selected objects' drawings on this
+    very frame, as the 3D View's Alt I takes F-Curve keys on it. A locked
+    layer, or one in a locked group, keeps its own. Objects may share a
+    data-block, whose drawings go once. Returns how many went."""
+    import _blenderkit_gpencil
+    frame = context.scene.frame_current
+    datas = {obj.data.as_pointer(): obj.data for obj in context.selected_objects if obj.type == 'GREASEPENCIL'}
+    layers = [layer for data in datas.values() for layer in data.layers
+              if not _blenderkit_gpencil.is_locked(layer) and any(f.frame_number == frame for f in layer.frames)]
+    for layer in layers:
+        layer.frames.remove(frame)
+    return len(layers)
+
+
 def keyframe_insert():
     """I in the 3D View: `anim.keyframe_insert` with no keying set active.
 
@@ -812,8 +875,10 @@ def keyframe_insert():
     scene = context.scene
     if not is_real_blender():
         return _shim_keyframe_insert()
-    _refuse_keying_set(scene)
     mode = context.mode
+    if mode in DRAWING_MODES:
+        return _drawings_insert()
+    _refuse_keying_set(scene)
     if mode == 'OBJECT':
         targets = [(obj, False) for obj in context.selected_objects]
     elif mode == 'POSE':
@@ -941,7 +1006,12 @@ def keyframe_delete_v3d():
     scene = context.scene
     if not is_real_blender():
         return _shim_keyframe_delete()
-    _refuse_keying_set(scene)
+    drawings = 0
+    if context.mode in DRAWING_MODES:
+        # And then the objects' own keys, which Insert adds there too.
+        drawings = _drawings_delete(context)
+    else:
+        _refuse_keying_set(scene)
     frame = scene.frame_current + scene.frame_subframe
     objects = list(context.selected_objects)
     succeeded = 0
@@ -963,10 +1033,11 @@ def keyframe_delete_v3d():
         if modified:
             succeeded += 1
             removed += len(modified)
-    if not succeeded:
+    if not succeeded and not drawings:
         raise RuntimeError("No keyframes removed from %d object(s)" % len(objects))
-    print("%d object(s) successfully had %d keyframes removed" % (succeeded, removed))
-    return removed
+    if succeeded:
+        print("%d object(s) successfully had %d keyframes removed" % (succeeded, removed))
+    return removed + drawings
 
 
 # ---------------------------------------------------------------------------

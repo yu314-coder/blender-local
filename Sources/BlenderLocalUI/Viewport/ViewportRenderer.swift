@@ -130,6 +130,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     /// Edit mode's overlay buffers for an object whose cage is not the mesh
     /// drawn — the simulator's, under a Swift modifier stack (`editCage`).
     private var cageCache: [UUID: MeshBuffers] = [:]
+    private var resultCache: [UUID: MeshBuffers] = [:]
     /// Painted textures, re-uploaded when the image's version changes.
     private var textureCache: [UUID: (texture: MTLTexture, version: Int)] = [:]
     /// Material patterns on the GPU, by their key (`MaterialVolumes`).
@@ -150,7 +151,8 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         tintCache[obj.id] = (buffer, version)
         return buffer
     }
-    private var linearSampler: MTLSamplerState!
+    private(set) var linearSampler: MTLSamplerState!
+    private var environmentSampler: MTLSamplerState!
     /// Texture Paint's images and the per-corner UVs they are drawn through.
     private lazy var texturePaint = TexturePaintRenderer(device: device)
 
@@ -165,9 +167,17 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     /// SwiftUI view redraws for it.
     var gpLiveStroke = GPLiveStroke()
     var shading: ViewportShading = .solid {
-        // The patterns' textures are Material Preview's alone.
-        didSet { if shading != .material, !volumeTextures.isEmpty { volumeTextures = [:] } }
+        didSet {
+            // The patterns' textures are Material Preview's alone.
+            if shading != .material, !volumeTextures.isEmpty { volumeTextures = [:] }
+            // Blender's picture is Rendered's alone (RenderedPass.swift).
+            if oldValue == .rendered, shading != .rendered { leaveRendered() }
+        }
     }
+    /// Where Rendered shading's picture comes from: Blender, through the
+    /// bridge. Nil in the simulator's stand-in, which has no render engine;
+    /// Rendered then draws as Solid.
+    var renderedSource: RenderedSource?
     var options = ViewportOptions()
     /// Which transform gizmo to draw, or nil for none. Set from the active
     /// toolbar tool.
@@ -269,6 +279,12 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         sd.sAddressMode = .repeat
         sd.tAddressMode = .repeat
         linearSampler = device.makeSamplerState(descriptor: sd)
+        // The environment image: across its mip levels, wrapping around the
+        // horizon and not over the poles.
+        let ed = MTLSamplerDescriptor()
+        ed.minFilter = .linear; ed.magFilter = .linear; ed.mipFilter = .linear
+        ed.sAddressMode = .repeat; ed.tAddressMode = .clampToEdge
+        environmentSampler = device.makeSamplerState(descriptor: ed)
 
         let ds = MTLDepthStencilDescriptor()
         ds.depthCompareFunction = .less
@@ -515,6 +531,32 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         return entry
     }
 
+    /// The surface of a mesh being edited under modifiers that rebuild it:
+    /// what they make (`BKObject.editResult`), which Blender's Edit Mode
+    /// draws under the cage. Nil for every other object, whose surface is
+    /// its mesh.
+    private func resultBuffers(for obj: BKObject) -> MeshBuffers? {
+        guard scene.mode == .edit, let result = obj.editResult else { return nil }
+        if let cached = resultCache[obj.id], cached.version == obj.editResultVersion { return cached }
+        guard var entry = makeBuffers(for: obj, mesh: result, realEdgeCount: 0, hiddenVertexCount: 0,
+                                      edges: false, overlays: false)
+        else { return nil }
+        entry.version = obj.editResultVersion
+        resultCache[obj.id] = entry
+        if resultCache.count > 4 {
+            let live = Set(scene.objects.lazy.filter { $0.editResult != nil }.map(\.id))
+            resultCache = resultCache.filter { live.contains($0.key) }
+        }
+        return entry
+    }
+
+    /// What an object's shaded surface is drawn from: `resultBuffers` for a
+    /// mesh edited under such modifiers, and its own mesh otherwise.
+    private func surfaceBuffers(for obj: BKObject) -> (buffers: MeshBuffers, isResult: Bool)? {
+        if let result = resultBuffers(for: obj) { return (result, true) }
+        return buffers(for: obj).map { ($0, false) }
+    }
+
     private func buffers(for obj: BKObject) -> MeshBuffers? {
         // The real-edge list arrives with the edit-mode mirror, which can
         // happen without the mesh itself changing, so its size is part of what
@@ -526,7 +568,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         // shading, Edit Mode's overlay, a mesh with no faces. A Solid view
         // draws none, and a third of the triangles' own bytes sat there for
         // every mesh (9 MB for a 378,008-vertex one).
-        let drawsEdges = obj.mesh.indices.isEmpty || shading == .wireframe
+        let drawsEdges = obj.mesh.indices.isEmpty || shading == .wireframe || drawsAsWire(obj)
             || (scene.mode == .edit && obj.id == scene.activeID)
         if var cached = meshCache[obj.id], cached.version == obj.meshVersion,
            cached.realEdgeCount == realEdgeCount, cached.hiddenVertexCount == hiddenVertexCount {
@@ -630,8 +672,11 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                                  options: .storageModeShared)
     }
 
+    /// `overlays` false for a mesh that is not the one Edit Mode numbers (a
+    /// modifier result): none of the edit topology's lists are its own.
     private func makeBuffers(for obj: BKObject, mesh: MeshData, realEdgeCount: Int,
-                             hiddenVertexCount: Int, edges: Bool = true) -> MeshBuffers? {
+                             hiddenVertexCount: Int, edges: Bool = true,
+                             overlays: Bool = true) -> MeshBuffers? {
         guard !mesh.vertices.isEmpty, !mesh.indices.isEmpty || !mesh.edges.isEmpty,
               let vb = device.makeBuffer(bytes: mesh.vertices,
                                          length: MemoryLayout<MeshVertex>.stride * mesh.vertices.count,
@@ -649,7 +694,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                                 options: .storageModeShared)
 
         var real: [UInt32] = []
-        if let topology = obj.editTopology, !topology.realEdges.isEmpty {
+        if overlays, let topology = obj.editTopology, !topology.realEdges.isEmpty {
             real.reserveCapacity(realEdgeCount)
             for e in EditSelection.EdgeMatch.sorted(topology.realEdges) where e * 2 + 1 < mesh.edges.count {
                 real += [mesh.edges[e * 2], mesh.edges[e * 2 + 1]]
@@ -671,7 +716,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         let shading = shadingBuffer(mesh)
 
         var shown: [UInt32] = []
-        if let hidden = obj.editTopology?.hiddenVertices, !hidden.isEmpty {
+        if overlays, let hidden = obj.editTopology?.hiddenVertices, !hidden.isEmpty {
             shown = mesh.vertices.indices.filter { !hidden.contains($0) }.map { UInt32($0) }
         }
         let sb = shown.isEmpty ? nil
@@ -794,7 +839,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     /// Solid's colour for a slot: its Viewport Display Color; under X-Ray in
     /// Material Preview, the surface's base colour. An object the mirror sent
     /// no slots for (the simulator's) keeps the colours it had.
-    private func solidColour(_ obj: BKObject, slot: Int) -> SIMD4<Float> {
+    func solidColour(_ obj: BKObject, slot: Int) -> SIMD4<Float> {
         if obj.materialLooks.isEmpty {
             return shading == .material ? obj.color : SIMD4(0.80, 0.80, 0.80, 1)
         }
@@ -827,6 +872,16 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                            baseColor: base, emission: emission, params: params,
                            // w flags whether a painted texture is bound.
                            cameraPos: SIMD4(eye.x, eye.y, eye.z, textured ? 1 : 0))
+    }
+
+    /// The World's Environment Texture for the Material Preview pass, or the
+    /// studio lights (`lit` false, or the World has none).
+    func bindEnvironment(_ encoder: MTLRenderCommandEncoder, lit: Bool) {
+        let world = lit ? WorldEnvironment.current : (nil, WorldEnvironment.Uniforms())
+        var uniforms = world.1
+        encoder.setFragmentTexture(world.0, index: 2)
+        encoder.setFragmentSamplerState(environmentSampler, index: 1)
+        encoder.setFragmentBytes(&uniforms, length: MemoryLayout<WorldEnvironment.Uniforms>.stride, index: 8)
     }
 
     // MARK: draw
@@ -872,6 +927,9 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         LaunchTrace.once("viewport: first draw")
         defer { LaunchTrace.once("viewport: first draw done") }
         if skipsWhileRendering(view) { return }
+        if shading == .rendered, let source = renderedSource, let pass = renderedPass(device: device) {
+            pass.refresh(source: source, camera: camera, drawable: view.drawableSize, device: device)
+        }
         guard let drawable = view.currentDrawable,
               let descriptor = view.currentRenderPassDescriptor,
               let commands = queue.makeCommandBuffer(),
@@ -885,6 +943,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         lastDrawableWidth = view.drawableSize.width
         #endif
         let frame = encodeFrame(encoder, size: view.drawableSize)
+        drawMotionPaths(encoder, viewProjection: frame.viewProjection, drawableSize: view.drawableSize)
         recycleVertexBuffers(after: commands)
         // Test All Features reads a feature's time to this frame, and a drag's
         // frame times from these (`FrameClock`); when it is recording, the
@@ -907,6 +966,36 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         FrameClock.shared.drew(began: began, ended: CACurrentMediaTime())
     }
 
+    /// Blender's picture of this view is let go, here and in Blender.
+    func leaveRendered() {
+        guard let pass = existingRenderedPass else { return }
+        pass.forget()
+        renderedSource?.stop(pass.view)
+    }
+
+    /// Every visible surface's depth and no colour (alpha 0 through the
+    /// blended pipeline, as X-Ray's outlines use it).
+    private func drawSurfaceDepths(_ encoder: MTLRenderCommandEncoder, viewProjection: simd_float4x4) {
+        encoder.setRenderPipelineState(meshXrayPipeline)
+        encoder.setDepthStencilState(depthState)
+        encoder.setCullMode(.none)
+        for obj in scene.objects where obj.visible && !drawsAsWire(obj) {
+            guard let drawn = surfaceBuffers(for: obj), let index = drawn.buffers.index else { continue }
+            let b = drawn.buffers
+            var u = Uniforms(viewProjection: viewProjection,
+                             model: obj.modelMatrix,
+                             normalMatrix: obj.modelMatrix.inverse.transpose,
+                             baseColor: .zero,
+                             params: SIMD4(0, camera.distance, 0, 0))
+            encoder.setVertexBuffer(b.vertex, offset: 0, index: 0)
+            encoder.setVertexBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
+            encoder.drawIndexedPrimitives(type: .triangle, indexCount: b.count,
+                                          indexType: .uint32, indexBuffer: index,
+                                          indexBufferOffset: 0)
+        }
+    }
+
     /// Everything a frame draws but the gizmo, into `encoder` at `size`
     /// pixels: the 3D View's own pass, and what a DEBUG capture reads back
     /// (`captureFrame`). Returns the view-projection it drew with, and
@@ -923,6 +1012,18 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         // the outline pass covers the whole object. Each object's own draw
         // sets it again for its matrix (`frontFacing`).
         encoder.setFrontFacing(.counterClockwise)
+
+        // ---- Rendered shading: Blender's picture is the surfaces, the
+        // world and the lights. The app's meshes are drawn for their depth
+        // alone, so the grid and the outlines are hidden behind them as
+        // they are behind Solid's surfaces.
+        let rendered = shading == .rendered && renderedSource != nil
+            && (renderedPass(device: device)?.draw(encoder) ?? false)
+        if rendered {
+            drawSurfaceDepths(encoder, viewProjection: viewProjection)
+            drawHair(encoder, drawableSize: size, style: .rendered, over: false)
+            encoder.setFrontFacing(.counterClockwise)
+        }
 
         // ---- image empties' pictures with Depth Back: behind everything,
         // the grid included (ImageEmptyPass has Blender's order).
@@ -975,9 +1076,11 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                                               indexType: .uint32, indexBuffer: edges,
                                               indexBufferOffset: 0)
             }
+            drawHair(encoder, drawableSize: size, style: .wireframe)
             drawEditOverlay(encoder, viewProjection: viewProjection)
             drawEditedPoints(encoder, viewProjection: viewProjection)
             drawGreasePencil(encoder, viewProjection: viewProjection, drawableSize: size)
+            drawSmoke(encoder, viewProjection: viewProjection)
             drawImageEmpties(images, pass: .blended, encoder: encoder, viewProjection: viewProjection)
             drawImageEmpties(images, pass: .front, encoder: encoder, viewProjection: viewProjection)
             return (viewProjection, false)
@@ -998,7 +1101,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                 && (scene.selection.contains(obj.id) || obj.id == scene.hoveredID) {
                 // A wire object has no hull to inflate; `drawWires` colours its
                 // lines instead, as Blender does.
-                guard let b = buffers(for: obj), let index = b.index else { continue }
+                guard !drawsAsWire(obj), let b = buffers(for: obj), let index = b.index else { continue }
                 // Blender draws no outline round the object being sculpted or
                 // painted. Here it ran across whatever a brush had pulled out.
                 if obj.id == scene.activeID,
@@ -1045,19 +1148,26 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
             }
         }
         if !options.xray { drawSelectionOutlines() }
+        // Its strands wrote their depth with the surfaces, above.
+        if rendered { drawHair(encoder, drawableSize: size, style: .rendered, strands: false) }
 
+        // Rendered's surfaces are in Blender's picture already.
+        if !rendered {
         // ---- Material Preview: the real PBR pass
         if shading == .material && !options.xray {
             encoder.setRenderPipelineState(pbrPipeline)
             encoder.setDepthStencilState(depthState)
             encoder.setCullMode(Self.surfaceCull)
+            bindEnvironment(encoder, lit: true)
             let eye = camera.eye
-            for obj in scene.objects where obj.visible {
-                guard let b = buffers(for: obj), let index = b.index else { continue }
+            for obj in scene.objects where obj.visible && !drawsAsWire(obj) {
+                guard let drawn = surfaceBuffers(for: obj), let index = drawn.buffers.index else { continue }
+                let b = drawn.buffers
                 encoder.setFrontFacing(Self.frontFacing(obj.modelMatrix))
                 Self.bindNoVolume(encoder)
                 if texturePaint.drawMaterial(obj, vertices: b.vertex, encoder: encoder, viewProjection: viewProjection, eye: eye, cameraDistance: camera.distance, resume: pbrPipeline) { continue }
-                let albedo = texture(for: obj)
+                // A modifier result has no UV map of its own here.
+                let albedo = drawn.isResult ? nil : texture(for: obj)
                 if albedo == nil { bindVolume(for: obj, slot: obj.soleSlot, encoder: encoder) }
                 var u = Self.pbrUniforms(for: obj, slot: obj.soleSlot, viewProjection: viewProjection,
                                          cameraDistance: camera.distance, eye: eye, textured: albedo != nil)
@@ -1066,7 +1176,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                 encoder.setVertexBuffer(b.vertex, offset: 0, index: 0)
                 encoder.setVertexBytes(&u, length: MemoryLayout<PBRUniforms>.stride, index: 1)
                 encoder.setFragmentBytes(&u, length: MemoryLayout<PBRUniforms>.stride, index: 1)
-                if let runs = slotRuns(for: obj) {
+                if !drawn.isResult, let runs = slotRuns(for: obj) {
                     // Each slot's faces with that slot's material, as
                     // Blender draws a mesh of several materials.
                     drawSlotted(runs, b, index: index, encoder: encoder, shaded: pbrShadedPipeline,
@@ -1082,9 +1192,11 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                     drawSurface(b, index: index, encoder: encoder, shaded: pbrShadedPipeline, resume: pbrPipeline)
                 }
             }
+            drawHair(encoder, drawableSize: size, style: .preview)
             drawWires(encoder, viewProjection: viewProjection)
             drawEditedPoints(encoder, viewProjection: viewProjection)
             drawGreasePencil(encoder, viewProjection: viewProjection, drawableSize: size)
+            drawSmoke(encoder, viewProjection: viewProjection)
             drawImageEmpties(images, pass: .blended, encoder: encoder, viewProjection: viewProjection)
             drawImageEmpties(images, pass: .front, encoder: encoder, viewProjection: viewProjection)
             return (viewProjection, false)
@@ -1099,7 +1211,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
             encoder.setRenderPipelineState(attributePipeline)
             encoder.setDepthStencilState(depthState)
             encoder.setCullMode(Self.surfaceCull)
-            for obj in scene.objects where obj.visible {
+            for obj in scene.objects where obj.visible && !drawsAsWire(obj) {
                 guard let b = buffers(for: obj), let index = b.index,
                       let colours = attributeBuffer(for: obj)
                 else { continue }
@@ -1117,8 +1229,10 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                 drawSurface(b, index: index, encoder: encoder, shaded: attributeShadedPipeline,
                             resume: attributePipeline)
             }
+            drawHair(encoder, drawableSize: size, style: .solid)
             drawWires(encoder, viewProjection: viewProjection)
             drawGreasePencil(encoder, viewProjection: viewProjection, drawableSize: size)
+            drawSmoke(encoder, viewProjection: viewProjection)
             drawImageEmpties(images, pass: .blended, encoder: encoder, viewProjection: viewProjection)
             drawImageEmpties(images, pass: .front, encoder: encoder, viewProjection: viewProjection)
             return (viewProjection, true)
@@ -1130,8 +1244,9 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         // through the front ones — which is the point of it.
         encoder.setDepthStencilState(options.xray ? gridDepthState : depthState)
         encoder.setCullMode(options.xray ? .none : Self.surfaceCull)
-        for obj in scene.objects where obj.visible {
-            guard let b = buffers(for: obj), let index = b.index else { continue }
+        for obj in scene.objects where obj.visible && !drawsAsWire(obj) {
+            guard let drawn = surfaceBuffers(for: obj), let index = drawn.buffers.index else { continue }
+            let b = drawn.buffers
             encoder.setFrontFacing(Self.frontFacing(obj.modelMatrix))
             if texturePaint.drawSolid(obj, vertices: b.vertex, encoder: encoder, scene: scene, viewProjection: viewProjection, xray: options.xray, resume: options.xray ? meshXrayPipeline : meshPipeline) { continue }
             // Solid shading's colour is Blender's default colour type,
@@ -1168,7 +1283,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                             resume: attributePipeline)
                 encoder.setFragmentBytes(&u, length: MemoryLayout<Uniforms>.stride, index: 1)
                 encoder.setRenderPipelineState(surfacePipeline)
-            } else if let runs = slotRuns(for: obj) {
+            } else if !drawn.isResult, let runs = slotRuns(for: obj) {
                 drawSlotted(runs, b, index: index, encoder: encoder,
                             shaded: options.xray ? meshShadedXrayPipeline : meshShadedPipeline,
                             resume: surfacePipeline) { slot in
@@ -1183,6 +1298,8 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
                             shaded: options.xray ? meshShadedXrayPipeline : meshShadedPipeline,
                             resume: surfacePipeline)
             }
+        }
+        drawHair(encoder, drawableSize: size, style: options.xray ? .xray : .solid)
         }
         drawWires(encoder, viewProjection: viewProjection)
 
@@ -1200,6 +1317,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
 
         // Depth Default with Opacity, blended over the surfaces back to front;
         // then Depth Front and In Front, over everything.
+        drawSmoke(encoder, viewProjection: viewProjection)
         drawImageEmpties(images, pass: .blended, encoder: encoder, viewProjection: viewProjection)
         if options.xray { drawSelectionOutlines() }
         drawImageEmpties(images, pass: .front, encoder: encoder, viewProjection: viewProjection)
@@ -1758,6 +1876,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         encoder.setRenderPipelineState(pbrPipeline)
         encoder.setDepthStencilState(depthState)
         encoder.setCullMode(.back)
+        bindEnvironment(encoder, lit: false)
 
         let aspect = Float(width) / Float(max(height, 1))
         let viewProjection = camera.viewProjection(aspect: aspect)
@@ -1816,6 +1935,15 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     /// (black) when unselected, Object Selected and Active Object orange when
     /// selected, the same two the selection outline uses. Edit mode draws the
     /// active one's edges again on top, as it does for any mesh.
+    /// A mesh whose faces Solid shading leaves out: a gas Fluid domain holding
+    /// smoke (Blender's workbench skips a domain's surface for its volume, and
+    /// the smoke pass outlines its box). Not the
+    /// object being edited, whose faces the edit overlay stands on.
+    func drawsAsWire(_ obj: BKObject) -> Bool {
+        guard !obj.mesh.indices.isEmpty, !(scene.mode == .edit && obj.id == scene.activeID) else { return false }
+        return scene.smokeVolumes.contains { $0.name == obj.name }
+    }
+
     private func drawWires(_ encoder: MTLRenderCommandEncoder, viewProjection: simd_float4x4) {
         // Blender's wireframe overlay draws these, and only Wireframe shading
         // (which draws every edge before this is reached) shows them with the
@@ -1825,9 +1953,11 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         var pipelineSet = false
         // Those with In Front on go last and untested against depth, so an
         // armature's bones show through the mesh round them.
-        let wires = scene.objects.filter { $0.visible && $0.mesh.isWire }
+        // A smoke domain's box is the smoke pass's own (its mesh is Blender's triangulated bounds).
+        let wires = scene.objects.filter { o in
+            o.visible && (o.mesh.isWire || (drawsAsWire(o) && !scene.smokeVolumes.contains { $0.name == o.name })) }
         for obj in wires.filter({ !$0.inFront }) + wires.filter(\.inFront) {
-            guard let b = buffers(for: obj), b.index == nil, let edges = b.edges else { continue }
+            guard let b = buffers(for: obj), b.index == nil || drawsAsWire(obj), let edges = b.edges else { continue }
             if !pipelineSet {
                 encoder.setRenderPipelineState(outlinePipeline)
                 encoder.setCullMode(.none)
@@ -1911,12 +2041,14 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     #endif
 
     /// Ray-casts into the scene and returns the nearest object under the point.
-    /// The meshes are tested by `ObjectPicker`, in world distance.
-    func hitTest(ndc: SIMD2<Float>, aspect: Float) -> BKObject? {
+    /// The meshes are tested by `ObjectPicker`, in world distance, and hair by
+    /// its strands (`hairHitTest`, which has what `hovering` and `cycles` do).
+    func hitTest(ndc: SIMD2<Float>, aspect: Float, hovering: Bool = false, cycles: Bool = true) -> BKObject? {
         if let overlay = overlayHitTest(ndc: ndc) { return overlay }
         if let strokes = greasePencilHitTest(ndc: ndc, aspect: aspect) { return strokes }
         let (origin, direction) = camera.ray(atNDC: ndc, aspect: aspect)
-        return ObjectPicker.nearest(in: scene.objects, origin: origin, direction: direction)
+        let mesh = ObjectPicker.nearest(in: scene.objects, origin: origin, direction: direction)
+        return hairHitTest(ndc: ndc, aspect: aspect, over: mesh, hovering: hovering, cycles: cycles) ?? mesh
     }
 
     /// Picks a mesh element on the active object, for edit mode.
@@ -1980,7 +2112,7 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
         let e1 = b - a, e2 = c - a
         let p = cross(d, e2)
         let det = dot(e1, p)
-        guard abs(det) > 1e-7 else { return nil }
+        guard abs(det) > 1e-7 * length(e1) * length(e2) else { return nil }
         let invDet = 1 / det
         let t0 = o - a
         let u = dot(t0, p) * invDet

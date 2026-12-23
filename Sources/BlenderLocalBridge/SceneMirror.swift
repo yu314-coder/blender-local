@@ -525,6 +525,11 @@ public enum SceneMirror {
             // object already on screen — so for those the Modifiers panel never
             // saw a modifier added after they first appeared. It is set after
             // the mesh, and `rebuildMesh` leaves an evaluated mesh alone.
+            // The modifiers' result under an Edit Mode cage travels on `fresh`
+            // (`bk_sync_result`); none sent is none to draw.
+            if old.editResultVersion != fresh.editResultVersion || (old.editResult == nil) != (fresh.editResult == nil) {
+                old.setEditResult(fresh.editResult, version: fresh.editResult == nil ? nil : fresh.editResultVersion)
+            }
             old.modifiers = keepingIdentity(fresh.modifiers, from: old.modifiers)
             if let m = fresh.mirroredTransform, old.mirroredTransform != m {
                 old.setMirroredTransform(m)
@@ -545,6 +550,7 @@ public enum SceneMirror {
             old.snapPoints = fresh.snapPoints
             old.displaysBounds = fresh.displaysBounds
             old.displaysWire = fresh.displaysWire
+            old.inFront = fresh.inFront
             old.subdividesLastInEditMode = fresh.subdividesLastInEditMode
             // A curve's or a lattice's points and settings travel on `fresh`
             // too (`carryPoints`); kept from before, Edit Mode would show
@@ -558,6 +564,8 @@ public enum SceneMirror {
             // A Grease Pencil object's layers and drawings (`sync_gpencil`),
             // which travel on `fresh` too; taken only when they changed.
             old.takeGreasePencil(from: fresh)
+            // Its hair's strands (`sync_hair`), likewise.
+            old.takeHair(from: fresh)
 
             // Per-vertex layers only survive a mesh whose vertex count still
             // matches; a script that subdivided the mesh invalidated them.
@@ -592,6 +600,8 @@ public extension SceneMirror {
         /// (`_blenderkit_cursor.file_record`): New, Open, Recover, Revert or a
         /// script's load, and not the undo history's own checkpoint loads.
         case fileLoads(Int)
+        case motionPaths([MotionPath])
+        case autopack(Bool)
     }
 
     /// What `sync_record(kind, name, record)` hands over. A scene-wide one
@@ -626,6 +636,11 @@ public extension SceneMirror {
             guard record.hasPrefix("loads="), let loads = Int(record.dropFirst("loads=".count)), loads >= 0
             else { return .failure }
             return .scene(.fileLoads(loads))
+        case "motionpaths":
+            guard let paths = MotionPath.parse(record) else { return .failure }
+            return .scene(.motionPaths(paths))
+        case "autopack":
+            return .scene(.autopack(record == "1"))
         case "constraints", "bone_constraints":
             let target: BKObject?
             if let pass {
@@ -661,6 +676,10 @@ public extension SceneMirror {
                 if scene.units != units { scene.units = units }
                 BlenderUnits.current = units
                 if scene.snapElementsTool != tool { scene.snapElementsTool = tool }
+            case .motionPaths(let paths):
+                if scene.motionPaths != paths { scene.motionPaths = paths }
+            case .autopack(let on):
+                if scene.packsAutomatically != on { scene.packsAutomatically = on }
             case .fileLoads(let loads):
                 // Another file is in front of the reader: what the app kept for
                 // the one before goes with it. The Measure tool's rulers are

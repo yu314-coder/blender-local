@@ -1,8 +1,8 @@
 import Foundation
 
-/// Blender's viewport shading modes. Only the two Blender Local actually renders
-/// are selectable; the others are listed so the header matches Blender's, and
-/// are shown disabled rather than switching to nothing.
+/// Blender's viewport shading modes. Wireframe, Solid and Material Preview
+/// are the app's own renderer; Rendered is Blender's picture of the view,
+/// drawn by the scene's render engine (RenderedPass.swift).
 enum ViewportShading: String, CaseIterable, Identifiable {
     case wireframe, solid, material, rendered
 
@@ -26,9 +26,5 @@ enum ViewportShading: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Rendered needs a render engine with lights and shadows; that does not
-    /// exist here, so it stays disabled rather than switching to nothing.
-    var isImplemented: Bool {
-        self != .rendered
-    }
+    var isImplemented: Bool { true }
 }

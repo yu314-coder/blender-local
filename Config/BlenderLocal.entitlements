@@ -4,5 +4,9 @@
 <dict>
 	<key>com.apple.developer.background-tasks.continued-processing.gpu</key>
 	<true/>
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.euleryu.blenderkit</string>
+	</array>
 </dict>
 </plist>

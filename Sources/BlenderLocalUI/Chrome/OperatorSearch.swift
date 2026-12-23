@@ -244,6 +244,9 @@ struct DataAPIRow: View {
     var open: (() -> Void)? = nil
     /// The data path a long press copies.
     var dataPath: String? = nil
+    /// The identifier under the name: the Data API's, left out where the row
+    /// is one of a Properties panel's.
+    var showsIdentifier = true
 
     private var p: BlenderRNAInfo.Property { property }
     private var count: Int { p.arrayLength ?? RNAJSON.numbers(json).count }
@@ -265,9 +268,11 @@ struct DataAPIRow: View {
                     Text(p.name)
                         .font(BTheme.Font.ui(13))
                         .foregroundStyle(p.editable ? BTheme.text : BTheme.textDim)
-                    Text(p.id)
-                        .font(BTheme.Font.mono(10))
-                        .foregroundStyle(BTheme.textDim)
+                    if showsIdentifier {
+                        Text(p.id)
+                            .font(BTheme.Font.mono(10))
+                            .foregroundStyle(BTheme.textDim)
+                    }
                 }
                 .lineLimit(1)
                 Spacer(minLength: 8)
@@ -693,7 +698,7 @@ struct BlenderOperatorForm: View {
             }
             .onAppear { refresh() }
         }
-        .preferredColorScheme(.dark)
+        .themedScheme()
     }
 
     private func refresh() {

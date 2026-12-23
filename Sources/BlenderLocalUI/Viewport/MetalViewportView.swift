@@ -18,6 +18,7 @@ import simd
 /// is precise, firm contact is fast.
 struct MetalViewportView: UIViewRepresentable {
     var scene: BKScene
+    @AppStorage(BTheme.presetKey) private var themePreset = BTheme.Preset.dark.rawValue
     @Binding var camera: ViewportCamera
     /// The active toolbar tool. With Tweak selected a drag orbits the view;
     /// with Move/Rotate/Scale a drag that starts on the selection transforms
@@ -109,7 +110,8 @@ struct MetalViewportView: UIViewRepresentable {
         view.depthStencilPixelFormat = .depth32Float
         // BTheme.viewport (#3D3D3D) — the viewport must clear to the same grey
         // the surrounding chrome is themed against.
-        view.clearColor = MTLClearColor(red: 0.239, green: 0.239, blue: 0.239, alpha: 1)
+        let back = BTheme.viewportClear(BTheme.Preset(rawValue: themePreset) ?? .dark)
+        view.clearColor = MTLClearColor(red: back.red, green: back.green, blue: back.blue, alpha: 1)
         view.preferredFramesPerSecond = 60
         view.isMultipleTouchEnabled = true
 
@@ -218,6 +220,7 @@ struct MetalViewportView: UIViewRepresentable {
         context.coordinator.objectTapLaunchIfRequested()
         context.coordinator.modalLaunchIfRequested()
         context.coordinator.sculptLaunchStrokeIfRequested()
+        context.coordinator.paintMenuCheckIfRequested()
         context.coordinator.vwPaintLaunchStrokeIfRequested()
         context.coordinator.standInDabLaunchIfRequested()
         context.coordinator.drawOpsLaunchIfRequested()
@@ -230,6 +233,12 @@ struct MetalViewportView: UIViewRepresentable {
         FocusLog.count("viewport update")
         #endif
         context.coordinator.parent = self
+        // Preferences ▸ Themes: the background follows the preset.
+        let back = BTheme.viewportClear(BTheme.Preset(rawValue: themePreset) ?? .dark)
+        if view.clearColor.red != back.red {
+            view.clearColor = MTLClearColor(red: back.red, green: back.green, blue: back.blue, alpha: 1)
+            view.setNeedsDisplay()
+        }
         // Annotate Polygon ends when another tool is taken, as Blender's
         // ends with Enter: what was drawn is kept.
         if !context.coordinator.annotatePolygon.isEmpty, tool != .annotatePolygon {
@@ -247,6 +256,15 @@ struct MetalViewportView: UIViewRepresentable {
         // the drawn one (`Coordinator.liveCamera`).
         context.coordinator.renderer?.camera = context.coordinator.liveCamera ?? camera
         context.coordinator.renderer?.scene = scene
+        // Rendered shading's picture is Blender's (RenderedPass.swift).
+        if let renderer = context.coordinator.renderer, renderer.renderedSource == nil,
+           let bridge, bridge.usesRealBlender {
+            renderer.renderedSource = RenderedSource(
+                revision: { bridge.renderedRevision },
+                frame: { bridge.renderedFrame(view: $0, camera: $1, width: $2, height: $3) },
+                stop: { bridge.renderedStop(view: $0) },
+                refused: { bridge.showReport("Viewport Shading", $0) })
+        }
         context.coordinator.renderer?.shading = shading
         context.coordinator.renderer?.options = options
         Self.recordForReport(view, self, live: context.coordinator.liveCamera ?? camera)
@@ -353,6 +371,10 @@ struct MetalViewportView: UIViewRepresentable {
 
         deinit {
             if let linkedKeyObserver { NotificationCenter.default.removeObserver(linkedKeyObserver) }
+            // A view closed in Rendered shading gives Blender's picture of it
+            // back now (EEVEE holds 1 GB and more for one); a view that could
+            // not is freed by the next frame of another (`STALE_SECONDS`).
+            if Thread.isMainThread { renderer?.leaveRendered() }
             // A view torn down under a drag of a curve's or a lattice's points
             // (its workspace closed) cancels it, so the session is not left
             // holding every command (BpySession.pointDragOpen) for a lift that
@@ -374,7 +396,7 @@ struct MetalViewportView: UIViewRepresentable {
             if brushOrbit(g) { return }
             if handleTexturePaint(g, pressure: 1) { return }
             if handleSculptGesture(g) { return }
-            if handleBlenderSculpt(g, pressure: 1) { return }
+            if handleBlenderSculpt(g, pressure: 1, finger: true) { return }
             if handleGreasePencil(g, pressure: 1, pencil: false) { return }
 
             if zoomRegionDrag(g) { return }
@@ -854,7 +876,7 @@ struct MetalViewportView: UIViewRepresentable {
         }
 
         static func zoomReadout(_ c: ViewportCamera) -> String {
-            String(format: "Zoom  %.2f m", c.distance)
+            String(format: c.distance < 0.1 ? "Zoom  %.4f m" : "Zoom  %.2f m", c.distance)
         }
 
         /// How to end the readout the current trackpad scroll started, whichever
@@ -1477,6 +1499,12 @@ struct MetalViewportView: UIViewRepresentable {
                 modalHover(at: lastPointer, modifiers: g.modifierFlags)
                 return
             }
+            // A brush in hand shows its circle, and picks no object out.
+            if hoverBlenderBrush(at: lastPointer, in: view) {
+                parent.scene.hoveredID = nil
+                renderer.gizmoHighlight = nil
+                return
+            }
             // Loop Cut previews the ring under the pointer, and the Knife the
             // segment its next point would add, as Blender's do as the mouse
             // moves.
@@ -1577,7 +1605,7 @@ struct MetalViewportView: UIViewRepresentable {
             case .began:
                 pinchStartDistance = currentCamera.distance
             case .changed:
-                let distance = min(max(pinchStartDistance / Float(g.scale), 0.4), 500)
+                let distance = ViewportCamera.clampedDistance(pinchStartDistance / Float(g.scale))
                 moveCamera(.zoom, readout: Self.zoomReadout) { $0.distance = distance }
             default:
                 endCameraMove(.zoom)
@@ -1714,7 +1742,7 @@ struct MetalViewportView: UIViewRepresentable {
             if texturePaintTap(at: point) { return }
             if annotatePolygonTap(at: point, in: view) { return }
             if sculptGestureTap(at: point, in: view, modifiers: modifiers) { return }
-            if tapBlenderSculpt(at: point, in: view) { return }
+            if tapBlenderSculpt(at: point, in: view, modifiers: modifiers) { return }
             if greasePencilTap(at: point) { return }
 
             // Sculpt mode taps are dabs, not selections — and a dab is a whole
@@ -2488,7 +2516,7 @@ extension MetalViewportView.Coordinator {
                                          view: OverlayView(camera: c.parent.camera, size: view.bounds.size))
         var said = "pictures mid-drag: \(quads.map { "\($0.object) \($0.pass)" })"
         if let frame = renderer.captureFrame(scale: 1) {
-            let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
+            let url = SceneDocument.documentsURL.appendingPathComponent(name)
             writePNG(frame.rgba, width: frame.width, height: frame.height, to: url)
             said += " shot \(frame.width)x\(frame.height)"
         }

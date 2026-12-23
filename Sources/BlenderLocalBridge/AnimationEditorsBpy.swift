@@ -19,6 +19,9 @@ public struct AnimationEditorState: Decodable, Equatable, Sendable {
     public var last: Double?
     public var sampled: Int
     public var only_selected: Bool
+    /// Whether the objects listed have drawings: the Dope Sheet's rows, and
+    /// what an otherwise empty Graph Editor points to.
+    public var drawn: Bool?
     public var start: Int
     public var end: Int
 
@@ -56,6 +59,12 @@ public struct AnimationEditorState: Decodable, Equatable, Sendable {
         /// them: 180/π for a rotation while the scene counts in degrees
         /// (`ANIM_unit_mapping_get_factor`), else 1.
         public var scale: Double
+        /// A Grease Pencil layer, the Dope Sheet's other kind of channel: its
+        /// keys are its drawings. `active` is the layer Draw Mode draws on.
+        public var layer: Bool
+        public var active: Bool
+        /// Locked itself or by its group: Blender's operators pass over it.
+        public var held: Bool
 
         public var id: String { key }
 
@@ -66,7 +75,7 @@ public struct AnimationEditorState: Decodable, Equatable, Sendable {
 
         enum CodingKeys: String, CodingKey {
             case key, label, axis, `struct`, valid, group, colour, select, hide, mute, lock, extrapolation,
-                 modifiers, keys, samples, scale
+                 modifiers, keys, samples, scale, layer, active, held
         }
 
         public init(from decoder: Decoder) throws {
@@ -86,6 +95,9 @@ public struct AnimationEditorState: Decodable, Equatable, Sendable {
             modifiers = try c.decode(Int.self, forKey: .modifiers)
             samples = try c.decodeIfPresent([Double].self, forKey: .samples)
             scale = try c.decodeIfPresent(Double.self, forKey: .scale) ?? 1
+            layer = try c.decodeIfPresent(Bool.self, forKey: .layer) ?? false
+            active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? false
+            held = try c.decodeIfPresent(Bool.self, forKey: .held) ?? lock
             keys = try c.decode([[Double]].self, forKey: .keys).compactMap { row in
                 guard row.count >= 11 else { return nil }
                 return Key(frame: row[0], value: row[1], left: CGPoint(x: row[2], y: row[3]),
@@ -105,6 +117,23 @@ public struct AnimationEditorState: Decodable, Equatable, Sendable {
         public var select: Bool
     }
 
+    /// A Grease Pencil layer group, with the Layers panel's own fold.
+    public struct Folder: Decodable, Equatable, Sendable {
+        public var name: String
+        public var expanded: Bool
+        public var select: Bool
+        public var hide: Bool
+        public var lock: Bool
+    }
+
+    /// One row under a Grease Pencil data-block, `depth` groups in: a layer,
+    /// or a layer group with what follows it deeper inside it.
+    public struct Drawing: Decodable, Equatable, Sendable {
+        public var depth: Int
+        public var layer: Curve?
+        public var folder: Folder?
+    }
+
     public struct Block: Decodable, Equatable, Sendable, Identifiable {
         public var name: String
         public var kind: String
@@ -116,9 +145,18 @@ public struct AnimationEditorState: Decodable, Equatable, Sendable {
         public var groups: [Group]
         public var select: Bool
         public var active: Bool
+        /// The object it is listed under; empty for an object and for the
+        /// scene's own.
+        public var owner: String
+        /// A Grease Pencil data-block's layers and layer groups, top first.
+        public var drawings: [Drawing]
         public var id: String { kind + "/" + name }
+        /// Every channel of its own: its F-Curves, then its layers.
+        public var channels: [Curve] { curves + drawings.compactMap(\.layer) }
 
-        enum CodingKeys: String, CodingKey { case name, kind, curves, type, action, groups, select, active }
+        enum CodingKeys: String, CodingKey {
+            case name, kind, curves, type, action, groups, select, active, owner, drawings
+        }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -130,12 +168,19 @@ public struct AnimationEditorState: Decodable, Equatable, Sendable {
             groups = try c.decodeIfPresent([Group].self, forKey: .groups) ?? []
             select = try c.decodeIfPresent(Bool.self, forKey: .select) ?? false
             active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? false
+            owner = try c.decodeIfPresent(String.self, forKey: .owner) ?? ""
+            drawings = try c.decodeIfPresent([Drawing].self, forKey: .drawings) ?? []
+        }
+
+        /// The layers inside the group on row `index` of `drawings`.
+        public func layers(inFolder index: Int) -> [Curve] {
+            drawings[(index + 1)...].prefix { $0.depth > drawings[index].depth }.compactMap(\.layer)
         }
     }
 
-    public var curves: [Curve] { blocks.flatMap(\.curves) }
+    public var curves: [Curve] { blocks.flatMap(\.channels) }
     public var hasSelection: Bool { curves.contains { $0.keys.contains(where: \.anySelected) } }
-    /// A channel Delete Channels would take: a selected F-Curve.
+    /// A channel Delete Channels would take: a selected F-Curve or layer.
     public var hasSelectedChannel: Bool { curves.contains(where: \.select) }
 
     public static func parse(_ text: String) -> AnimationEditorState? {
@@ -145,7 +190,9 @@ public struct AnimationEditorState: Decodable, Equatable, Sendable {
     /// The frames and values every key (or every selected one) lies in.
     public func extent(selectedOnly: Bool) -> (frames: ClosedRange<Double>, values: ClosedRange<Double>)? {
         var f0 = Double.infinity, f1 = -Double.infinity, v0 = Double.infinity, v1 = -Double.infinity
-        for curve in curves where !curve.hide {
+        // The eye hides a curve in the Graph Editor and a layer in the 3D
+        // View: the layer's keys stay on their row.
+        for curve in curves where !curve.hide || curve.layer {
             for key in curve.keys where !selectedOnly || key.anySelected {
                 f0 = min(f0, key.frame); f1 = max(f1, key.frame)
                 v0 = min(v0, key.value * curve.scale); v1 = max(v1, key.value * curve.scale)
@@ -198,48 +245,63 @@ public struct AnimationEditorFolds: Equatable, Sendable {
 }
 
 /// The rows both editors list, top to bottom, as Blender's channel list
-/// nests them: the Dope Sheet's Summary, then each data-block, its action,
-/// the action's groups and their F-Curves.
+/// nests them: the Dope Sheet's Summary, then each object with its
+/// data-blocks under it, a data-block's action, the action's groups and their
+/// F-Curves, and a Grease Pencil data-block's layers after those. `depth` is
+/// how far a row is set in.
 public enum AnimationEditorRow: Equatable, Identifiable {
     case summary(open: Bool)
-    case block(AnimationEditorState.Block, open: Bool)
-    case action(AnimationEditorState.Block, open: Bool)
-    case group(AnimationEditorState.Block, AnimationEditorState.Group, open: Bool, curves: [AnimationEditorState.Curve])
+    /// `under`: every channel below the row, an object's data-blocks' too.
+    case block(AnimationEditorState.Block, open: Bool, depth: Int, under: [AnimationEditorState.Curve])
+    case action(AnimationEditorState.Block, open: Bool, depth: Int)
+    case group(AnimationEditorState.Block, AnimationEditorState.Group, open: Bool, depth: Int,
+               curves: [AnimationEditorState.Curve])
+    /// A layer group: `curves` are the layers inside it.
+    case folder(AnimationEditorState.Block, AnimationEditorState.Folder, open: Bool, depth: Int,
+                curves: [AnimationEditorState.Curve])
     case curve(AnimationEditorState.Curve, depth: Int)
 
     public var id: String {
         switch self {
         case .summary: return "summary"
-        case .block(let block, _): return "block/" + block.id
-        case .action(let block, _): return "action/" + block.id
-        case .group(let block, let group, _, _): return "group/" + block.id + "/" + group.name
+        case .block(let block, _, _, _): return "block/" + block.id
+        case .action(let block, _, _): return "action/" + block.id
+        case .group(let block, let group, _, _, _): return "group/" + block.id + "/" + group.name
+        case .folder(let block, let folder, _, _, _): return "folder/" + block.id + "/" + folder.name
         case .curve(let curve, _): return curve.key
         }
     }
 
-    /// The F-Curves whose keys a folded row stands for.
+    /// The channels whose keys the row stands for.
     public var curves: [AnimationEditorState.Curve] {
         switch self {
         case .summary: return []
-        case .block(let block, _), .action(let block, _): return block.curves
-        case .group(_, _, _, let curves): return curves
+        case .block(_, _, _, let under): return under
+        case .action(let block, _, _): return block.curves
+        case .group(_, _, _, _, let curves), .folder(_, _, _, _, let curves): return curves
         case .curve(let curve, _): return [curve]
         }
     }
 
     public static let height: CGFloat = 24
 
-    /// The data-blocks left by the channel filter: a curve stays if its name
-    /// holds the text, a data-block if any of its curves does
-    /// (`dopesheet.filter_text`).
+    /// The data-blocks left by the channel filter: a curve or a layer stays
+    /// if its name holds the text, a layer group and a data-block if any of
+    /// theirs does (`dopesheet.filter_text`), an object over what is left.
     public static func filtered(_ state: AnimationEditorState, by text: String) -> [AnimationEditorState.Block] {
         let wanted = text.trimmingCharacters(in: .whitespaces).lowercased()
         guard !wanted.isEmpty else { return state.blocks }
-        return state.blocks.compactMap { block in
+        func named(_ curve: AnimationEditorState.Curve) -> Bool { curve.plainName.lowercased().contains(wanted) }
+        let kept = state.blocks.map { block in
             var kept = block
-            kept.curves = block.curves.filter { $0.plainName.lowercased().contains(wanted) }
-            return kept.curves.isEmpty ? nil : kept
+            kept.curves = block.curves.filter(named)
+            kept.drawings = block.drawings.indices.filter { i in
+                block.drawings[i].layer.map(named) ?? block.layers(inFolder: i).contains(where: named)
+            }.map { block.drawings[$0] }
+            return kept
         }
+        let owners = Set(kept.filter { !$0.channels.isEmpty }.map(\.owner))
+        return kept.filter { !$0.channels.isEmpty || ($0.kind == "OBJECT" && owners.contains($0.name)) }
     }
 
     public static func rows(of state: AnimationEditorState, kind: AnimationEditorKind,
@@ -253,27 +315,65 @@ public enum AnimationEditorRow: Equatable, Identifiable {
             rows.append(.summary(open: !folds.summary))
             if folds.summary { return rows }
         }
-        for block in blocks {
+        // An object folded shut takes its data-blocks' rows with it.
+        var shut = Set<String>()
+        for block in blocks where !shut.contains(block.owner) {
+            let object = block.kind == "OBJECT"
+            let base = block.owner.isEmpty ? 0 : 1
             let open = searching || !folds.blocks.contains(block.id)
-            rows.append(.block(block, open: open))
-            guard open else { continue }
-            var depth = 1
-            if !block.action.isEmpty {
-                let actionOpen = searching || folds.actions.contains(block.id)
-                rows.append(.action(block, open: actionOpen))
-                guard actionOpen else { continue }
-                depth = 2
+            let under = object ? block.channels + blocks.filter { $0.owner == block.name }.flatMap(\.channels)
+                               : block.channels
+            rows.append(.block(block, open: open, depth: base, under: under))
+            guard open else {
+                if object { shut.insert(block.name) }
+                continue
             }
-            var grouped = Set<String>()
-            for group in block.groups {
-                let curves = block.curves.filter { $0.group == group.name }
-                guard !curves.isEmpty else { continue }
-                grouped.insert(group.name)
-                let groupOpen = searching || (kind == .graph ? group.expanded_graph : group.expanded)
-                rows.append(.group(block, group, open: groupOpen, curves: curves))
-                if groupOpen { rows += curves.map { .curve($0, depth: depth + 1) } }
+            rows += curveRows(of: block, kind: kind, folds: folds, searching: searching, depth: base + 1)
+            rows += drawingRows(of: block, searching: searching, depth: base + 1)
+        }
+        return rows
+    }
+
+    /// A data-block's action, the action's groups and their F-Curves.
+    private static func curveRows(of block: AnimationEditorState.Block, kind: AnimationEditorKind,
+                                  folds: AnimationEditorFolds, searching: Bool, depth base: Int) -> [AnimationEditorRow] {
+        guard !block.curves.isEmpty else { return [] }
+        var rows: [AnimationEditorRow] = []
+        var depth = base
+        if !block.action.isEmpty {
+            let open = searching || folds.actions.contains(block.id)
+            rows.append(.action(block, open: open, depth: depth))
+            guard open else { return rows }
+            depth += 1
+        }
+        var grouped = Set<String>()
+        for group in block.groups {
+            let curves = block.curves.filter { $0.group == group.name }
+            guard !curves.isEmpty else { continue }
+            grouped.insert(group.name)
+            let open = searching || (kind == .graph ? group.expanded_graph : group.expanded)
+            rows.append(.group(block, group, open: open, depth: depth, curves: curves))
+            if open { rows += curves.map { .curve($0, depth: depth + 1) } }
+        }
+        return rows + block.curves.filter { !grouped.contains($0.group) }.map { .curve($0, depth: depth) }
+    }
+
+    /// A Grease Pencil data-block's layers, in and out of its layer groups.
+    private static func drawingRows(of block: AnimationEditorState.Block, searching: Bool,
+                                    depth: Int) -> [AnimationEditorRow] {
+        var rows: [AnimationEditorRow] = []
+        // Deeper than this is inside a group folded shut.
+        var shut = Int.max
+        for (i, drawing) in block.drawings.enumerated() where drawing.depth <= shut {
+            shut = .max
+            if let layer = drawing.layer {
+                rows.append(.curve(layer, depth: depth + drawing.depth))
+            } else if let folder = drawing.folder {
+                let open = searching || folder.expanded
+                if !open { shut = drawing.depth }
+                rows.append(.folder(block, folder, open: open, depth: depth + drawing.depth,
+                                    curves: block.layers(inFolder: i)))
             }
-            rows += block.curves.filter { !grouped.contains($0.group) }.map { .curve($0, depth: depth) }
         }
         return rows
     }
@@ -336,15 +436,26 @@ public enum AnimationEditorsBpy {
                             executed: module + "\n_bk_fc.\(function)(\(arguments.joined(separator: ", ")))")
     }
 
+    /// `command` for a channel list searched by `text`: Blender's operators
+    /// then work on the channels the search leaves (`dopesheet.filter_text`).
+    public static func searching(_ text: String, _ command: MaterialBpy.Command) -> MaterialBpy.Command {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty, command.executed.hasPrefix(module + "\n") else { return command }
+        let call = command.executed.dropFirst(module.count + 1)
+        return MaterialBpy.Command(call: command.call, undo: command.undo,
+                                   executed: module + "\nwith _bk_fc.searching(\(q(text))):\n    " + call)
+    }
+
     private static func ops(_ kind: AnimationEditorKind) -> String {
         kind == .graph ? "bpy.ops.graph" : "bpy.ops.action"
     }
 
-    /// The channels and keys; with a width, the curves sampled across
-    /// `first`…`last`.
-    public static func state(first: Double? = nil, last: Double? = nil, samples: Int = 0) -> String {
-        let range = first.flatMap { a in last.map { "\(f(a)), \(f($0)), \(samples)" } } ?? ""
-        return "import json\n" + module + "\nprint(json.dumps(_bk_fc.state(\(range))))"
+    /// The Dope Sheet's channels and keys, drawings with them.
+    public static let dopeSheet = "import json\n" + module + "\nprint(json.dumps(_bk_fc.state(drawings=True)))"
+
+    /// The Graph Editor's: the curves sampled across `first`…`last`.
+    public static func graph(first: Double, last: Double, samples: Int) -> String {
+        "import json\n" + module + "\nprint(json.dumps(_bk_fc.state(\(f(first)), \(f(last)), \(samples))))"
     }
 
     public static let menus = "import json\n" + module + "\nprint(json.dumps(_bk_fc.menus()))"
@@ -357,9 +468,11 @@ public enum AnimationEditorsBpy {
                 [q(curve), "\(index)", "\(part)", b(extend)])
     }
 
-    public static func clickColumn(frame: Double, extend: Bool) -> MaterialBpy.Command {
+    /// A click on a key of the summary, or with `channels` of a row that
+    /// stands for those: an object's, a group's.
+    public static func clickColumn(frame: Double, extend: Bool, channels: [String]? = nil) -> MaterialBpy.Command {
         command("bpy.ops.action.clickselect(extend=\(b(extend)))", undo: "Select Keyframes", "click_column",
-                [f(frame), b(extend)])
+                [f(frame), b(extend)] + (channels.map { ["[" + $0.map(q).joined(separator: ", ") + "]"] } ?? []))
     }
 
     public static func clickNothing(kind: AnimationEditorKind) -> MaterialBpy.Command {
@@ -390,6 +503,18 @@ public enum AnimationEditorsBpy {
                 [q(curve), b(on), q(kind.rawValue)])
     }
 
+    /// A layer group's fold arrow, `data` its Grease Pencil data-block.
+    public static func setFolderExpanded(_ data: String, _ name: String, _ on: Bool) -> MaterialBpy.Command {
+        command("bpy.ops.anim.channels_\(on ? "expand" : "collapse")()", undo: nil, "set_folder_expanded",
+                [q(data), q(name), b(on)])
+    }
+
+    /// A layer group's eye and lock.
+    public static func setFolder(_ data: String, _ name: String, _ setting: String, _ on: Bool) -> MaterialBpy.Command {
+        command("layer_group.\(setting) = \(b(on))", undo: "Toggle Channel Setting", "set_folder",
+                [q(data), q(name), q(setting), b(on)])
+    }
+
     public static func setChannel(_ curve: String, _ name: String, _ on: Bool) -> MaterialBpy.Command {
         command("fcurve.\(name) = \(b(on))", undo: "Toggle Channel Setting", "set_channel", [q(curve), q(name), b(on)])
     }
@@ -412,14 +537,26 @@ public enum AnimationEditorsBpy {
     }
 
     public static func move(frames: Double, value: Double, kind: AnimationEditorKind) -> MaterialBpy.Command {
-        command(transform(kind, frames, value), undo: "Move", "move", [q(kind.rawValue), f(frames), f(value)])
+        command(transform(kind, frames, value), undo: moveUndo(kind), "move", [q(kind.rawValue), f(frames), f(value)])
     }
 
     /// A drag begun on a key or handle: selected first if it is not.
     public static func drag(_ curve: String, index: Int, part: Int, frames: Double, value: Double,
                             kind: AnimationEditorKind) -> MaterialBpy.Command {
-        command(transform(kind, frames, value), undo: "Move", "drag",
+        command(transform(kind, frames, value), undo: moveUndo(kind), "drag",
                 [q(kind.rawValue), q(curve), "\(index)", "\(part)", f(frames), f(value)])
+    }
+
+    /// The Dope Sheet's G is `transform.transform`, the Graph Editor's
+    /// `transform.translate`: their names.
+    private static func moveUndo(_ kind: AnimationEditorKind) -> String { kind == .graph ? "Move" : "Transform" }
+
+    /// A drag begun on a row that stands for several channels, `channels` nil
+    /// for every one: its keys on `frame`, with the selection when one of them
+    /// is in it.
+    public static func dragColumn(frame: Double, channels: [String]?, frames: Double) -> MaterialBpy.Command {
+        command(transform(.dopeSheet, frames, 0), undo: moveUndo(.dopeSheet), "drag_column",
+                [f(frame), channels.map { "[" + $0.map(q).joined(separator: ", ") + "]" } ?? "None", f(frames)])
     }
 
     public static func duplicateMove(frames: Double, value: Double, kind: AnimationEditorKind) -> MaterialBpy.Command {

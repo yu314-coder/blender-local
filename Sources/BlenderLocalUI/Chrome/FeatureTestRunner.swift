@@ -460,6 +460,9 @@ final class FeatureTestRunner {
 
     private func verts(_ obj: BKObject?) -> String {
         guard let obj else { return "nothing" }
+        if obj.isHairCurves, let hair = obj.hairInfo {
+            return "\(obj.name), \(FeatureTest.number(hair.shown)) of \(FeatureTest.number(hair.strands)) curves drawn"
+        }
         return "\(obj.name), \(FeatureTest.number(obj.mesh.vertices.count)) vertices drawn"
     }
 
@@ -484,6 +487,7 @@ final class FeatureTestRunner {
         switch scene.mode {
         case .object: break
         case .edit: try need(bridge.run(Bpy.setMode(.object), undo: UndoStep.editMode), "leaving Edit Mode")
+        case .sculptCurves: try need(bridge.run(CurvesSculptBpy.leave, undo: CurvesSculptBpy.modeUndo), "leaving Sculpt Mode")
         default: try door().choose(.select)
         }
         if let door = FeatureTestDoor.layout, door.tool() != .select { door.choose(.select) }
@@ -528,6 +532,24 @@ final class FeatureTestRunner {
         guard let made = scene.active else { throw Failure(detail: "Add Cube made nothing") }
         names[key] = made.name
         return made
+    }
+
+    /// The cube the hair grows on, alone selected, in Object Mode, framed.
+    private func furred() throws -> BKObject {
+        let base = try cube("furry", at: SIMD3(0, 6, 0))
+        try objectMode()
+        try selectOnly(base.name)
+        view3D.frameSelected(in: scene)
+        return base
+    }
+
+    /// Quick Fur's hair, alone selected, in Object Mode, framed.
+    private func onHair() throws -> BKObject {
+        guard let hair = object("hair") else { throw Failure(detail: "Quick Fur made no hair") }
+        try objectMode()
+        try selectOnly(hair.name)
+        view3D.frameSelected(in: scene)
+        return hair
     }
 
     /// The cube the Edit Mode features work on, in Edit Mode.
@@ -806,7 +828,7 @@ final class FeatureTestRunner {
                 // Fingers apart to twice their distance, and back, as
                 // `handlePinch` turns them.
                 let scale = Float(1 + sin(p * .pi))
-                let distance = min(max(start / scale, 0.4), 500)
+                let distance = ViewportCamera.clampedDistance(start / scale)
                 coordinator.moveCamera(.zoom, readout: MetalViewportView.Coordinator.zoomReadout) {
                     $0.distance = distance
                 }
@@ -1669,6 +1691,77 @@ final class FeatureTestRunner {
                 try need(bridge.run(GreasePencilBpy.leave, undo: GreasePencilBpy.modeUndo))
                 guard scene.mode == .object else { throw Failure(detail: "Blender stayed in \(scene.mode.label)") }
                 return "Object Mode"
+            }
+        case "add.empty_hair":
+            _ = try furred()
+            return await command {
+                // Add ▸ Curve ▸ Empty Hair, on the active mesh.
+                try need(bridge.add(.curve(.emptyHair), at: scene.cursor, view: view3D))
+                guard let hair = scene.active, hair.isHairCurves else { throw Failure(detail: "no hair object") }
+                names["empty hair"] = hair.name
+                return "\(hair.name) on \(hair.hairInfo?.surface ?? "no mesh")"
+            }
+        case "object.quick_fur":
+            _ = try furred()
+            var fur = LastOperator.quickEffect(.fur)
+            fur["density"] = 0
+            return await command {
+                // Object ▸ Quick Effects ▸ Quick Fur, its Density Low.
+                try need(bridge.perform(fur))
+                guard let hair = scene.active, hair.isHairCurves, (hair.hairInfo?.strands ?? 0) > 0 else {
+                    throw Failure(detail: "no hair was made")
+                }
+                names["hair"] = hair.name
+                return verts(hair)
+            }
+        case "modifier.hair":
+            let hair = try onHair()
+            // One of Blender's hair node groups.
+            guard let row = ModifierCatalog.rows(for: hair.blenderType).first(where: { $0.type == "Trim Hair Curves" }) else {
+                throw Failure(detail: "Add Modifier offers no Trim Hair Curves on \(hair.name)")
+            }
+            return await command {
+                try need(bridge.run(Bpy.addModifierRow(row, on: hair.mesh), undo: UndoStep.addModifier))
+                return "\(row.label) on \(verts(hair)), \(hair.modifiers.count) modifiers"
+            }
+        case "mode.sculpt_curves":
+            let hair = try onHair()
+            return await command {
+                // The mode menu's Sculpt Mode.
+                try need(bridge.run(CurvesSculptBpy.enter, undo: CurvesSculptBpy.modeUndo))
+                guard scene.mode == .sculptCurves else { throw Failure(detail: "Blender stayed in \(scene.mode.label)") }
+                scene.curvesSculpt = bridge.curvesSculptState()
+                return "\(verts(hair)), the \(scene.curvesSculpt?.brush ?? "?") brush"
+            }
+        case "hair.comb":
+            guard scene.mode == .sculptCurves else { throw Failure(detail: "not in Sculpt Mode on hair") }
+            try need(bridge.run(CurvesSculptBpy.activate("Comb"), undo: nil), "the Comb brush")
+            scene.curvesSculpt = bridge.curvesSculptState()
+            try tool(scene.curvesSculpt?.activeTool ?? .curvesBrush)
+            await settle()
+            return try await stroke("Comb")
+        case "mode.object_from_sculpt_curves":
+            guard scene.mode == .sculptCurves else { throw Failure(detail: "not in Sculpt Mode on hair") }
+            return await command {
+                try need(bridge.run(CurvesSculptBpy.leave, undo: CurvesSculptBpy.modeUndo))
+                guard scene.mode == .object else { throw Failure(detail: "Blender stayed in \(scene.mode.label)") }
+                return "back in Object Mode"
+            }
+        case "hair.to_mesh":
+            // The strands and what they grew on go again after it: the
+            // features after this one are timed without them.
+            defer {
+                let made = ["hair", "empty hair", "furry"].compactMap { object($0)?.name }
+                if (try? objectMode()) != nil, !made.isEmpty {
+                    bridge.run(Bpy.objectSelection(made, active: made.first) + "\n" + Bpy.deleteSelected, undo: UndoStep.delete)
+                }
+            }
+            let hair = try onHair()
+            return await command {
+                // Object ▸ Convert ▸ Mesh.
+                try need(bridge.perform(LastOperator.convert(to: .mesh)))
+                guard let made = object("hair"), made.blenderType == "MESH" else { throw Failure(detail: "\(hair.name) is still hair") }
+                return verts(made)
             }
         case "mode.sculpt":
             let s = try onSphere()

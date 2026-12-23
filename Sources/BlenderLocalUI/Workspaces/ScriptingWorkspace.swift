@@ -555,7 +555,7 @@ struct ScriptDocument: Sendable {
     }
 
     static var directory: URL {
-        let d = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let d = SceneDocument.documentsURL
             .appendingPathComponent("Scripts", isDirectory: true)
         try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
         return d

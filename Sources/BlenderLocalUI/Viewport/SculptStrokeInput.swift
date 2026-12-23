@@ -34,6 +34,9 @@ final class SculptStrokeInput {
     /// touch down to lift, the stroke and whatever is left of the drag after
     /// the stroke ends. Nil between drags.
     var owner: ObjectIdentifier?
+    /// A finger's drag on hair's Sculpt Mode that came down beside the hair:
+    /// it turns the view until it lifts.
+    var orbiter: ObjectIdentifier?
 
     deinit {
         // A view torn down under a stroke (its workspace closed) ends it, so
@@ -173,7 +176,24 @@ extension MetalViewportView.Coordinator {
     /// reports it), and the paint modes' strokes stream exactly as sculpt
     /// strokes do (`_blenderkit_vwpaint`).
     var sculptsInBlender: Bool {
-        (parent.scene.mode == .sculpt || paintsInBlender) && parent.bridge?.sculptsInBlender == true
+        (parent.scene.mode == .sculpt || paintsInBlender || sculptsGreasePencil || sculptsHair)
+            && parent.bridge?.sculptsInBlender == true
+    }
+
+    /// A Grease Pencil object's Sculpt Mode with its Brush tool in hand: the
+    /// drag is a stroke of Blender's `grease_pencil.sculpt_paint`
+    /// (`_blenderkit_gpsculpt`). With Cursor in hand it is not.
+    var sculptsGreasePencil: Bool {
+        parent.scene.mode == .sculptGreasePencil && parent.tool == .gpSculpt
+            && parent.bridge?.sculptsInBlender == true
+    }
+
+    /// Hair's Sculpt Mode with one of its brush tools in hand: the drag is a
+    /// stroke of Blender's `sculpt_curves.brush_stroke`
+    /// (`_blenderkit_curvesculpt`). The Annotate tools draw instead.
+    var sculptsHair: Bool {
+        parent.scene.mode == .sculptCurves && parent.tool.curvesTool != nil
+            && parent.bridge?.sculptsInBlender == true
     }
 
     /// Weight Paint or Vertex Paint, Blender's own: on the simulator's
@@ -186,8 +206,23 @@ extension MetalViewportView.Coordinator {
 
     /// A finger or Pencil drag in Blender's Sculpt Mode: the whole stroke, from
     /// touch down to lift. Returns false, having done nothing, otherwise.
-    func handleBlenderSculpt(_ g: UIPanGestureRecognizer, pressure: Float) -> Bool {
+    /// `finger`: hair's thin, so a finger that comes down beside it turns the
+    /// view, where the Pencil strokes.
+    func handleBlenderSculpt(_ g: UIPanGestureRecognizer, pressure: Float, finger: Bool = false) -> Bool {
         guard let view else { return false }
+        let id = ObjectIdentifier(g)
+        if sculptInput.orbiter == id {
+            if g.state != .began && g.state != .changed { sculptInput.orbiter = nil }
+            if g.state != .began { return false }
+            sculptInput.orbiter = nil
+        }
+        if finger, g.state == .began, sculptInput.owner == nil, sculptsHair {
+            let now = g.location(in: view), travelled = g.translation(in: view)
+            if hairFingerOrbits(from: CGPoint(x: now.x - travelled.x, y: now.y - travelled.y), in: view) {
+                sculptInput.orbiter = id
+                return false
+            }
+        }
         let phase: SculptDragPhase
         switch g.state {
         case .began:
@@ -201,8 +236,28 @@ extension MetalViewportView.Coordinator {
         case .cancelled, .failed: phase = .cancelled
         default: return sculptInput.owner != nil || sculptsInBlender
         }
-        return sculptDrag(phase, at: g.location(in: view), pressure: pressure,
-                          owner: ObjectIdentifier(g), in: view)
+        return sculptDrag(phase, at: g.location(in: view), pressure: pressure, owner: id, in: view,
+                          modifiers: g.modifierFlags)
+    }
+
+    /// Whether a finger that came down at `point` is beside the hair being
+    /// sculpted and the mesh it grows on (`CurvesSculptTools.fingerOrbits`).
+    func hairFingerOrbits(from point: CGPoint, in view: MTKView) -> Bool {
+        guard let object = parent.scene.active, let renderer, view.bounds.width > 0, view.bounds.height > 0 else { return false }
+        let size = SIMD2<Float>(Float(view.bounds.width), Float(view.bounds.height))
+        let down = SIMD2<Float>(Float(point.x), Float(point.y))
+        let aspect = size.x / size.y
+        let state = parent.scene.curvesSculpt
+        return CurvesSculptTools.fingerOrbits(
+            from: down, strands: object.hair,
+            toClip: parent.camera.viewProjection(aspect: aspect) * object.modelMatrix, view: size,
+            reach: (state?.brushDiameter(viewWidth: size.x, viewHeight: size.y) ?? 0) / 2,
+            overSurface: {
+                guard let name = state?.surface, !name.isEmpty,
+                      let surface = parent.scene.objects.first(where: { $0.name == name }), surface.visible else { return false }
+                return renderer.surfaceHit(ndc: SIMD2(down.x / size.x * 2 - 1, 1 - down.y / size.y * 2),
+                                           aspect: aspect, on: surface) != nil
+            })
     }
 
     /// One moment of a drag that may be sculpting: what `handleBlenderSculpt`
@@ -219,7 +274,7 @@ extension MetalViewportView.Coordinator {
     /// at once, kept, and the rest of its drag does nothing. A second drag
     /// while one is down (a finger during a Pencil stroke) does nothing too.
     func sculptDrag(_ phase: SculptDragPhase, at point: CGPoint, pressure: Float,
-                    owner: ObjectIdentifier, in view: MTKView) -> Bool {
+                    owner: ObjectIdentifier, in view: MTKView, modifiers: UIKeyModifierFlags = []) -> Bool {
         if let current = sculptInput.owner {
             guard current == owner else { return true }
             switch phase {
@@ -242,7 +297,7 @@ extension MetalViewportView.Coordinator {
         guard sculptsInBlender else { return false }
         if case .began(let touchedDown) = phase {
             sculptInput.owner = owner
-            beginBlenderSculpt(at: touchedDown, in: view, pressure: pressure)
+            beginBlenderSculpt(at: touchedDown, in: view, pressure: pressure, modifiers: modifiers)
             sculptInput.add(point, pressure: pressure)
             showSculptCursor(at: point, in: view)
         }
@@ -252,19 +307,53 @@ extension MetalViewportView.Coordinator {
 
     /// A tap in Blender's Sculpt Mode: one dab, a stroke of its own — not
     /// while a drag's stroke is down, which owns Blender until it lifts.
-    func tapBlenderSculpt(at point: CGPoint, in view: MTKView) -> Bool {
+    func tapBlenderSculpt(at point: CGPoint, in view: MTKView, modifiers: UIKeyModifierFlags = []) -> Bool {
         if sculptInput.owner != nil { return true }
         guard sculptsInBlender else { return false }
-        beginBlenderSculpt(at: point, in: view, pressure: 1)
+        beginBlenderSculpt(at: point, in: view, pressure: 1, modifiers: modifiers)
         endBlenderSculpt()
         return true
     }
 
-    func beginBlenderSculpt(at point: CGPoint, in view: MTKView, pressure: Float) {
+    /// `modifiers`: the keyboard's, to which the toolbar's are added: Ctrl
+    /// turns the brush round and Shift smooths, as in Blender's keymaps.
+    func beginBlenderSculpt(at point: CGPoint, in view: MTKView, pressure: Float,
+                            modifiers: UIKeyModifierFlags = []) {
         guard let bridge = parent.bridge, let object = parent.scene.active else { return }
+        let keys = ScreenModifiers.shared.merged(modifiers)
+        let held = SculptStrokeMode.held(control: keys.contains(.control), shift: keys.contains(.shift))
+        if sculptsHair {
+            guard sculptInput.begin(object: object.name, camera: parent.camera, viewSize: view.bounds.size,
+                                    mode: held, kind: .curvesSculpt, bridge: bridge) else { return }
+            parent.scene.beginViewportDrag(.brush, "Sculpt  \(parent.scene.curvesSculpt?.brush ?? "Brush")")
+            sculptInput.add(point, pressure: pressure)
+            return
+        }
+        if sculptsGreasePencil {
+            guard sculptInput.begin(object: object.name, camera: parent.camera, viewSize: view.bounds.size,
+                                    mode: held, kind: .gpSculpt, bridge: bridge) else { return }
+            parent.scene.beginViewportDrag(.brush, "Sculpt  \(parent.scene.greasePencilSculpt?.brush ?? "Brush")")
+            sculptInput.add(point, pressure: pressure)
+            return
+        }
         let painting = paintsInBlender
+        if painting, let sample = parent.scene.paintSample {
+            // Sample Color / Sample Weight: this touch reads, and paints nothing.
+            parent.scene.paintSample = nil
+            let c = parent.camera
+            let camera = SculptCamera(target: c.target, distance: c.distance, azimuth: c.azimuth,
+                                      elevation: c.elevation, fovY: c.fovY, orthographic: c.isOrthographic,
+                                      near: c.near, far: c.far, roll: c.roll)
+            bridge.run(PaintModeBpy.sample(object: object.name, camera: camera,
+                                           viewWidth: Float(view.bounds.width), viewHeight: Float(view.bounds.height),
+                                           x: Float(point.x), y: Float(point.y), group: sample == .group))
+            parent.scene.paintBlender = bridge.paintState()
+            return
+        }
         let kind: BpyBridge.BrushStroke = painting ? .paint(parent.scene.mode) : .sculpt
-        let mode: SculptStrokeMode = !painting && parent.scene.sculpt.invert ? .invert : .normal
+        // The header's Subtract is held Ctrl, so Ctrl with it adds.
+        let mode: SculptStrokeMode = painting || held == .smooth || !parent.scene.sculpt.invert
+            ? held : held == .invert ? .normal : .invert
         guard sculptInput.begin(object: object.name, camera: parent.camera,
                                 viewSize: view.bounds.size, mode: mode, kind: kind,
                                  airbrush: (painting ? parent.scene.paintBlender?.strokeMethod
@@ -277,17 +366,42 @@ extension MetalViewportView.Coordinator {
     }
 
     private func showSculptCursor(at point: CGPoint, in view: UIView) {
-        guard sculptInput.isStroking else { return }
+        guard sculptInput.isStroking, let diameter = sculptCursorDiameter(in: view) else { return }
+        sculptInput.showCursor(at: point, diameter: diameter, in: view)
+    }
+
+    /// Blender's Size for the brush in hand, in the 3D View's points.
+    private func sculptCursorDiameter(in view: UIView) -> CGFloat? {
         let width = Float(view.bounds.width), height = Float(view.bounds.height)
-        if paintsInBlender {
-            guard let state = parent.scene.paintBlender, let size = state.size else { return }
-            let scale = state.regionScale(viewWidth: width, viewHeight: height)
-            sculptInput.showCursor(at: point, diameter: CGFloat(Float(size) / scale), in: view)
-            return
+        let scene = parent.scene
+        if scene.mode == .sculptCurves {
+            return scene.curvesSculpt?.brushDiameter(viewWidth: width, viewHeight: height).map { CGFloat($0) }
         }
-        guard let state = parent.scene.sculptBlender, let size = state.size else { return }
-        let scale = state.regionScale(viewWidth: width, viewHeight: height)
-        sculptInput.showCursor(at: point, diameter: CGFloat(Float(size) / scale), in: view)
+        let size: Int?, scale: Float
+        if scene.mode == .sculptGreasePencil {
+            size = scene.greasePencilSculpt?.size
+            scale = scene.greasePencilSculpt?.regionScale(viewWidth: width, viewHeight: height) ?? 1
+        } else if paintsInBlender {
+            size = scene.paintBlender?.size
+            scale = scene.paintBlender?.regionScale(viewWidth: width, viewHeight: height) ?? 1
+        } else {
+            size = scene.sculptBlender?.size
+            scale = scene.sculptBlender?.regionScale(viewWidth: width, viewHeight: height) ?? 1
+        }
+        return size.map { CGFloat(Float($0) / scale) }
+    }
+
+    /// The brush's circle under a Pencil or a pointer that hovers, nil when it
+    /// has left. False when no brush is in hand.
+    func hoverBlenderBrush(at point: CGPoint?, in view: UIView) -> Bool {
+        guard sculptsInBlender, parent.tool.sculptGesture == nil else { return false }
+        guard sculptInput.owner == nil else { return true }
+        if let point, let diameter = sculptCursorDiameter(in: view) {
+            sculptInput.showCursor(at: point, diameter: diameter, in: view)
+        } else {
+            sculptInput.hideCursor()
+        }
+        return true
     }
 
     /// Ends the stroke, kept. `keepingDrag`: the drag goes on, owning the
@@ -301,7 +415,7 @@ extension MetalViewportView.Coordinator {
             return
         }
         sculptInput.reset()
-        if !paintsInBlender, let name = parent.scene.active?.name {
+        if parent.scene.mode == .sculpt, let name = parent.scene.active?.name {
             parent.scene.sculptReach = end.under.flatMap { $0 < 12 ? (name, $0) : nil }
             print("[bk-sculpt] vertices under the brush at the start: \(end.under.map(String.init) ?? "not counted")")
         }
@@ -314,6 +428,7 @@ extension MetalViewportView.Coordinator {
                      + "chunk ms median %.1f max %.1f (Blender stroke %.1f, mirror %.1f); "
                      + "end %.1f ms (Blender stroke %.1f, mirror %.1f)",
                      end.strategy, (paintsInBlender ? parent.scene.paintBlender?.brush
+                                    : parent.scene.mode == .sculptCurves ? parent.scene.curvesSculpt?.brush
                                     : parent.scene.sculptBlender?.brush) ?? "?", end.chunks, end.dabs,
                      end.pushed, end.counted ? "counted on Blender's stack" : "counted by chunk",
                      end.cuts, median(wall), wall.max() ?? 0,
@@ -341,6 +456,49 @@ extension MetalViewportView.Coordinator {
     /// <n>` (default 60) and `-sculpt-stroke-span <fraction of the view's
     /// width>` (default 0.3) shape it; `-sculpt-undo` then undoes and redoes
     /// it through the top bar's calls, printing what each left.
+    /// `-paint-menu-check`: once Blender is in Vertex Paint or Weight Paint,
+    /// runs each Paint-menu row as the menu sends it, then Sample Color /
+    /// Sample Weight / Sample Group at the 3D View's centre, printing what
+    /// each left.
+    func paintMenuCheckIfRequested(tries: Int = 120) {
+        guard ProcessInfo.processInfo.arguments.contains("-paint-menu-check"), tries > 0 else { return }
+        guard let view, view.bounds.width > 0, let bridge = parent.bridge, !bridge.isRunningScript,
+              parent.scene.mode == .vertexPaint || parent.scene.mode == .weightPaint,
+              parent.scene.active != nil, parent.scene.paintBlender != nil
+        else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.paintMenuCheckIfRequested(tries: tries - 1) }
+            return
+        }
+        let centre = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        func banner() -> String { bridge.report.map { "\($0.operation): \($0.message)" } ?? "none" }
+        if parent.scene.mode == .vertexPaint {
+            let mean = """
+                import numpy as _np
+                _bk_c = bpy.context.object.data.color_attributes.active_color
+                _bk_a = _np.empty(len(_bk_c.data) * 4, dtype=_np.float32); _bk_c.data.foreach_get('color', _bk_a)
+                print(_np.round(_bk_a.reshape(-1, 4).mean(axis=0), 3).tolist(), _np.round(_bk_a.reshape(-1, 4).std(axis=0), 3).tolist())
+                """
+            for row in LastOperator.vertexPaintRows.compactMap({ $0 }) {
+                let outcome = bridge.perform(row.op)
+                print("[bk] paint-menu \(row.label): \(outcome.succeeded ? "ok" : "FAILED \(outcome.error ?? "")") "
+                      + "mean,std \(bridge.capture(mean)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "?") "
+                      + "undo '\(bridge.debugSession.backendHistory.undoLabel ?? "?")'")
+            }
+            parent.scene.paintSample = .value
+            beginBlenderSculpt(at: centre, in: view, pressure: 1)
+            print("[bk] paint-menu Sample Color: \(parent.scene.paintBlender?.color ?? []) banner \(banner())")
+        } else {
+            parent.scene.paintSample = .value
+            beginBlenderSculpt(at: centre, in: view, pressure: 1)
+            print("[bk] paint-menu Sample Weight: \(parent.scene.paintBlender?.weight ?? -1) banner \(banner())")
+            parent.scene.paintSample = .group
+            beginBlenderSculpt(at: centre, in: view, pressure: 1)
+            print("[bk] paint-menu Sample Group: \(parent.scene.paintBlender?.group ?? "?") banner \(banner())")
+        }
+        print("[bk] paint-menu: done stroking \(sculptInput.isStroking)")
+        fflush(stdout)
+    }
+
     func sculptLaunchStrokeIfRequested(tries: Int = 120) {
         let args = ProcessInfo.processInfo.arguments
         guard args.contains("-sculpt-stroke") else { return }
@@ -698,7 +856,7 @@ extension MetalViewportView.Coordinator {
                 if let name = value("-sculpt-capture") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                         if let frame = self.renderer?.captureFrame(scale: 1) {
-                            let folder = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                            let folder = SceneDocument.documentsURL
                                 .appendingPathComponent("sculpt_cmp")
                             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                             Self.writePNG(frame.rgba, width: frame.width, height: frame.height,

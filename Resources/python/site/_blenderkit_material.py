@@ -288,10 +288,28 @@ def _value(socket):
         return None
     if isinstance(v, (bool, int, str)):
         return v
+    if isinstance(v, bpy.types.ID):
+        # An Object, Collection, Material or Image socket holds a data-block.
+        return v.name
     try:
         return [round(_finite(x), 6) for x in v]
     except TypeError:
         return round(_finite(v), 6)
+
+
+def _menu_options(socket):
+    """A Menu socket's items. Blender builds them as the menu opens and RNA
+    lists none, so they are read from what it says when given a name that is
+    not one of them."""
+    import re
+    try:
+        socket.default_value = '\x01'
+    except TypeError as error:
+        listed = str(error).split('not found in', 1)
+        return re.findall(r"'([^']*)'", listed[1]) if len(listed) == 2 else []
+    except Exception:                               # noqa: BLE001
+        return []
+    return []
 
 
 def _link_name(tree, socket):
@@ -332,6 +350,13 @@ def _input(node, socket, index, panel=None):
         soft = SOFT_RANGES.get(node.bl_idname, {}).get(socket.identifier)
         if soft is not None:
             entry['min'], entry['max'] = soft
+        if socket.type == 'MENU':
+            entry['options'] = [[name, name] for name in _menu_options(socket)]
+        if socket.type in _ID_SOCKETS:
+            # A data-block socket: the names it can be given.
+            names = sorted(i.name for i in getattr(bpy.data, _ID_SOCKETS[socket.type]))
+            entry['value'] = entry['value'] or ''
+            entry['options'] = [['', 'None']] + [[n, n] for n in names]
     return entry
 
 
@@ -474,7 +499,33 @@ def _object(name, editing_ok=True):
 WORLD = '\u27e8World\u27e9'
 
 
+# A Geometry Nodes group, edited through the same calls: its name comes with
+# this mark in front (the Geometry Node Editor).
+GEOMETRY = '\u27e8Geometry\u27e9'
+
+
+class _GroupOwner:
+    """A node group standing where a material does: the tree is its own."""
+
+    def __init__(self, group):
+        self.node_tree = group
+        self.name = group.name
+        self.library = group.library
+
+
+# Where a data-block socket's value is looked up by name.
+_ID_SOCKETS = {'OBJECT': 'objects', 'COLLECTION': 'collections', 'MATERIAL': 'materials', 'IMAGE': 'images',
+               'TEXTURE': 'textures', 'FONT': 'fonts', 'SOUND': 'sounds'}
+
+
 def _material(name):
+    if name.startswith(GEOMETRY):
+        group = bpy.data.node_groups.get(name[len(GEOMETRY):])
+        if group is None:
+            raise Refusal("There is no node group called " + repr(name[len(GEOMETRY):]) + ".")
+        if group.library is not None:
+            raise Refusal(group.name + " is linked from a library and cannot be edited here.")
+        return _GroupOwner(group)
     if name.startswith(WORLD):
         world = bpy.data.worlds.get(name[len(WORLD):])
         if world is None:
@@ -792,10 +843,61 @@ def remove(material_name, socket_name):
     _remove_linked(material.node_tree, socket.links[0].from_node)
 
 
+# The numbers a node's own buttons draw (`node_shader_buts_*`), which are the
+# node's properties and not sockets: shown as input rows from index 1000 on.
+NUMBER_BUTTONS = {
+    'ShaderNodeTexBrick': ('offset', 'offset_frequency', 'squash', 'squash_frequency'),
+    'ShaderNodeTexMagic': ('turbulence_depth',),
+    'ShaderNodeAmbientOcclusion': ('samples',),
+    'ShaderNodeBevel': ('samples',),
+}
+NUMBER_BASE = 1000
+
+
+def number_buttons(node):
+    """The node's number buttons Blender draws for its present settings."""
+    names = NUMBER_BUTTONS.get(node.bl_idname, ())
+    if node.bl_idname == 'ShaderNodeTexSky':
+        kind = getattr(node, 'sky_type', '')
+        if kind == 'PREETHAM':
+            names = ('turbidity',)
+        elif kind == 'HOSEK_WILKIE':
+            names = ('turbidity', 'ground_albedo')
+        else:
+            names = ((('sun_size', 'sun_intensity') if getattr(node, 'sun_disc', False) else ())
+                     + ('sun_elevation', 'sun_rotation', 'altitude', 'air_density', 'aerosol_density',
+                        'ozone_density'))
+    elif node.bl_idname == 'ShaderNodeTexImage' and getattr(node, 'projection', '') == 'BOX':
+        names = ('projection_blend',)
+    return [n for n in names if node.bl_rna.properties.get(n) is not None]
+
+
+def number_items(node):
+    items = []
+    for place, identifier in enumerate(number_buttons(node)):
+        rna = node.bl_rna.properties[identifier]
+        value = getattr(node, identifier)
+        items.append({'kind': 'input', 'id': identifier, 'index': NUMBER_BASE + place, 'label': rna.name,
+                      'type': 'INT' if rna.type == 'INT' else 'VALUE', 'hide_value': False, 'inactive': False,
+                      'link': None, 'value': int(value) if rna.type == 'INT' else round(_finite(value), 6),
+                      'subtype': getattr(rna, 'subtype', 'NONE'),
+                      'min': float(rna.soft_min), 'max': float(rna.soft_max)})
+    return items
+
+
 def set_input(material_name, node_name, index, value):
     """One input's value. A colour is linear, as Blender stores it."""
     material = _material(material_name)
     node = _node(material, node_name)
+    if index >= NUMBER_BASE:
+        names = number_buttons(node)
+        if index - NUMBER_BASE >= len(names):
+            raise Refusal(node.name + " has no such setting.")
+        rna = node.bl_rna.properties[names[index - NUMBER_BASE]]
+        value = int(round(value)) if rna.type == 'INT' else float(value)
+        setattr(node, rna.identifier, min(max(value, rna.hard_min), rna.hard_max))
+        _tag(material.node_tree, node)
+        return
     # A negative index is an output's own value (-1 the first): the RGB and
     # Value nodes, whose row the Shader Editor draws (`_blenderkit_nodes`).
     if index < 0:
@@ -812,7 +914,17 @@ def set_input(material_name, node_name, index, value):
     if not hasattr(socket, 'default_value'):
         raise Refusal(socket.name + " has no value to set.")
     current = socket.default_value
-    if hasattr(current, '__len__') and not isinstance(current, str):
+    if socket.type in _ID_SOCKETS:
+        # A data-block, chosen by name ('' for none).
+        found = getattr(bpy.data, _ID_SOCKETS[socket.type]).get(value) if value else None
+        if value and found is None:
+            raise Refusal("There is no " + socket.type.lower() + " called " + repr(value) + ".")
+        socket.default_value = found
+    elif isinstance(current, bool):
+        socket.default_value = bool(value)
+    elif isinstance(current, int):
+        socket.default_value = int(round(value))
+    elif hasattr(current, '__len__') and not isinstance(current, str):
         values = list(value)
         if len(values) == 3 and len(current) == 4:
             values.append(current[3])
@@ -830,9 +942,13 @@ def set_node_prop(material_name, node_name, identifier, value):
         raise Refusal(node.name + " has no setting " + repr(identifier) + ".")
     # An Image Texture's image, chosen by name ('' for none).
     if rna.type == 'POINTER' and isinstance(value, str):
-        if identifier != 'image':
+        if identifier == 'object':
+            # Texture Coordinate's and Point Density's Object, chosen by name.
+            value = bpy.data.objects.get(value) if value else None
+        elif identifier != 'image':
             raise Refusal(node.name + "'s " + rna.name + " is not set here.")
-        value = bpy.data.images.get(value) if value else None
+        else:
+            value = bpy.data.images.get(value) if value else None
     setattr(node, identifier, value)
     _tag(material.node_tree, node)
 

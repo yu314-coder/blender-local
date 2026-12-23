@@ -23,9 +23,11 @@ public struct BackendHistoryState: Decodable, Equatable, Sendable {
     /// operators, `file` for a checkpoint written or loaded, `images` for
     /// images reloaded, `total` for the whole call.
     public var timing: [String: Double]
+    /// Every step's name, oldest first: Edit ▸ Undo History.
+    public var labels: [String] = []
 
     enum CodingKeys: String, CodingKey {
-        case undo, redo, mode, why, steps, index, timing
+        case undo, redo, mode, why, steps, index, timing, labels
         case undoLabel = "undo_label", redoLabel = "redo_label"
     }
 
@@ -49,6 +51,7 @@ public struct BackendHistoryState: Decodable, Equatable, Sendable {
         steps = try c.decodeIfPresent(Int.self, forKey: .steps) ?? 0
         index = try c.decodeIfPresent(Int.self, forKey: .index) ?? -1
         timing = try c.decodeIfPresent([String: Double].self, forKey: .timing) ?? [:]
+        labels = try c.decodeIfPresent([String].self, forKey: .labels) ?? []
     }
 
     /// The state from what the Python printed. Blender's operators may print
@@ -90,6 +93,11 @@ public enum BackendHistoryPython {
     /// Undo (-1) or redo (+1).
     public static func step(_ direction: Int) -> String {
         "import _blenderkit_undo as _bk_undo, json; print(json.dumps(_bk_undo.step(\(direction < 0 ? -1 : 1))))"
+    }
+
+    /// Edit ▸ Undo History: to the step at `index`.
+    public static func jump(_ index: Int) -> String {
+        "import _blenderkit_undo as _bk_undo, json; print(json.dumps(_bk_undo.jump(\(index))))"
     }
 
     /// Undoes the step on top so the adjusted operator can take its place.

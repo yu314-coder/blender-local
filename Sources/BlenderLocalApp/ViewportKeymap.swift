@@ -27,7 +27,7 @@ struct ViewportKey {
 
     // MARK: the table
 
-    static let all: [ViewportKey] = view + select + object + mesh
+    static let all: [ViewportKey] = view + select + object + drawing + mesh + hair
 
     private static func objectMode(_ v: ViewportKeyActions) -> Bool { !v.editing && v.mode == .object }
     private static func meshEdit(_ v: ViewportKeyActions) -> Bool { v.editing && v.editingMesh }
@@ -60,7 +60,9 @@ struct ViewportKey {
         ViewportKey(chord: "6", title: "Orbit Right", menu: .view, when: navigable) { $0.orbit(step, 0) },
         ViewportKey(chord: "8", title: "Orbit Up", menu: .view, when: navigable) { $0.orbit(0, step) },
         // 2 chooses edges while editing, as it does in Blender without a numpad.
-        ViewportKey(chord: "2", title: "Orbit Down", menu: .view, when: { !$0.editing }) { $0.orbit(0, -step) },
+        ViewportKey(chord: "2", title: "Orbit Down", menu: .view, when: { !$0.editing && $0.hair == nil }) {
+            $0.orbit(0, -step)
+        },
         ViewportKey(chord: "9", title: "Orbit Opposite", menu: .view, when: navigable) { $0.orbit(.pi, 0) },
         ViewportKey(chord: "ctrl+4", title: "Pan Left", menu: .view, when: navigable) { $0.pan(-panStep, 0) },
         ViewportKey(chord: "ctrl+6", title: "Pan Right", menu: .view, when: navigable) { $0.pan(panStep, 0) },
@@ -319,6 +321,37 @@ struct ViewportKey {
                     when: { objectMode($0) && $0.rename != nil }) { $0.rename?() },
     ]
 
+    /// The keys Blender's Draw, Edit, Sculpt, Weight Paint and Vertex Paint
+    /// keymaps for Grease Pencil share: I the Animation menu, Shift+I Insert
+    /// Blank Keyframe, Alt+I the Delete menu.
+    private static let drawing: [ViewportKey] = [
+        ViewportKey(chord: "i", title: "Animation", menu: .object, when: { $0.drawing && !$0.isRunning }) {
+            $0.openMenu(.drawingAnimation)
+        },
+        ViewportKey(chord: "shift+i", title: "Insert Blank Keyframe", menu: .object,
+                    when: { $0.drawing && !$0.isRunning }) { $0.drawingRow(PointsBpy.insertBlankKeyframe) },
+        ViewportKey(chord: "alt+i", title: "Delete Active Keyframe", menu: .object,
+                    when: { $0.drawing && !$0.isRunning }) { $0.openMenu(.drawingDelete) },
+    ]
+
+    /// Hair's Sculpt Mode (the "Sculpt Curves" keymap): the selection's domain
+    /// on 1 and 2, `brush.scale_size` on [ and ], Shift+A Grow Selection. A,
+    /// Alt+A and Ctrl+I are the menu bar's own rows.
+    private static let hair: [ViewportKey] = [
+        ViewportKey(chord: "1", title: "Control Point", menu: .select, when: { $0.hair != nil && !$0.isRunning }) {
+            $0.hair?.setDomain("POINT")
+        },
+        ViewportKey(chord: "2", title: "Curve", menu: .select, when: { $0.hair != nil && !$0.isRunning }) {
+            $0.hair?.setDomain("CURVE")
+        },
+        ViewportKey(chord: "shift+a", title: "Grow Selection", menu: .select,
+                    when: { $0.hair != nil && !$0.isRunning }) { $0.hair?.row(.grow) },
+        ViewportKey(chord: "left_bracket", title: "Decrease Brush Size", menu: .object, hidden: true,
+                    when: { $0.hair != nil && !$0.isRunning }) { $0.hair?.scaleBrush(false) },
+        ViewportKey(chord: "right_bracket", title: "Increase Brush Size", menu: .object, hidden: true,
+                    when: { $0.hair != nil && !$0.isRunning }) { $0.hair?.scaleBrush(true) },
+    ]
+
     private static func mesh(_ chord: String, _ op: LastOperator.Mesh, _ title: String? = nil) -> ViewportKey {
         ViewportKey(chord: chord, title: title ?? op.menuLabel, menu: .mesh, when: { meshEdit($0) && !$0.isRunning }) {
             $0.mesh(op)
@@ -549,7 +582,7 @@ struct ViewportKey {
         guard !v.isRunning else { return false }
         switch chord {
         case "ctrl+i":
-            v.invertSelection()
+            if let hair = v.hair { hair.row(.invert) } else { v.invertSelection() }
         case "ctrl+b":
             guard v.editing && v.editingMesh else { return false }
             v.mesh(.bevel)

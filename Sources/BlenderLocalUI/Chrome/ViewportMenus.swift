@@ -21,6 +21,8 @@ enum ViewportMenu: String, CaseIterable {
     case selectGrouped, selectLinked, selectSimilar
     /// Ctrl+G in a mesh's Edit Mode, and K in Object Mode.
     case vertexGroups, keyingSets
+    /// I and Alt+I while a Grease Pencil object is drawn, edited or sculpted.
+    case drawingAnimation, drawingDelete
 
     /// Blender's menu, by its `bl_idname` (or the operator whose invoke draws
     /// it), for the launch hooks and the docs.
@@ -58,6 +60,8 @@ enum ViewportMenu: String, CaseIterable {
         case .selectSimilar:    return "VIEW3D_MT_edit_mesh_select_similar"
         case .vertexGroups:     return "VIEW3D_MT_vertex_group"
         case .keyingSets:       return "ANIM_OT_keyframe_insert_menu"
+        case .drawingAnimation: return "VIEW3D_MT_edit_greasepencil_animation"
+        case .drawingDelete:    return "GREASE_PENCIL_MT_draw_delete"
         }
     }
 
@@ -217,6 +221,10 @@ enum ViewportMenu: String, CaseIterable {
                 guard let row else { return .separator }
                 return .action(row.name) { v.insertKeyingSet(row.identifier) }
             }
+        case .drawingAnimation, .drawingDelete:
+            guard v.drawing else { return nil }
+            title = menu == .drawingAnimation ? "Animation" : "Delete"
+            rows = drawingRows(menu == .drawingAnimation ? PointsBpy.pencilAnimationRows : PointsBpy.pencilDeleteRows, v)
         case .selectGrouped:
             guard !v.editing, v.hasActiveObject else { return nil }
             title = "Select Grouped"
@@ -238,6 +246,17 @@ enum ViewportMenu: String, CaseIterable {
         var model = PopupMenuModel(name: name, title: title, anchor: point, items: rows)
         model.pie = menu.isPie
         return model
+    }
+
+    /// Rows of a Grease Pencil menu.
+    @MainActor private static func drawingRows(_ rows: [PointsBpy.PencilRow], _ v: ViewportKeyActions) -> [PopupItem] {
+        rows.map { row in
+            switch row {
+            case .row(let command): return .action(command.label, enabled: !v.isRunning) { v.drawingRow(command) }
+            case .menu(let title, let inner): return .submenu(title) { drawingRows(inner, v) }
+            case .separator: return .separator
+            }
+        }
     }
 
     /// `VIEW3D_MT_snap_pie`, in its own order — not the Snap menu's: left
@@ -305,13 +324,16 @@ enum ViewportMenu: String, CaseIterable {
             rows.append(.action("Shade Flat", enabled: !busy) { v.shade(false) })
             rows.append(.separator)
         }
-        if let type, LastOperator.joinableTypes.contains(type), v.selectedCount > 1 {
+        // Blender's menu leaves Join out for hair and point clouds, which its
+        // Object ▸ Join joins.
+        if let type, LastOperator.joinableTypes.contains(type), type != "CURVES", type != "POINTCLOUD",
+           v.selectedCount > 1 {
             rows.append(.action("Join", key: "Ctrl J", enabled: !busy && v.objectRelations.canJoin) {
                 v.perform(.join())
             })
         }
         if let type, ["MESH", "CURVE", "CURVES", "SURFACE", "POINTCLOUD", "META", "FONT", "GREASEPENCIL"].contains(type) {
-            rows.append(.submenu("Convert", enabled: !busy && v.objectRelations.canConvert) {
+            rows.append(.submenu("Convert To", enabled: !busy && v.objectRelations.canConvert) {
                 LastOperator.ConvertTarget.allCases.map { target in
                     .action(target.label) { v.perform(.convert(to: target)) }
                 }
@@ -366,8 +388,12 @@ enum ViewportMenu: String, CaseIterable {
                 PrimitiveKind.allCases.map { kind in .action(kind.displayName, icon: kind.icon) { v.add(kind) } }
             },
             .submenu("Curve", icon: ObjectAddition.CurveKind.bezier.icon) {
-                ObjectAddition.CurveKind.allCases.map { kind in
-                    .action(kind.label, icon: kind.icon) { v.addObject(.curve(kind)) }
+                ObjectAddition.CurveKind.allCases.flatMap { kind -> [PopupItem] in
+                    let row = PopupItem.action(kind.label, icon: kind.icon,
+                                               enabled: !kind.growsHair || v.objectRelations.canGrowHair) {
+                        v.addObject(.curve(kind))
+                    }
+                    return kind == .emptyHair ? [.separator, row] : [row]
                 }
             },
             .action(ObjectAddition.text.label, icon: ObjectAddition.text.icon) { v.addObject(.text) },
@@ -431,14 +457,17 @@ enum ViewportMenu: String, CaseIterable {
     }
 
     /// Ctrl+P's Set Parent To: what `object.parent_set`'s invoke offers for
-    /// objects, the two rows this app runs.
+    /// objects, the rows this app runs. The one that attaches hair is drawn
+    /// with a mesh active and hair selected, as Blender draws it.
     @MainActor private static func parentSet(_ v: ViewportKeyActions) -> [PopupItem] {
         let ok = v.objectRelations.canParent && !v.isRunning
         let why = v.objectRelations.canParent ? nil : "Select the children, then the parent last"
         return [
             .action("Object", enabled: ok, note: why) { v.perform(.parent(keepTransform: false)) },
             .action("Object (Keep Transform)", enabled: ok) { v.perform(.parent(keepTransform: true)) },
-        ] + LastOperator.ArmatureParent.allCases.map { type in
+        ] + (!v.objectRelations.offersAttachCurves ? [] : [
+            .action(LastOperator.attachCurvesLabel, enabled: ok) { v.perform(.attachCurvesToSurface()) },
+        ]) + LastOperator.ArmatureParent.allCases.map { type in
             .action(type.label, enabled: ok) { v.perform(.parentArmature(type)) }
         }
     }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Blender's Shader Editor for the active object's active material: its node
 /// tree on a canvas, Blender's Add menu, links dragged between sockets, and
@@ -19,6 +20,9 @@ struct ShaderEditorView: View {
     var close: () -> Void
     /// Opens a menu over the workspace, as the 3D View's open (Shift+A).
     var openMenu: (PopupMenuModel) -> Void = { _ in }
+    /// The Geometry Node Editor: the active object's Geometry Nodes
+    /// modifier's group in place of a material's tree.
+    var geometry = false
     /// The node canvas's corner in the workspace's coordinates.
     @State private var canvasOrigin = CGPoint.zero
 
@@ -27,7 +31,13 @@ struct ShaderEditorView: View {
     @State private var menus: [NodeAddMenu] = []
     /// Blender's `space.shader_type`: the object's material, or the world.
     @State private var worldShader = false
-    @State private var menusForWorld = false
+    @State private var menusFor: ShaderEditorBpy.Kind?
+    /// What the editor shows (`space.tree_type` and `space.shader_type`).
+    private var kind: ShaderEditorBpy.Kind { geometry ? .geometry : worldShader ? .world : .object }
+    /// A group socket being renamed, and the name typed for it.
+    @State private var renaming: NodeTreeState.Interface.Item?
+    @State private var renamingGroup = false
+    @State private var typedName = ""
     /// View point = canvas point × zoom + pan.
     @State private var pan = CGPoint.zero
     @State private var zoom: CGFloat = 1
@@ -55,6 +65,8 @@ struct ShaderEditorView: View {
         case value(node: String, socket: Int, integer: Bool, from: Double, now: Double)
         /// A Color Ramp's stop dragged along its band (or its Pos field).
         case stop(node: String, index: Int, from: Double, now: Double, perPoint: Double)
+        /// A curve widget's point dragged on its node: where it is now, in the curve's values.
+        case curvePoint(node: String, curve: Int, index: Int, x: Double, y: Double, moved: Bool)
     }
 
     /// An input being edited in a popover at its row (view space).
@@ -66,16 +78,25 @@ struct ShaderEditorView: View {
         var prop: Int?
         /// A menu drawn inside one of the node's panels, by its identifier.
         var panelProp: String?
-        var id: String { "\(node)#\(socket)#\(prop ?? -1)#\(panelProp ?? "")" }
+        /// One of the node's own numbers, by its identifier.
+        var number: String?
+        var id: String { "\(node)#\(socket)#\(prop ?? -1)#\(panelProp ?? "")#\(number ?? "")" }
     }
     @State private var rowEdit: RowEdit?
     /// The panels opened on their nodes, by material, node and panel.
     @State private var openPanels: Set<String> = []
     /// Each Color Ramp's active stop, by its node's name.
     @State private var rampActive: [String: Int] = [:]
+    /// The IES Texture node a light profile is being picked for.
+    @State private var pickingIES: String?
+    /// The curve each curve node shows on its body.
+    @State private var curveChannel: [String: Int] = [:]
     /// The link a tap picked, to cut: Blender cuts one with a drawn line,
     /// which a finger has no key for.
     @State private var pickedLink: String?
+    /// Search (the Add menu's, and a link dragged to empty space): the place
+    /// and the link's loose end the chosen node takes.
+    @State private var searching: NodeSearch?
     /// What a pointer is over, or a dragged link's end would plug into: a
     /// socket (canvas space) or a link, drawn lit so a cursor shows what a
     /// press there takes hold of.
@@ -127,6 +148,20 @@ struct ShaderEditorView: View {
         .background(KeyedRefresh(key: { refreshKey }, refresh: { read() }))
         .onDisappear { ShaderEditorPointer.openAdd = nil; ShaderEditorPointer.inside = false }
         .disabled(session.isRunning)
+        .sheet(item: $searching) { target in nodeSearch(target) }
+        .alert("Rename", isPresented: Binding(get: { renaming != nil || renamingGroup },
+                                              set: { if !$0 { renaming = nil; renamingGroup = false } })) {
+            TextField("Name", text: $typedName)
+            Button("OK") {
+                if let item = renaming, let group = state?.group {
+                    send(ShaderEditorBpy.interfaceRename(item.index, to: typedName, group: group))
+                } else if renamingGroup, let group = state?.group {
+                    send(ShaderEditorBpy.geometryRename(group, to: typedName))
+                }
+                renaming = nil; renamingGroup = false
+            }
+            Button("Cancel", role: .cancel) { renaming = nil; renamingGroup = false }
+        }
         .sheet(isPresented: $showsSheet) {
             Group {
                 if let tree, let node = tree.inspector {
@@ -154,24 +189,25 @@ struct ShaderEditorView: View {
         var mode: InteractionMode
         var tick: Int
         var world: Bool
+        var geometry: Bool
     }
 
     private var refreshKey: RefreshKey {
         RefreshKey(revision: session.backendRevision, running: session.isRunning, object: scene.active?.name,
-                   mode: scene.mode, tick: tick, world: worldShader)
+                   mode: scene.mode, tick: tick, world: worldShader, geometry: geometry)
     }
 
     private func read() {
         guard let bridge, session.usesRealBlender, !session.isRunning else { return }
         guard let name = scene.active?.name ?? (worldShader ? "" : nil) else { state = nil; return }
-        if menus.isEmpty || menusForWorld != worldShader,
-           let text = bridge.capture(ShaderEditorBpy.addMenu(world: worldShader)) {
+        if menus.isEmpty || menusFor != kind,
+           let text = bridge.capture(ShaderEditorBpy.addMenu(kind: kind)) {
             menus = NodeAddMenu.parse(text)
-            menusForWorld = worldShader
+            menusFor = kind
         }
-        guard let text = bridge.capture(ShaderEditorBpy.state(object: name, world: worldShader)) else { return }
+        guard let text = bridge.capture(ShaderEditorBpy.state(object: name, kind: kind)) else { return }
         let parsed = NodeTreeState.parse(text)
-        if !worldShader, parsed?.takes != false, let listed = bridge.capture(MaterialBpy.state(object: name)) {
+        if kind == .object, parsed?.takes != false, let listed = bridge.capture(MaterialBpy.state(object: name)) {
             let now = MaterialPanelState.parse(listed)
             if now != slots { slots = now }
         } else if slots != nil {
@@ -216,6 +252,10 @@ struct ShaderEditorView: View {
             }
             .disabled(tree == nil)
             Menu("Add") {
+                Button { searching = NodeSearch() } label: {
+                    Label("Search…", systemImage: "magnifyingglass")
+                }
+                Divider()
                 ForEach(menus) { menu in addMenu(menu) }
             }
             .disabled(tree == nil || !usable || tree?.library == true)
@@ -231,12 +271,16 @@ struct ShaderEditorView: View {
             Spacer(minLength: 8)
             // Whose material this is, and a way to another object's: an
             // import or a script can leave nothing active.
-            if !worldShader {
+            if kind != .world {
                 ActiveObjectMenu(scene: scene, bridge: bridge, narrow: size.width <= 900,
-                                 prefers: Self.materialTypes)
+                                 prefers: geometry ? Self.geometryTypes : Self.materialTypes)
             }
-            shaderType
-            if worldShader { worldControls } else { materialControls }
+            if geometry {
+                geometryControls
+            } else {
+                shaderType
+                if worldShader { worldControls } else { materialControls }
+            }
             // The active node's settings: beside the tree, or a sheet where
             // the editor is narrow.
             Button { if narrow { showsSheet = true } else { showsNode.toggle() } } label: {
@@ -326,6 +370,88 @@ struct ShaderEditorView: View {
         }
     }
 
+    /// The Geometry Node Editor's header: which of the object's Geometry
+    /// Nodes modifiers, its node group (browse, rename, New), and the group's
+    /// own sockets.
+    @ViewBuilder private var geometryControls: some View {
+        if let state, let object = state.object, state.takes != false {
+            if let modifiers = state.modifiers, modifiers.count > 1 {
+                Menu {
+                    ForEach(modifiers, id: \.self) { name in
+                        Button { send(ShaderEditorBpy.geometryModifier(name, object: object)) } label: {
+                            Label { Text(verbatim: name) } icon: { Image(systemName: name == state.modifier ? "checkmark" : "") }
+                        }
+                    }
+                } label: { headerChip(narrow ? "" : (state.modifier ?? ""), icon: "wrench.adjustable") }
+                .fixedSize()
+                .accessibilityLabel("Modifier")
+            }
+            if let modifier = state.modifier {
+                Menu {
+                    ForEach(state.groups ?? [], id: \.self) { name in
+                        Button { send(ShaderEditorBpy.geometryAssign(name, modifier: modifier, object: object)) } label: {
+                            Label { Text(verbatim: name) } icon: { Image(systemName: name == state.group ? "checkmark" : "") }
+                        }
+                    }
+                    if let group = state.group {
+                        Divider()
+                        Button("Rename") { typedName = group; renamingGroup = true }
+                        Button("Unlink", role: .destructive) {
+                            send(ShaderEditorBpy.geometryAssign("", modifier: modifier, object: object))
+                        }
+                    }
+                } label: { headerChip(state.group ?? Translation.iface("Node Group"), icon: "point.3.connected.trianglepath.dotted") }
+                .fixedSize()
+                .accessibilityLabel("Node Group")
+            }
+            if let interface = state.interface, let group = state.group {
+                groupSockets(interface, group: group)
+            }
+            Button { send(ShaderEditorBpy.geometryNew(object: object)) } label: {
+                headerChip(narrow ? "" : Translation.iface("New"), icon: "plus")
+            }
+            .buttonStyle(.plain)
+            .disabled(!usable)
+            .accessibilityLabel("New")
+        }
+    }
+
+    /// The sidebar's Group tab, as a menu: the group's inputs and outputs,
+    /// each renamed, retyped or removed, and a new one added.
+    private func groupSockets(_ interface: NodeTreeState.Interface, group: String) -> some View {
+        Menu {
+            ForEach(["INPUT", "OUTPUT"], id: \.self) { side in
+                Section(Translation.iface(side == "INPUT" ? "Inputs" : "Outputs")) {
+                    ForEach(interface.items.filter { $0.inOut == side }) { item in
+                        Menu {
+                            Button("Rename") { typedName = item.name; renaming = item }
+                            Menu("Type") {
+                                ForEach(interface.types, id: \.self) { type in
+                                    Button {
+                                        send(ShaderEditorBpy.interfaceType(item.index, to: type[0], group: group))
+                                    } label: {
+                                        Label(Translation.iface(type[1]), systemImage: type[0] == item.socket ? "checkmark" : "")
+                                    }
+                                }
+                            }
+                            Button("Remove", role: .destructive) { send(ShaderEditorBpy.interfaceRemove(item.index, group: group)) }
+                        } label: { Text(verbatim: item.name) }
+                    }
+                    Menu(side == "INPUT" ? "New Input" : "New Output") {
+                        ForEach(interface.types, id: \.self) { type in
+                            Button(Translation.iface(type[1])) {
+                                send(ShaderEditorBpy.interfaceAdd(group: group, output: side == "OUTPUT", socket: type[0],
+                                                                  name: type[1] == "Geometry" ? "Geometry" : "Socket"))
+                            }
+                        }
+                    }
+                }
+            }
+        } label: { headerChip(narrow ? "" : Translation.iface("Group"), icon: "list.bullet.indent") }
+        .fixedSize()
+        .accessibilityLabel("Group Sockets")
+    }
+
     /// Blender's Shader Type menu: Object or World.
     private var shaderType: some View {
         Menu {
@@ -403,6 +529,34 @@ struct ShaderEditorView: View {
         })
     }
 
+    /// Every node of the Add menu, flat, with the menu it is in.
+    private var searchable: [(idname: String, label: String, path: String)] {
+        var found: [(String, String, String)] = []
+        func walk(_ items: [NodeAddMenu.Item], _ path: String) {
+            for item in items {
+                switch item {
+                case .node(let idname, let label): found.append((idname, Translation.iface(label), path))
+                case .menu(let inner):
+                    walk(inner.items, path.isEmpty ? Translation.iface(inner.menu) : path + " › " + Translation.iface(inner.menu))
+                case .separator: break
+                }
+            }
+        }
+        for menu in menus { walk(menu.items, Translation.iface(menu.menu)) }
+        return found.map { (idname: $0.0, label: $0.1, path: $0.2) }
+    }
+
+    private func nodeSearch(_ target: NodeSearch) -> some View {
+        NodeSearchSheet(rows: searchable, text: target.text, cancel: { searching = nil }) { idname in
+            searching = nil
+            if let node = target.node, let socket = target.socket, let place = target.place {
+                add(idname, at: place, wire: (node, socket, target.output))
+            } else {
+                add(idname)
+            }
+        }
+    }
+
     /// Shift+A: Blender's Add menu (`NODE_MT_add`) at the pointer, the node
     /// added there. False when there is no tree to add to.
     private func openAddMenu() -> Bool {
@@ -425,8 +579,23 @@ struct ShaderEditorView: View {
         return true
     }
 
-    private func add(_ idname: String, at place: CGPoint? = nil) {
+    private func add(_ idname: String, at place: CGPoint? = nil,
+                     wire: (node: String, socket: Int, output: Bool)? = nil) {
         guard let tree else { return }
+        // Into the link that is picked, as a node dropped on a link.
+        if wire == nil, let link = tree.links.first(where: { $0.id == pickedLink }),
+           let (a, b) = NodeLayout.ends(link, in: tree) {
+            pickedLink = nil
+            send(ShaderEditorBpy.add(idname, at: CGPoint(x: (a.x + b.x) / 2 - 70, y: min(a.y, b.y) - 40),
+                                     material: tree.material, editing: editing, onLink: (link.tn, link.ts)))
+            return
+        }
+        if let wire, let place {
+            // Beside the loose end: right of an output, left of an input.
+            let corner = CGPoint(x: wire.output ? place.x : place.x - 150, y: place.y - 40)
+            send(ShaderEditorBpy.add(idname, at: corner, material: tree.material, editing: editing, wire: wire))
+            return
+        }
         // In the middle of what is on screen, as a node dropped from the menu.
         let centre = place
             ?? canvasPoint(CGPoint(x: canvasWidth / 2, y: max(size.height - BTheme.Metric.headerHeight, 80) / 2))
@@ -458,7 +627,11 @@ struct ShaderEditorView: View {
                         .foregroundStyle(BTheme.title)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.bottom, 2)
-                    if node.items.isEmpty {
+                    if let curves = tree?.node(node.name)?.curves {
+                        NodeCurveEditor(curves: curves, node: node.name, material: material, editing: editing,
+                                        send: send)
+                    }
+                    if node.items.isEmpty, tree?.node(node.name)?.curves == nil {
                         Text("This node has no settings")
                             .font(BTheme.Font.ui(12))
                             .foregroundStyle(BTheme.textDim)
@@ -531,6 +704,13 @@ struct ShaderEditorView: View {
            tree.nodes[n].ramp?.stops.indices.contains(index) == true {
             tree.nodes[n].ramp?.stops[index][0] = now
         }
+        if case .curvePoint(let name, let curve, let index, let x, let y, _) = gesture,
+           let n = tree.nodes.firstIndex(where: { $0.name == name }),
+           tree.nodes[n].curves?.curves.indices.contains(curve) == true,
+           tree.nodes[n].curves?.curves[curve].points.indices.contains(index) == true {
+            tree.nodes[n].curves?.curves[curve].points[index].x = x
+            tree.nodes[n].curves?.curves[curve].points[index].y = y
+        }
         return tree
     }
 
@@ -543,14 +723,19 @@ struct ShaderEditorView: View {
         if !session.usesRealBlender {
             message("The Shader Editor shows Blender's node tree: the simulator's stand-in has none")
         } else if let state, state.object != nil, state.takes == false {
-            message("\(state.object ?? "") takes no material")
+            message(geometry ? "\(state.object ?? "") takes no Geometry Nodes modifier" : "\(state.object ?? "") takes no material")
         } else if let state, state.object != nil, state.tree == nil {
             // Blender's node editor header offers New here.
             VStack(spacing: 10) {
-                Text(worldShader ? "The scene has no world" : "The active material slot is empty")
+                Text(geometry ? (state.modifier == nil ? "The object has no Geometry Nodes modifier"
+                                                       : "The modifier has no node group")
+                     : worldShader ? "The scene has no world" : "The active material slot is empty")
                     .font(BTheme.Font.ui(13))
                     .foregroundStyle(BTheme.textDim)
-                BButton("New", icon: "plus") { if worldShader { send(ShaderEditorBpy.newWorld()) } else { newMaterial() } }
+                BButton("New", icon: "plus") {
+                    if geometry { send(ShaderEditorBpy.geometryNew(object: state.object ?? "")) }
+                    else if worldShader { send(ShaderEditorBpy.newWorld()) } else { newMaterial() }
+                }
                     .frame(width: 120)
                     .disabled(!usable)
             }
@@ -559,7 +744,7 @@ struct ShaderEditorView: View {
             ZStack(alignment: .topLeading) {
                 Canvas { context, canvasSize in
                     NodeCanvas.grid(in: &context, size: canvasSize, zoom: zoom, pan: pan)
-                    NodeCanvas.draw(tree, gesture: wire, in: &context, zoom: zoom, pan: pan, rampActive: rampActive,
+                    NodeCanvas.draw(tree, gesture: wire, in: &context, zoom: zoom, pan: pan, curveChannel: curveChannel, rampActive: rampActive,
                                     picked: pickedLink, litSocket: litSocket, litLink: litLink)
                 }
                 // Behind the canvas, so presses stay the canvas's. A mouse's wheel zooms about the pointer (up is in) and a trackpad's
@@ -626,6 +811,18 @@ struct ShaderEditorView: View {
             .popover(item: $rowEdit, attachmentAnchor: .rect(.rect(rowEdit?.rect ?? .zero))) { edit in
                 rowEditor(edit).presentationCompactAdaptation(.popover)
             }
+            .fileImporter(isPresented: Binding(get: { pickingIES != nil }, set: { if !$0 { pickingIES = nil } }),
+                          allowedContentTypes: [UTType(filenameExtension: "ies") ?? .data, .plainText, .data]) { result in
+                guard let node = pickingIES, case .success(let url) = result else { return }
+                pickingIES = nil
+                // Blender reads a copy: the picked file is only open to the app for now.
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent("bk_ies", isDirectory: true)
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let copy = folder.appendingPathComponent(url.lastPathComponent)
+                try? FileManager.default.removeItem(at: copy)
+                guard LibraryFiles.copy(LibraryFiles.resolve(url), to: copy) else { return }
+                send(ShaderEditorBpy.iesOpen(copy.path, node: node, material: tree.material, editing: editing))
+            }
         } else {
             if scene.active == nil, !worldShader {
                 // Nothing is active: the object can be picked here, or
@@ -654,6 +851,8 @@ struct ShaderEditorView: View {
                         send(ShaderEditorBpy.unlink(to: link.tn, input: link.ts, material: tree.material, editing: editing))
                         pickedLink = nil
                     }
+                    // Search, the chosen node put into this link.
+                    barButton("Add", icon: "plus", destructive: false) { searching = NodeSearch() }
                 } else {
                     barButton("Delete", icon: "trash", destructive: true) {
                         act { ShaderEditorBpy.delete($0, material: $1, editing: editing) }
@@ -670,8 +869,28 @@ struct ShaderEditorView: View {
             .background(RoundedRectangle(cornerRadius: 9).fill(Color(white: 0.13).opacity(0.96)))
             .overlay(RoundedRectangle(cornerRadius: 9).stroke(Color.white.opacity(0.12), lineWidth: 1))
             .padding(.bottom, 10)
+        } else if usable, tree.library != true, gesture == nil, !narrow {
+            // What a touch does here, as the 3D View's line says for its own.
+            HStack(spacing: 16) {
+                ForEach(Array(Self.hints.enumerated()), id: \.offset) { _, hint in
+                    HStack(spacing: 6) {
+                        Text(LocalizedStringKey(hint.0))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(BTheme.textDim)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.white.opacity(0.18), lineWidth: 1))
+                        Text(LocalizedStringKey(hint.1)).font(.system(size: 12)).foregroundStyle(BTheme.text)
+                    }
+                }
+            }
+            .lineLimit(1)
+            .padding(.bottom, 8)
+            .allowsHitTesting(false)
         }
     }
+
+    private static let hints = [("Tap", "Select"), ("Drag a socket", "Link"), ("Drop on a link", "Insert"),
+                                ("Tap a link", "Cut or Add")]
 
     private func barButton(_ label: LocalizedStringKey, icon: String, destructive: Bool,
                            _ action: @escaping () -> Void) -> some View {
@@ -824,6 +1043,9 @@ struct ShaderEditorView: View {
 
     /// The object types that take a material, listed first in the header's
     /// object menu.
+    /// The object types a Geometry Nodes modifier goes on.
+    private static let geometryTypes: Set<String> = ["MESH", "CURVE", "SURFACE", "FONT", "GREASEPENCIL", "VOLUME",
+                                                     "POINTCLOUD", "CURVES", "LATTICE"]
     private static let materialTypes: Set<String> = ["MESH", "CURVE", "SURFACE", "FONT", "META", "GREASEPENCIL",
                                                      "VOLUME", "POINTCLOUD", "CURVES"]
 
@@ -921,7 +1143,17 @@ struct ShaderEditorView: View {
 
     /// One input's row as the Material tab draws it, to type or switch.
     @ViewBuilder private func rowEditor(_ edit: RowEdit) -> some View {
-        if let id = edit.panelProp, let tree, let inspector = tree.inspector, inspector.name == edit.node {
+        if let id = edit.number, let tree, let inspector = tree.inspector, inspector.name == edit.node,
+           let item = inspector.items.first(where: { if case .input(let i) = $0 { return i.id == id } else { return false } }) {
+            VStack(alignment: .leading, spacing: 6) {
+                NodeItemsView(items: [item], node: inspector, material: tree.material, editing: editing,
+                              scene: scene, send: send)
+            }
+            .padding(12)
+            .frame(width: 280)
+            .background(BTheme.properties)
+            .preferredColorScheme(.dark)
+        } else if let id = edit.panelProp, let tree, let inspector = tree.inspector, inspector.name == edit.node {
             if let item = Self.prop(id, in: inspector.items) {
                 VStack(alignment: .leading, spacing: 6) {
                     NodeItemsView(items: [item], node: inspector, material: tree.material, editing: editing,
@@ -967,6 +1199,15 @@ struct ShaderEditorView: View {
     }
 
     // MARK: touches
+
+    struct NodeSearch: Identifiable {
+        let id = UUID()
+        var place: CGPoint?
+        var node: String?
+        var socket: Int?
+        var output = true
+        var text = ""
+    }
 
     private enum Hit {
         case output(NodeTreeState.Node, NodeTreeState.Socket)
@@ -1040,6 +1281,10 @@ struct ShaderEditorView: View {
         case .stop(let node, let index, let from, _, let perPoint):
             let now = min(max(from + Double(value.translation.width) * perPoint, 0), 1)
             gesture = .stop(node: node, index: index, from: from, now: now, perPoint: perPoint)
+        case .curvePoint(let name, let curve, let index, _, _, _):
+            guard let node = tree.node(name), let curves = node.curves else { break }
+            let v = curves.value(at: here, in: NodeLayout.curveBox(node))
+            gesture = .curvePoint(node: name, curve: curve, index: index, x: v.x, y: v.y, moved: true)
         case nil:
             break
         }
@@ -1087,6 +1332,23 @@ struct ShaderEditorView: View {
                 gesture = .wireIn(node: node.name, socket: socket.i, type: socket.type, to: p)
             }
         case .node(let node):
+            // A curve widget's point, within a finger's reach of it.
+            if let curves = node.curves, !node.hide, NodeLayout.curveBox(node).insetBy(dx: -8, dy: -8).contains(p) {
+                let box = NodeLayout.curveBox(node)
+                let shownCurve = min(curveChannel[node.name] ?? curves.first, curves.curves.count - 1)
+                var best: (Int, CGFloat)?
+                for (i, point) in curves.curves[shownCurve].points.enumerated() {
+                    let at = curves.place(point.x, point.y, in: box)
+                    let d = hypot(at.x - p.x, at.y - p.y)
+                    if d < 14 / max(zoom, 0.2), d < (best?.1 ?? .infinity) { best = (i, d) }
+                }
+                if let best {
+                    let point = curves.curves[shownCurve].points[best.0]
+                    gesture = .curvePoint(node: node.name, curve: shownCurve, index: best.0, x: point.x, y: point.y,
+                                          moved: false)
+                    return
+                }
+            }
             // A Color Ramp's stop, by its marker on the band or by Pos.
             if let ramp = node.ramp, !node.hide {
                 let parts = NodeCanvas.rampParts(node)
@@ -1150,7 +1412,17 @@ struct ShaderEditorView: View {
                 guard !node.hide, p.y > box.minY + NodeLayout.header else { return }
                 let k = row(at: p, of: node)
                 let buttons = node.shownButtons
-                if let row = freeRow(at: p, of: node) {
+                if let curves = node.curves, let channel = NodeLayout.curveChannels(node).first(where: { $0.box.contains(p) }) {
+                    // The curve widget's channel buttons.
+                    _ = curves
+                    curveChannel[node.name] = channel.curve
+                } else if let curves = node.curves, NodeLayout.curveBox(node).contains(p) {
+                    // A tap on the curve's ground: a point there, as Ctrl-click adds one in Blender.
+                    let v = curves.value(at: p, in: NodeLayout.curveBox(node))
+                    let shownCurve = min(curveChannel[node.name] ?? curves.first, curves.curves.count - 1)
+                    send(ShaderEditorBpy.curveAdd(curve: shownCurve, x: v.x, y: v.y, node: node.name, material: material,
+                                                  editing: editing))
+                } else if let row = freeRow(at: p, of: node) {
                     if row.socket.type == "BOOLEAN", let on = row.socket.value?.bool {
                         send(MaterialBpy.setInput(input(row.socket), bool: !on, node: node.name, material: material,
                                                   editing: editing))
@@ -1162,8 +1434,14 @@ struct ShaderEditorView: View {
                     if button.kind == "bool" {
                         send(ShaderEditorBpy.setBool(button, to: button.on != true, node: node.name, material: material,
                                                      editing: editing))
+                    } else if button.kind == "number" {
+                        rowEdit = RowEdit(node: node.name, socket: -1, rect: viewRect(NodeLayout.rowBox(node, k)),
+                                          number: button.id)
+                    } else if button.kind == "file" {
+                        pickingIES = node.name
                     } else {
-                        let place = buttons.prefix(k - node.outs.count).filter { $0.kind != "bool" }.count
+                        let place = buttons.prefix(k - node.outs.count)
+                            .filter { $0.kind != "bool" && $0.kind != "number" && $0.kind != "file" }.count
                         rowEdit = RowEdit(node: node.name, socket: -1, rect: viewRect(NodeLayout.rowBox(node, k)), prop: place)
                     }
                 } else if let header = NodeLayout.panelHeaders(node).first(where: { $0.row == k }) {
@@ -1195,6 +1473,22 @@ struct ShaderEditorView: View {
                 return (name, CGPoint(x: node.x + by.width, y: -node.y + by.height))
             }
             send(ShaderEditorBpy.move(places, material: material, editing: editing))
+            // One node with no links, dropped on a link: put into it, as in Blender.
+            if names.count == 1, let node = tree.node(tapped),
+               !held.links.contains(where: { $0.fn == tapped || $0.tn == tapped }) {
+                let box = NodeLayout.frame(node)
+                var found: NodeTreeState.Link?
+                search: for j in 0...6 {
+                    for i in 0...6 {
+                        let q = CGPoint(x: box.minX + box.width * Double(i) / 6, y: box.minY + box.height * Double(j) / 6)
+                        if let link = link(at: q, in: held) { found = link; break search }
+                    }
+                }
+                if let found {
+                    send(ShaderEditorBpy.insertOnLink(tapped, to: found.tn, input: found.ts, material: material,
+                                                      editing: editing))
+                }
+            }
         case .wireOut(let node, let socket, _, _):
             if case .input(let target, let input) = hit(p, in: tree), target.name != node {
                 if let cutting, cutting.node == target.name, cutting.socket == input.i { return }
@@ -1205,11 +1499,16 @@ struct ShaderEditorView: View {
                                           material: material, editing: editing))
             } else if let cutting {
                 send(ShaderEditorBpy.unlink(to: cutting.node, input: cutting.socket, material: material, editing: editing))
+            } else if moved, hit(p, in: tree) == nil, usable, tree.library != true {
+                // A link dragged to empty space: Blender's search, the chosen node linked.
+                searching = NodeSearch(place: p, node: node, socket: socket, output: true)
             }
         case .wireIn(let node, let socket, _, _):
             if case .output(let source, let output) = hit(p, in: tree), source.name != node {
                 send(ShaderEditorBpy.link(from: source.name, output: output.i, to: node, input: socket,
                                           material: material, editing: editing))
+            } else if moved, cutting == nil, hit(p, in: tree) == nil, usable, tree.library != true {
+                searching = NodeSearch(place: p, node: node, socket: socket, output: false)
             }
         case .value(let name, let socket, _, let from, let now):
             guard let node = tree.node(name), let s = node.ins.first(where: { $0.i == socket }) else { return }
@@ -1219,6 +1518,12 @@ struct ShaderEditorView: View {
             } else if now != from {
                 send(MaterialBpy.setInput(input(s), number: now, node: name, material: material, editing: editing))
             }
+        case .curvePoint(let name, let curve, let index, let x, let y, let dragged):
+            guard let node = tree.node(name) else { return }
+            if !node.select { send(ShaderEditorBpy.select([name], extend: false, material: material)) }
+            guard dragged else { return }
+            send(ShaderEditorBpy.curveMove(index, curve: curve, x: x, y: y, node: name, material: material,
+                                           editing: editing))
         case .stop(let name, let index, let from, let now, _):
             guard let node = tree.node(name), let ramp = node.ramp else { return }
             if !node.select { send(ShaderEditorBpy.select([name], extend: false, material: material)) }
@@ -1275,6 +1580,16 @@ struct ShaderEditorView: View {
             case "move" where arguments.count == 3:
                 send(ShaderEditorBpy.move([(arguments[0], CGPoint(x: Double(arguments[1]) ?? 0, y: Double(arguments[2]) ?? 0))],
                                           material: tree.material, editing: editing))
+            // `wire:<idname>;<node>;<output>`: a link dragged from an output to empty space, that node chosen.
+            case "wire" where arguments.count == 3:
+                add(arguments[0], at: CGPoint(x: 400, y: 200), wire: (arguments[1], Int(arguments[2]) ?? 0, true))
+            // `search:<text>`: the Add menu's Search, with that typed.
+            case "search":
+                searching = NodeSearch(text: arguments.first ?? "")
+            // `drop:<node>;<to>;<input>`: a node dropped on the link into that input.
+            case "drop" where arguments.count == 3:
+                send(ShaderEditorBpy.insertOnLink(arguments[0], to: arguments[1], input: Int(arguments[2]) ?? 0,
+                                                  material: tree.material, editing: editing))
             case "duplicate": act { ShaderEditorBpy.duplicate($0, material: $1, editing: editing) }
             case "mute": act { ShaderEditorBpy.mute($0, material: $1, editing: editing) }
             case "collapse": act { ShaderEditorBpy.collapse($0, material: $1, editing: editing) }
@@ -1297,6 +1612,28 @@ struct ShaderEditorView: View {
                 if let button = tree.node(arguments[0])?.shownButtons.first(where: { $0.id == arguments[1] }) {
                     send(ShaderEditorBpy.setBool(button, to: button.on != true, node: arguments[0], material: tree.material,
                                                  editing: editing))
+                }
+            // `ies:<node>;<path>`: what the file picker sends once a file is picked.
+            case "ies" where arguments.count >= 2:
+                send(ShaderEditorBpy.iesOpen(arguments[1], node: arguments[0], material: tree.material, editing: editing))
+            // `curve:<node>;add|move|remove|handle|reset;<curve>;…`: the curve widget's edits.
+            case "curve" where arguments.count >= 3:
+                guard let node = tree.node(arguments[0]), let c = Int(arguments[2]) else { break }
+                func n(_ k: Int) -> Double { arguments.count > k ? Double(arguments[k]) ?? 0 : 0 }
+                let m = tree.material
+                switch arguments[1] {
+                case "add": send(ShaderEditorBpy.curveAdd(curve: c, x: n(3), y: n(4), node: node.name, material: m, editing: editing))
+                case "move": send(ShaderEditorBpy.curveMove(Int(n(3)), curve: c, x: n(4), y: n(5), node: node.name, material: m, editing: editing))
+                case "remove": send(ShaderEditorBpy.curveRemove(Int(n(3)), curve: c, node: node.name, material: m, editing: editing))
+                case "handle": send(ShaderEditorBpy.curveHandle(Int(n(3)), curve: c, to: arguments.count > 4 ? arguments[4] : "VECTOR", node: node.name, material: m, editing: editing))
+                case "reset": send(ShaderEditorBpy.curveReset(curve: c, node: node.name, material: m, editing: editing))
+                default: break
+                }
+                read()
+                if let now = self.tree?.node(arguments[0])?.curves, now.curves.indices.contains(c) {
+                    let k = now.curves[c]
+                    print("[bk] node-ops curve \(c): " + k.points.map { String(format: "(%.2f %.2f %@)", $0.x, $0.y, $0.handle) }.joined(separator: " ")
+                          + String(format: "; mid %.3f", k.samples[k.samples.count / 2]))
                 }
             // `ramp:<node>;add|remove|flip|move;<position>`: the Color Ramp's tools on its active stop.
             case "ramp" where arguments.count >= 2:
@@ -1455,7 +1792,8 @@ enum NodeCanvas {
     }
 
     static func draw(_ tree: NodeTreeState.Tree, gesture wire: Wire?, in context: inout GraphicsContext,
-                     zoom: CGFloat, pan: CGPoint, rampActive: [String: Int] = [:], picked: String? = nil,
+                     zoom: CGFloat, pan: CGPoint, curveChannel: [String: Int] = [:], rampActive: [String: Int] = [:],
+                     picked: String? = nil,
                      litSocket: CGPoint? = nil, litLink: String? = nil) {
         var c = context
         c.translateBy(x: pan.x, y: pan.y)
@@ -1481,7 +1819,8 @@ enum NodeCanvas {
             curve(from: a, to: b, colour: colour(rgb, link.muted ? 0.35 : 1), in: &c)
         }
         for node in tree.nodes where !node.isFrame {
-            draw(node, active: node.name == tree.active, stop: rampActive[node.name] ?? 0, in: &c)
+            draw(node, active: node.name == tree.active, stop: rampActive[node.name] ?? 0,
+                 channel: curveChannel[node.name], in: &c)
         }
         if let wire {
             curve(from: wire.from, to: wire.to, colour: colour(NodeLayout.socketRGB(wire.type)), in: &c)
@@ -1535,6 +1874,58 @@ enum NodeCanvas {
     struct RampParts {
         var add: CGRect, remove: CGRect, menu: CGRect, mode: CGRect, interp: CGRect
         var band: CGRect, index: CGRect, pos: CGRect, colour: CGRect
+    }
+
+    private static func curveTint(_ label: String) -> Color {
+        switch label {
+        case "R", "X": return Color(red: 0.95, green: 0.35, blue: 0.35)
+        case "G", "Y": return Color(red: 0.45, green: 0.85, blue: 0.4)
+        case "B", "Z": return Color(red: 0.4, green: 0.6, blue: 1.0)
+        default: return Color(white: 0.92)
+        }
+    }
+
+    /// A curve node's widget on its body: the channel buttons, then the
+    /// shown curve over its grid with its points.
+    private static func curveWidget(_ curves: NodeTreeState.Curves, of node: NodeTreeState.Node, shown: Int,
+                                    in c: inout GraphicsContext) {
+        for channel in NodeLayout.curveChannels(node) {
+            let label = curves.labels[channel.curve]
+            c.fill(Path(roundedRect: channel.box, cornerRadius: 3),
+                   with: .color(channel.curve == shown ? Color(red: 0.28, green: 0.45, blue: 0.70) : widget))
+            c.draw(text(label, size: 11.5), at: CGPoint(x: channel.box.midX, y: channel.box.midY))
+        }
+        let box = NodeLayout.curveBox(node)
+        c.fill(Path(roundedRect: box, cornerRadius: 3), with: .color(Color(white: 0.10)))
+        var grid = Path()
+        for k in 1..<4 {
+            let t = CGFloat(k) / 4
+            grid.move(to: CGPoint(x: box.minX + t * box.width, y: box.minY))
+            grid.addLine(to: CGPoint(x: box.minX + t * box.width, y: box.maxY))
+            grid.move(to: CGPoint(x: box.minX, y: box.minY + t * box.height))
+            grid.addLine(to: CGPoint(x: box.maxX, y: box.minY + t * box.height))
+        }
+        c.stroke(grid, with: .color(Color.white.opacity(0.08)), lineWidth: 0.6)
+        let curve = curves.curves[shown]
+        let lo = curves.clip.count == 4 ? curves.clip[0] : 0, hi = curves.clip.count == 4 ? curves.clip[2] : 1
+        if curve.samples.count > 1 {
+            var line = Path()
+            for (i, y) in curve.samples.enumerated() {
+                let x = lo + (hi - lo) * Double(i) / Double(curve.samples.count - 1)
+                let at = curves.place(x, y, in: box)
+                if i == 0 { line.move(to: at) } else { line.addLine(to: at) }
+            }
+            var inner = c
+            inner.clip(to: Path(box))
+            inner.stroke(line, with: .color(curveTint(curves.labels.indices.contains(shown) ? curves.labels[shown] : "")),
+                         lineWidth: 1.2)
+        }
+        for point in curve.points {
+            let at = curves.place(point.x, point.y, in: box)
+            let dot = CGRect(x: at.x - 3, y: at.y - 3, width: 6, height: 6)
+            c.fill(Path(ellipseIn: dot), with: .color(.black))
+            c.stroke(Path(ellipseIn: dot), with: .color(.white), lineWidth: 1)
+        }
     }
 
     static func rampParts(_ node: NodeTreeState.Node) -> RampParts {
@@ -1706,6 +2097,20 @@ enum NodeCanvas {
                            with: .color(blue))
             }
         }
+        if !socket.linked, let held = socket.value?.text,
+           ["MENU", "STRING", "OBJECT", "COLLECTION", "MATERIAL", "IMAGE"].contains(socket.type) {
+            // A menu, a name or a data-block: one field holding it, as
+            // Blender draws these (the socket's name where it is empty).
+            let shape = Path(roundedRect: CGRect(x: box.minX + 9, y: y - 10, width: box.width - 18, height: 20), cornerRadius: 4)
+            c.fill(shape, with: .color(widget))
+            var inner = c
+            inner.clip(to: shape)
+            inner.draw(text(held.isEmpty ? label : (socket.type == "MENU" ? Translation.iface(held) : held),
+                            size: 11.5, dim: held.isEmpty),
+                       at: CGPoint(x: box.minX + 15, y: y), anchor: .leading)
+            dot(NodeLayout.dot(node, row: row), type: socket.type, linked: socket.linked, in: &c)
+            return
+        }
         if socket.type == "BOOLEAN", !socket.linked, let on = socket.value?.bool {
             checkbox(at: CGPoint(x: box.minX + 19, y: y), on: on, in: &c)
             c.draw(text(label), at: CGPoint(x: box.minX + 32, y: y), anchor: .leading)
@@ -1735,7 +2140,8 @@ enum NodeCanvas {
         dot(NodeLayout.dot(node, row: row), type: socket.type, linked: socket.linked, in: &c)
     }
 
-    private static func draw(_ node: NodeTreeState.Node, active: Bool, stop: Int, in c: inout GraphicsContext) {
+    private static func draw(_ node: NodeTreeState.Node, active: Bool, stop: Int, channel: Int? = nil,
+                             in c: inout GraphicsContext) {
         let box = NodeLayout.frame(node)
         let body = Path(roundedRect: box, cornerRadius: 5)
         c.fill(body, with: .color(Color(white: 0.19).opacity(node.mute ? 0.55 : 0.97)))
@@ -1769,8 +2175,15 @@ enum NodeCanvas {
             if button.kind == "bool" {
                 checkbox(at: CGPoint(x: field.minX + 8, y: field.midY), on: button.on == true, in: &c)
                 c.draw(text(Translation.iface(button.label)), at: CGPoint(x: field.minX + 21, y: field.midY), anchor: .leading)
+            } else if button.kind == "number" {
+                c.fill(Path(roundedRect: field, cornerRadius: 3), with: .color(widget))
+                c.draw(text(Translation.iface(button.label), size: 11.5), at: CGPoint(x: field.minX + 6, y: field.midY),
+                       anchor: .leading)
+                c.draw(text(button.shown ?? "", size: 11.5), at: CGPoint(x: field.maxX - 6, y: field.midY),
+                       anchor: .trailing)
             } else {
-                dropdown(button.kind == "image" ? button.label : Translation.iface(button.label), in: field, in: &c)
+                dropdown(button.kind == "image" || button.kind == "file" ? button.label : Translation.iface(button.label),
+                         in: field, in: &c)
             }
             row += 1
         }
@@ -1785,6 +2198,9 @@ enum NodeCanvas {
             row += 1
         }
         if let band = node.ramp { ramp(band, of: node, active: stop, in: &c) }
+        if let curves = node.curves, !curves.curves.isEmpty {
+            curveWidget(curves, of: node, shown: min(channel ?? curves.first, curves.curves.count - 1), in: &c)
+        }
         for entry in NodeLayout.inputRows(node) { input(entry.socket, of: node, row: entry.row, in: &c) }
         // A panel's row opens and closes it, as on Blender's node; closed, a
         // link into it ends at its row.
@@ -1855,4 +2271,42 @@ private struct NodeColourWell: View {
     static var location: CGPoint?
     /// The open editor's Add menu; false when it has nothing to add to.
     static var openAdd: (() -> Bool)?
+}
+
+
+/// The Add menu's Search: every node of the menu, narrowed as it is typed.
+private struct NodeSearchSheet: View {
+    let rows: [(idname: String, label: String, path: String)]
+    @State var text: String
+    let cancel: () -> Void
+    let pick: (String) -> Void
+
+    private var found: [(idname: String, label: String, path: String)] {
+        let words = text.lowercased().split(separator: " ")
+        guard !words.isEmpty else { return rows }
+        // A node whose own name has the words comes before one whose menu has them.
+        let named = rows.filter { row in words.allSatisfy { row.label.lowercased().contains($0) } }
+        let filed = rows.filter { row in
+            !words.allSatisfy { row.label.lowercased().contains($0) }
+                && words.allSatisfy { (row.label + " " + row.path).lowercased().contains($0) }
+        }
+        return named + filed
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(Array(found.enumerated()), id: \.offset) { _, row in
+                Button { pick(row.idname) } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.label).foregroundStyle(BTheme.text)
+                        Text(row.path).font(.caption).foregroundStyle(BTheme.textDim)
+                    }
+                }
+            }
+            .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+            .navigationTitle("Add")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) } }
+        }
+    }
 }

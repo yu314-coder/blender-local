@@ -199,7 +199,7 @@ extension BpyBridge {
     @discardableResult
     public func setOrigin(_ choice: Bpy.OriginChoice) -> Outcome {
         run(Bpy.originSet(choice.type, center: choice.center),
-            undo: Bpy.originReach.undoName, setup: Bpy.originReach.guardPython)
+            undo: Bpy.originReach.undoName, setup: Bpy.originGuard(choice))
     }
 
     /// Object ▸ Apply, Blender's Ctrl+A menu.

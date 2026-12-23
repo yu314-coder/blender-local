@@ -25,3 +25,27 @@ struct OutlinerObjectData: View {
         }
     }
 }
+
+/// What the Outliner nests under an object made of strands rather than of
+/// faces, hair or a drawing: its data-block, what that holds in the words of
+/// Blender's status bar, and the materials of its slots.
+struct OutlinerStrandData {
+    let icon: String, name: String, counts: String
+    let materials: [String]
+
+    /// Nil for every other object, whose data is its mesh.
+    init?(_ object: BKObject) {
+        if object.isHairCurves, let hair = object.hairInfo {
+            name = hair.data.isEmpty ? object.name : hair.data
+            counts = "\(hair.strands) curves, \(hair.points) points"
+            materials = object.materialLooks.compactMap(\.material)
+        } else if let drawing = object.greasePencilInfo {
+            name = object.name
+            counts = "\(drawing.layers.count) layers, \(drawing.strokeCount) strokes, \(drawing.pointCount) points"
+            materials = drawing.materials.compactMap { $0?.name }
+        } else {
+            return nil
+        }
+        icon = object.outlinerIcon
+    }
+}

@@ -402,9 +402,9 @@ struct SidebarN: View {
         BPanel("View") {
             readout("Focal Length", String(format: "%.0f mm", 18 / tan(camera.fovY / 2)))
             BNumberField("Distance", value: Binding(get: { camera.distance },
-                                                    set: { camera.distance = max(0.4, $0) }),
-                         step: 0.05)
-            readout("Clip Start", String(format: "%.3f m", camera.near))
+                                                    set: { camera.distance = ViewportCamera.clampedDistance($0) }),
+                         step: min(0.05, camera.distance * 0.02), unit: .fine)
+            readout("Clip Start", String(format: camera.near < 0.01 ? "%.4f m" : "%.3f m", camera.near))
             readout("End", String(format: "%.0f m", camera.far))
             readout("Projection", camera.isOrthographic ? "Orthographic" : "Perspective")
             BButton("Frame All", icon: "viewfinder") {

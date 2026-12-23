@@ -98,6 +98,8 @@ public extension LastOperator {
                                'objects, and no other object is selected.')
         """
         op.refusal = "Link/Transfer Data: Blender found nothing selected to copy onto."
+        // It passes over an object the row cannot copy to, FINISHED.
+        op.beforehand = "import _blenderkit_objectops\n_blenderkit_objectops.link_data(@arg:type@)"
         return op
     }
 

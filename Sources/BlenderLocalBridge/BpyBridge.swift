@@ -145,6 +145,8 @@ public final class BpyBridge {
     /// Where the undo history stands. Anything that moves it — a new step, an
     /// undo, a redo, a script — changes this, and an adjustable operator is
     /// only adjustable while it has not moved.
+    var historyMarkForRendered: String { historyMark }
+
     private var historyMark: String {
         if session.usesRealBlender { return "r\(session.backendRevision)" }
         guard let undo else { return "" }
@@ -830,12 +832,18 @@ public final class BpyBridge {
     public enum BrushStroke: Equatable, Sendable {
         case sculpt
         case paint(InteractionMode)
+        /// A Grease Pencil object's Sculpt Mode (`_blenderkit_gpsculpt`).
+        case gpSculpt
+        /// A Curves (hair) object's Sculpt Mode (`_blenderkit_curvesculpt`).
+        case curvesSculpt
 
         /// What a failure is reported under before Blender names the step.
         public var name: String {
             switch self {
             case .sculpt:          return SculptBpy.strokeName
             case .paint(let mode): return PaintModeBpy.strokeName(mode)
+            case .gpSculpt:        return GreasePencilSculptBpy.strokeName
+            case .curvesSculpt:    return CurvesSculptBpy.strokeName
             }
         }
 
@@ -843,6 +851,8 @@ public final class BpyBridge {
             switch self {
             case .sculpt: return "_blenderkit_sculpt"
             case .paint:  return "_blenderkit_vwpaint"
+            case .gpSculpt: return "_blenderkit_gpsculpt"
+            case .curvesSculpt: return "_blenderkit_curvesculpt"
             }
         }
     }
@@ -882,7 +892,13 @@ public final class BpyBridge {
                                      viewHeight: viewHeight, mode: mode)
         case .paint:
             python = PaintModeBpy.begin(object: object, camera: camera, viewWidth: viewWidth,
-                                        viewHeight: viewHeight, invert: mode == .invert)
+                                        viewHeight: viewHeight, mode: mode)
+        case .gpSculpt:
+            python = GreasePencilSculptBpy.begin(object: object, camera: camera, viewWidth: viewWidth,
+                                                 viewHeight: viewHeight, mode: mode)
+        case .curvesSculpt:
+            python = CurvesSculptBpy.begin(object: object, camera: camera, viewWidth: viewWidth,
+                                           viewHeight: viewHeight, mode: mode)
         }
         guard let text = sculptCapture(python, failing: kind.name),
               let start = SculptJSON.last(SculptStrokeStart.self, in: text)
@@ -896,7 +912,13 @@ public final class BpyBridge {
     /// the stroke should end.
     public func sculptChunk(_ points: [SculptPoint]) -> SculptChunkResult? {
         guard sculptStrokeActive, !points.isEmpty else { return nil }
-        let python = strokeKind == .sculpt ? SculptBpy.chunk(points) : PaintModeBpy.chunk(points)
+        let python: String
+        switch strokeKind {
+        case .sculpt:       python = SculptBpy.chunk(points)
+        case .paint:        python = PaintModeBpy.chunk(points)
+        case .gpSculpt:     python = GreasePencilSculptBpy.chunk(points)
+        case .curvesSculpt: python = CurvesSculptBpy.chunk(points)
+        }
         guard let text = sculptCapture(python, failing: strokeKind.name) else { return nil }
         return SculptJSON.last(SculptChunkResult.self, in: text)
     }
@@ -918,8 +940,13 @@ public final class BpyBridge {
         let label = label ?? strokeKind.name
         // Open until Blender has ended it, and closed before the history
         // records it: the record is a push the open stroke would refuse.
-        let python = strokeKind == .sculpt ? SculptBpy.end
-            : (afterRefusal ? PaintModeBpy.cancel : PaintModeBpy.end)
+        let python: String
+        switch strokeKind {
+        case .sculpt:       python = SculptBpy.end
+        case .paint:        python = afterRefusal ? PaintModeBpy.cancel : PaintModeBpy.end
+        case .gpSculpt:     python = GreasePencilSculptBpy.end
+        case .curvesSculpt: python = CurvesSculptBpy.end
+        }
         let text = sculptCapture(python, failing: label)
         sculptStrokeActive = false
         guard let text, let end = SculptJSON.last(SculptStrokeEnd.self, in: text) else { return nil }
@@ -978,6 +1005,20 @@ public final class BpyBridge {
     public func sculptState() -> SculptState? {
         guard session.usesRealBlender, let text = capture(SculptBpy.stateQuery) else { return nil }
         return SculptState.parse(text)
+    }
+
+    /// A Curves (hair) object's Sculpt Mode settings, read without a
+    /// mirroring pass.
+    public func curvesSculptState() -> CurvesSculptState? {
+        guard session.usesRealBlender, let text = capture(CurvesSculptBpy.stateQuery) else { return nil }
+        return SculptJSON.last(CurvesSculptState.self, in: text)
+    }
+
+    /// A Grease Pencil object's Sculpt Mode settings, read without a
+    /// mirroring pass.
+    public func greasePencilSculptState() -> GPSculptState? {
+        guard session.usesRealBlender, let text = capture(GreasePencilSculptBpy.stateQuery) else { return nil }
+        return SculptJSON.last(GPSculptState.self, in: text)
     }
 
     /// Draw Mode's settings and brush (`_blenderkit_gpencil.state`), read
@@ -1138,7 +1179,9 @@ public enum Bpy {
     ///
     /// Edit Mode is a curve's and a lattice's too: Blender edits them by their
     /// control points, which the 3D View draws and moves
-    /// (ControlPoints.swift). The sculpt and paint modes stay a mesh's.
+    /// (ControlPoints.swift), and a Grease Pencil object's, by its strokes'
+    /// points. The sculpt and paint modes stay a mesh's; a Grease Pencil
+    /// object's Sculpt Mode is its own (`GreasePencilSculptBpy`).
     /// Pose Mode, an armature's: its bones selected and moved as its pose.
     public static let poseMode = """
     _bk_o = bpy.context.view_layer.objects.active
@@ -1181,8 +1224,11 @@ public enum Bpy {
             raise RuntimeError(_bk_o.name + "'s text is typed into its Body Text field (Tab, or Properties ▸ "
                                "Data), which writes Blender's body; Blender's own Edit Mode on a text keeps "
                                "what is typed where it cannot be read back.")
-        if _bk_o.type not in ('MESH', 'CURVE', 'LATTICE', 'ARMATURE'):
-            raise RuntimeError(\(quote(what)) + " works on meshes, curves, lattices and armatures here, and " + _bk_o.name + " is "
+        if _bk_o.type == 'CURVES':
+            raise RuntimeError(_bk_o.name + " is a hair curves object, and hair is edited in its Sculpt Mode here. "
+                               "Choose Sculpt Mode instead.")
+        if _bk_o.type not in ('MESH', 'CURVE', 'LATTICE', 'ARMATURE', 'GREASEPENCIL'):
+            raise RuntimeError(\(quote(what)) + " works on meshes, curves, lattices, armatures and Grease Pencil objects here, and " + _bk_o.name + " is "
                                + {'LIGHT': 'a light', 'CAMERA': 'a camera', 'EMPTY': 'an empty',
                                   'SURFACE': 'a surface', 'FONT': 'a text object',
                                   'META': 'a metaball', 'VOLUME': 'a volume',
@@ -1210,7 +1256,7 @@ public enum Bpy {
                                   'ARMATURE': 'an armature', 'LATTICE': 'a lattice',
                                   'META': 'a metaball', 'VOLUME': 'a volume', 'SPEAKER': 'a speaker',
                                   'POINTCLOUD': 'a point cloud', 'LIGHT_PROBE': 'a light probe',
-                                  'GPENCIL': 'a grease pencil object',
+                                  'CURVES': 'a hair curves object', 'GPENCIL': 'a grease pencil object',
                                   'GREASEPENCIL': 'a grease pencil object',
                                   }.get(_bk_o.type, 'a ' + _bk_o.type.lower())
                                + ". Select a mesh first.")
@@ -2194,7 +2240,8 @@ public enum Bpy {
     public static func modifierVisibility(_ m: Modifier) -> [String] {
         func py(_ b: Bool) -> String { b ? "True" : "False" }
         return [setModifierProperty(m.name, "show_viewport", py(m.showInViewport)),
-                setModifierProperty(m.name, "show_render", py(m.showInRender))]
+                setModifierProperty(m.name, "show_render", py(m.showInRender)),
+                setModifierProperty(m.name, "show_in_editmode", py(m.showInEditMode))]
     }
 
     /// What a modifier row sends to change `current` — the modifier as the
@@ -2537,6 +2584,17 @@ public enum Bpy {
     /// (`pricedLoad`).
     public static let newScene = pricedLoad("bpy.ops.wm.read_homefile(load_ui=False)",
                                             words: "File ▸ New's startup file")
+
+    /// Defaults ▸ Load Factory Settings: Blender's own startup scene,
+    /// whatever Save Startup File kept.
+    public static let factoryScene = pricedLoad("bpy.ops.wm.read_homefile(load_ui=False, use_factory_startup=True)",
+                                                words: "Load Factory Settings")
+
+    /// File ▸ New ▸ General once Save Startup File has kept one.
+    public static func newScene(startup: URL) -> String {
+        pricedLoad("bpy.ops.wm.read_homefile(filepath=\(pyString(startup.path)), load_ui=False)",
+                   words: "File ▸ New's startup file")
+    }
 
     /// File ▸ New ▸ 2D Animation and Storyboarding: Blender's own application
     /// templates (`bl_app_templates_system`), built into Blender.

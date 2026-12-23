@@ -70,6 +70,8 @@ enum PropertiesTab: String, CaseIterable, Identifiable {
         // Render, Output and World since November 9 (RenderPropertiesTabs.swift).
         case .render, .output, .scene, .world,
              .object, .modifiers, .constraints, .data, .bone, .boneConstraints, .material: return true
+        // Physics since 1.4.2: Blender's simulations (PhysicsPanel.swift).
+        case .physics: return true
         default: return false
         }
     }

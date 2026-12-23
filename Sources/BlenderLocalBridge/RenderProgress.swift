@@ -36,11 +36,20 @@ public enum RenderingWorkspaceProgress {
     /// sent to the GPU — as sampling time: in the app it said 57:42 after
     /// the first of 1024 samples and 0:48 at the 128th, with 6.6 s of
     /// sampling actually left (M4, November 15).
-    public static func estimate(done: Int, total: Int, start: (done: Int, at: Date), now: Date) -> String? {
-        let elapsed = now.timeIntervalSince(start.at)
+    ///
+    /// `reached` is when the count became `done`. Cycles reports a batch of
+    /// samples every two or three seconds; with the rate taken up to `now`
+    /// the time left climbed between two reports ("0:26 left" to "0:51 left"
+    /// on sample 23, then "0:24" on sample 48: Mac, 2026-12-18). So the rate
+    /// is the one at `reached`, and the time since comes off what is left.
+    public static func estimate(done: Int, total: Int, start: (done: Int, at: Date), now: Date,
+                                reached: Date? = nil) -> String? {
+        let reached = min(reached ?? now, now)
+        let elapsed = reached.timeIntervalSince(start.at)
         let made = done - start.done
         guard elapsed >= 1, made > 0, total > done else { return total == done && made > 0 ? "0:00" : nil }
-        let left = Int((Double(total - done) * elapsed / Double(made)).rounded(.up))
+        let whole = Double(total - done) * elapsed / Double(made)
+        let left = Int(max(whole - now.timeIntervalSince(reached), 0).rounded(.up))
         return left >= 3600 ? String(format: "%d:%02d:%02d", left / 3600, left / 60 % 60, left % 60)
                             : String(format: "%d:%02d", left / 60, left % 60)
     }
@@ -64,9 +73,10 @@ public enum RenderingWorkspaceProgress {
     /// said 2:58 left at 6 s and 2:02 at 10 s, and the render finished at
     /// 27 s on sample 2176. On an iPad it read 6:23 at sample 48.
     public static func adaptiveEstimate(done: Int, total: Int, minSamples: Int,
-                                        recent: (done: Int, at: Date), now: Date) -> String? {
+                                        recent: (done: Int, at: Date), now: Date,
+                                        reached: Date? = nil) -> String? {
         guard done >= minSamples, recent.done >= minSamples else { return nil }
-        return estimate(done: done, total: total, start: recent, now: now).map { "under " + $0 }
+        return estimate(done: done, total: total, start: recent, now: now, reached: reached).map { "under " + $0 }
     }
 
     /// The time a whole animation still needs, from how far it is (`fraction`
@@ -110,6 +120,34 @@ public enum RenderingWorkspaceProgress {
             return (done, total)
         }
         return nil
+    }
+
+    /// "Rendered 1/2 Tiles" from Cycles, which renders a picture wider or
+    /// taller than its tile size (2048) one tile after another, each with
+    /// all its samples: `done` tiles finished of `total`. nil for one tile.
+    public static func tiles(in line: String) -> (done: Int, total: Int)? {
+        guard let regex = try? NSRegularExpression(pattern: #"Rendered\s+(\d+)\s*/\s*(\d+)\s+Tiles"#),
+              let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+              let first = Range(match.range(at: 1), in: line),
+              let second = Range(match.range(at: 2), in: line),
+              let done = Int(line[first]), let total = Int(line[second]), total > 1, done >= 0
+        else { return nil }
+        return (min(done, total), total)
+    }
+
+    /// The share of the picture each Cycles tile holds, in the order it
+    /// renders them (row after row): 3840 × 2160 is four tiles, two of them
+    /// 112 pixels tall, and counted as equals the time left read 2:07 with
+    /// twelve seconds to go. nil when the count is not that grid's.
+    public static func tileShares(width: Int, height: Int, count: Int, tileSize: Int = 2048) -> [Double]? {
+        guard width > 0, height > 0, tileSize > 0 else { return nil }
+        func cuts(_ length: Int) -> [Int] {
+            stride(from: 0, to: length, by: tileSize).map { min(tileSize, length - $0) }
+        }
+        let columns = cuts(width), rows = cuts(height)
+        guard columns.count * rows.count == count else { return nil }
+        let whole = Double(width) * Double(height)
+        return rows.flatMap { row in columns.map { Double($0) * Double(row) / whole } }
     }
 
     /// Cycles' own estimate, as "3:15" rather than "03:15.18".

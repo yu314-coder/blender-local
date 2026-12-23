@@ -207,6 +207,13 @@ public enum FeatureTest {
             Entry("gpencil.draw", "Grease Pencil", "Draw Mode: a Brush stroke (Pencil)", .run(.continuous)),
             Entry("gpencil.erase", "Grease Pencil", "Draw Mode: Erase, a Stroke swipe", .run(.continuous)),
             Entry("mode.object_from_draw", "Grease Pencil", "Object Mode from Draw Mode", .run(.command)),
+            Entry("add.empty_hair", "Hair", "Add ▸ Curve ▸ Empty Hair", .run(.command)),
+            Entry("object.quick_fur", "Hair", "Object ▸ Quick Effects ▸ Quick Fur (Density Low)", .run(.command)),
+            Entry("modifier.hair", "Hair", "Add Modifier ▸ Hair ▸ Deformation ▸ Trim Hair Curves", .run(.command)),
+            Entry("mode.sculpt_curves", "Hair", "Sculpt Mode, on hair", .run(.command)),
+            Entry("hair.comb", "Hair", "Sculpt Mode: a Comb stroke on hair", .run(.continuous)),
+            Entry("mode.object_from_sculpt_curves", "Hair", "Object Mode from Sculpt Mode, on hair", .run(.command)),
+            Entry("hair.to_mesh", "Hair", "Object ▸ Convert ▸ Mesh, on hair", .run(.command)),
             Entry("anim.insert_keyframe", "Timeline", "Timeline: Insert Keyframe", .run(.command)),
             Entry("anim.keying_set", "Timeline", "Insert Keyframe with Keying Set (K) ▸ Location", .run(.command)),
             Entry("anim.play", "Timeline", "Timeline: Play", .run(.continuous)),
@@ -268,6 +275,7 @@ public enum FeatureTest {
         case "mode.vertex_paint", "paint.vertex": mode = .vertexPaint
         case "mode.weight_paint", "paint.weight": mode = .weightPaint
         case "mode.texture_paint", "paint.texture": mode = .texturePaint
+        case "mode.sculpt_curves", "hair.comb", "mode.object_from_sculpt_curves": mode = .sculptCurves
         default: mode = entry.area == "Sculpt" ? .sculpt : nil
         }
         guard let mode, !mode.isOffered else { return nil }

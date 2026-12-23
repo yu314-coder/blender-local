@@ -156,25 +156,15 @@ public enum CursorTool {
     }
 
     /// The pointer's line of sight through `pointer` (view points from the
-    /// top left), from the near plane: `GeometrySnap.View.ray` worked in
-    /// double. The float inverse of a projection whose far plane is 10⁵ times
+    /// top left), from the near plane, worked in double
+    /// (`simd_float4x4.sightLine`). The float inverse of a projection whose far plane is 10⁵ times
     /// its near one turned the line by up to 1e-5 — 0.1 mm at 10 m, measured
     /// against Blender's own tool — which double does not.
     public static func ray(_ view: GeometrySnap.View, _ pointer: SIMD2<Float>)
         -> (origin: SIMD3<Float>, direction: SIMD3<Float>)? {
         guard view.size.x > 0, view.size.y > 0 else { return nil }
-        let m = view.viewProjection
-        let d = simd_double4x4(columns: (SIMD4<Double>(m.columns.0), SIMD4<Double>(m.columns.1),
-                                         SIMD4<Double>(m.columns.2), SIMD4<Double>(m.columns.3))).inverse
-        let x = Double(pointer.x) / Double(view.size.x) * 2 - 1
-        let y = 1 - Double(pointer.y) / Double(view.size.y) * 2
-        let near = d * SIMD4<Double>(x, y, 0, 1), far = d * SIMD4<Double>(x, y, 1, 1)
-        guard abs(near.w) > 1e-12, abs(far.w) > 1e-12 else { return nil }
-        let o = SIMD3<Double>(near.x, near.y, near.z) / near.w
-        let f = SIMD3<Double>(far.x, far.y, far.z) / far.w
-        let dir = f - o
-        guard simd_length_squared(dir) > 0, o.x.isFinite, dir.x.isFinite else { return nil }
-        return (SIMD3<Float>(o), SIMD3<Float>(simd_normalize(dir)))
+        return view.viewProjection.sightLine(atNDC: SIMD2(pointer.x / view.size.x * 2 - 1,
+                                                          1 - pointer.y / view.size.y * 2))
     }
 
     /// One object's triangles in world space, gathered once per tap.

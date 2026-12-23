@@ -29,12 +29,18 @@ struct ExportChoice: Identifiable {
         default: return "Selected Objects"
         }
     }
+    /// Whether the exporter writes hair (Curves objects): Alembic's and USD's
+    /// do, as curves that come back as hair; the others leave it out
+    /// (measured in 5.2.1; glTF writes an empty in its place).
+    var keepsHair: Bool { ext == "abc" || ext == "usd" }
 }
 
 /// The export dialog: what Blender's file browser asks before an export.
 /// The folder is asked next, by the Files picker.
 struct ExportDialog: View {
     let choice: ExportChoice
+    /// The scene has hair and this format has none.
+    var leavesOutHair = false
     @State var name: String
     @State private var ending = ""
     @State private var selectedOnly = false
@@ -66,8 +72,14 @@ struct ExportDialog: View {
                         .pickerStyle(.segmented)
                     }
                 }
-                Section("Include") {
+                Section {
                     Toggle(choice.selectedOnlyLabel, isOn: $selectedOnly)
+                } header: {
+                    Text("Include")
+                } footer: {
+                    if leavesOutHair {
+                        Text("Hair is left out of this file. Alembic (.abc) and Universal Scene Description (.usd*) keep it.")
+                    }
                 }
                 Section {
                     Button("Export " + choice.title) { export(name, shownEnding, selectedOnly) }
@@ -84,7 +96,7 @@ struct ExportDialog: View {
         }
         .presentationDetents([.medium, .large])
         // Solid: the 3D View showing through the dialog made it hard to read.
-        .presentationBackground(Color(white: 0.11))
+        .presentationBackground(BTheme.properties)
         #if DEBUG
         // `-export-dialog-focus`: the name field takes the keyboard 2 s after
         // the dialog shows, as a tap on it does.
@@ -96,6 +108,9 @@ struct ExportDialog: View {
     }
 }
 
+/// What File's picker is choosing a file for, beyond Open and Import.
+enum LibraryPurpose { case append, link, textures, missing }
+
 struct FileMenu: View {
     var scene: BKScene
     var session: BpySession
@@ -105,6 +120,11 @@ struct FileMenu: View {
     /// The Import row picked: Blender's importer for that format, which the
     /// chosen file is held to. Nil for Open.
     @State private var importing: (label: String, op: String, exts: [String], undo: String)?
+    /// Link…, Append… or PBR Textures as Material: what the Files picker is
+    /// choosing for, when it is not Open or an Import row.
+    @State private var picking: LibraryPurpose?
+    @State private var libraryChoice: LibraryChoice?
+    @State private var showAssets = false
     @State private var namingSave = false
     @State private var exportDialog: ExportChoice?
     @State private var exportName = "untitled"
@@ -121,9 +141,20 @@ struct FileMenu: View {
     /// Preferences (`PreferencesSheet`), which the top bar presents: its gear
     /// opens the same sheet.
     @Binding var showPreferences: Bool
+    /// The Edit menu's rows, on a bar with no room for the menu itself.
+    var editRows: EditMenuRows? = nil
+    @State private var showUnused = false
+    @State private var savingStartup = false
+    /// Report Missing Files' and Find Missing Files' answer.
+    @State private var filesReport: String?
+    @State private var offersFind = false
 
     var body: some View {
         Menu {
+            if let editRows {
+                Menu("Edit") { editRows }
+                Divider()
+            }
             Menu("New") {
                 Button("General") { newScene() }
                 Button("2D Animation") { newScene(appTemplate: "2D_Animation") }
@@ -140,7 +171,7 @@ struct FileMenu: View {
                     }
                 }
             }
-            Button("Open…") { importing = nil; choosingFile = true }
+            Button("Open…") { importing = nil; picking = nil; choosingFile = true }
                 .disabled(session.isRunning)
             Menu("Open Recent") {
                 if savedFiles.isEmpty {
@@ -172,8 +203,15 @@ struct FileMenu: View {
             }
 
             Divider()
-            BUnavailable("Link…")
-            BUnavailable("Append…")
+            // Blender's Link and Append: a .blend is chosen, then what to
+            // bring in from it.
+            Button("Link…") { importing = nil; picking = .link; choosingFile = true }
+                .disabled(!session.usesRealBlender || session.isRunning)
+            Button("Append…") { importing = nil; picking = .append; choosingFile = true }
+                .disabled(!session.usesRealBlender || session.isRunning)
+            // Blender's Asset Browser editor, as a sheet.
+            Button("Asset Browser") { showAssets = true }
+                .disabled(!session.usesRealBlender || session.isRunning)
             BUnavailable("Data Previews")
 
             Divider()
@@ -181,8 +219,12 @@ struct FileMenu: View {
             // read, under that menu's labels and in its order.
             Menu("Import") {
                 ForEach(BpySession.importFormats, id: \.op) { format in
-                    Button(format.label) { importing = format; choosingFile = true }
+                    Button(format.label) { importing = format; picking = nil; choosingFile = true }
                 }
+                Divider()
+                // The app's own row: image files named by their map (Color,
+                // Roughness, Normal…) become one Principled BSDF material.
+                Button("PBR Textures as Material") { importing = nil; picking = .textures; choosingFile = true }
             }
             .disabled(!session.usesRealBlender || session.isRunning)
             Menu("Export") {
@@ -204,31 +246,44 @@ struct FileMenu: View {
 
             Divider()
             Menu("External Data") {
-                BUnavailable("Automatically Pack Resources")
+                Button { packAutomatically() } label: {
+                    if scene.packsAutomatically {
+                        Label("Automatically Pack Resources", systemImage: "checkmark")
+                    } else { Text("Automatically Pack Resources") }
+                }
+                Divider()
                 Button("Pack Resources") { session.submit("bpy.ops.file.pack_all()", scene: scene) }
-                    .disabled(!session.usesRealBlender)
-                BUnavailable("Unpack Resources")
+                // Blender asks how in a pop-up; these are its rows.
+                Menu("Unpack Resources") {
+                    ForEach(Self.unpackMethods, id: \.0) { method in
+                        Button(method.1) { unpack(method.0) }
+                    }
+                }
+                Divider()
                 Button("Make Paths Relative") { session.submit("bpy.ops.file.make_paths_relative()", scene: scene) }
-                    .disabled(!session.usesRealBlender)
-                BUnavailable("Make Paths Absolute")
-                BUnavailable("Report Missing Files")
-                BUnavailable("Find Missing Files…")
+                Button("Make Paths Absolute") { session.submit("bpy.ops.file.make_paths_absolute()", scene: scene) }
+                Divider()
+                Button("Report Missing Files") { reportMissing() }
+                Button("Find Missing Files…") { importing = nil; picking = .missing; choosingFile = true }
             }
+            .disabled(!session.usesRealBlender || session.isRunning)
+            // One sheet for Blender's two rows: the list, and Purge over it.
             Menu("Clean Up") {
-                BUnavailable("Purge Unused Data…")
-                BUnavailable("Manage Unused Data…")
+                Button("Purge Unused Data…") { showUnused = true }
+                Button("Manage Unused Data…") { showUnused = true }
             }
+            .disabled(!session.usesRealBlender || session.isRunning)
 
             Divider()
             Menu("Defaults") {
-                BUnavailable("Save Startup File")
-                Button("Load Factory Settings") { newScene() }
+                Button("Save Startup File") { savingStartup = true }
+                    .disabled(!session.usesRealBlender)
+                Button("Load Factory Settings") {
+                    guard let bridge, !session.isRunning else { return }
+                    bridge.run(Bpy.factoryScene)
+                }
             }
-
-            Divider()
-            // Blender keeps Preferences… in its Edit menu, which this top bar
-            // does not have.
-            Button("Preferences…") { showPreferences = true }
+            .disabled(session.isRunning)
         } label: {
             // The title's own size was the only place to tap: 20 × 14 points,
             // the one way to Save and Open. A finger's 44 now.
@@ -238,12 +293,26 @@ struct FileMenu: View {
                 .contentShape(Rectangle())
         }
         .menuStyle(BlenderMenuStyle())
-        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.data]) { result in
+        .fileImporter(isPresented: $choosingFile,
+                      allowedContentTypes: picking == .textures ? LibraryFiles.imageTypes
+                          : picking == .missing ? [.folder] : [.data],
+                      allowsMultipleSelection: picking == .textures) { result in
             switch result {
-            case .success(let url): receive(url, as: importing)
+            case .success(let urls):
+                guard let url = urls.first else { return }
+                switch picking {
+                case .textures: importTextures(urls)
+                case .missing: findMissing(in: url)
+                case .append, .link: chooseFromLibrary(url, link: picking == .link)
+                case nil: receive(url, as: importing)
+                }
             case .failure(let error): problem("Open failed: \(error.localizedDescription)")
             }
         }
+        .sheet(item: $libraryChoice) { choice in
+            AppendSheet(choice: choice, session: session, bridge: bridge)
+        }
+        .sheet(isPresented: $showAssets) { AssetBrowserSheet(session: session, bridge: bridge) }
         // A file sent to the app from Files or another app's share sheet.
         // Opened from Files while the app is not running, the file arrives
         // before Blender has loaded: it is kept and read once Blender is up
@@ -260,13 +329,27 @@ struct FileMenu: View {
         .alert("File", isPresented: Binding(get: { fileProblem != nil }, set: { if !$0 { fileProblem = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(fileProblem ?? "") }
+        .sheet(isPresented: $showUnused) { UnusedDataSheet(session: session, bridge: bridge) }
+        .alert("Save Startup File", isPresented: $savingStartup) {
+            Button("Save") { saveStartup() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("File ▸ New ▸ General will open this scene. Load Factory Settings still opens Blender's own.")
+        }
+        .alert("Missing Files", isPresented: Binding(get: { filesReport != nil }, set: { if !$0 { filesReport = nil } })) {
+            if offersFind {
+                Button("Find Missing Files…") { importing = nil; picking = .missing; choosingFile = true }
+            }
+            Button("OK", role: .cancel) {}
+        } message: { Text(verbatim: filesReport ?? "") }
         .alert("Save As", isPresented: $namingSave) {
             TextField("Name", text: $saveName)
             Button("Save") { save(named: saveName) }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Save a new copy in the app's Documents folder.") }
         .sheet(item: $exportDialog) { choice in
-            ExportDialog(choice: choice, name: exportName) { name, ending, selectedOnly in
+            ExportDialog(choice: choice, leavesOutHair: !choice.keepsHair && scene.objects.contains(where: \.isHairCurves),
+                         name: exportName) { name, ending, selectedOnly in
                 exportName = name
                 exportSelectedOnly = selectedOnly
                 exportDialog = nil
@@ -276,6 +359,45 @@ struct FileMenu: View {
             }
         }
         #if DEBUG
+        // `-append-dialog <.blend>` / `-link-dialog <.blend>`: that file's
+        // Append or Link sheet; `-asset-browser`: the Asset Browser;
+        // `-pbr-textures a.png,b.png`: those files as a material.
+        .task(id: bridge == nil) {
+            let args = CommandLine.arguments
+            guard bridge != nil else { return }
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            while session.isRunning { try? await Task.sleep(nanoseconds: 100_000_000) }
+            for (flag, link) in [("-append-dialog", false), ("-link-dialog", true)] {
+                if let i = args.firstIndex(of: flag), i + 1 < args.count {
+                    chooseFromLibrary(URL(fileURLWithPath: args[i + 1]), link: link)
+                }
+            }
+            if let i = args.firstIndex(of: "-pbr-textures"), i + 1 < args.count {
+                importTextures(args[i + 1].split(separator: ",").map { URL(fileURLWithPath: String($0)) })
+            }
+            if args.contains("-asset-browser") { showAssets = true }
+            // `-file-menu unused|missing|find:<dir>|unpack:<method>|startup|new|factory|autopack`, one after another.
+            if let i = args.firstIndex(of: "-file-menu"), i + 1 < args.count {
+                for step in args[i + 1].split(separator: ",").map(String.init) {
+                    let parts = step.split(separator: ":", maxSplits: 1).map(String.init)
+                    switch parts[0] {
+                    case "unused": showUnused = true
+                    case "missing": reportMissing()
+                    case "find": findMissing(in: URL(fileURLWithPath: parts[1]))
+                    case "unpack": unpack(parts[1])
+                    case "startup": saveStartup()
+                    case "new": newScene()
+                    case "factory": bridge?.run(Bpy.factoryScene)
+                    case "autopack": packAutomatically()
+                    default: break
+                    }
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    print("[bk] file-menu \(step): report '\(filesReport ?? "-")' problem '\(fileProblem ?? "-")' "
+                          + "autopack \(scene.packsAutomatically) objects \(scene.objects.map { "\($0.name)@\($0.modelMatrix.columns.3.x)" })")
+                    fflush(stdout)
+                }
+            }
+        }
         // `-export-dialog glb`: the export dialog for that format, for a
         // screenshot.
         .onAppear {
@@ -287,6 +409,120 @@ struct FileMenu: View {
             }
         }
         #endif
+    }
+
+    /// Link… or Append…, the .blend chosen: a linked file must stay where
+    /// the scene can find it, so one from outside the app's location is
+    /// copied into Blender Local ▸ Libraries; an appended one is read where
+    /// it is (a copy in the temporary folder when it is another app's).
+    private func chooseFromLibrary(_ url: URL, link: Bool) {
+        guard url.pathExtension.lowercased() == "blend" else {
+            problem("\(link ? "Link" : "Append") reads .blend files, and \(url.lastPathComponent) is not one."); return
+        }
+        let kept: URL?
+        let real = LibraryFiles.resolve(url)
+        if link {
+            kept = LibraryFiles.keep(url, in: "Libraries")
+        } else if LibraryFiles.isInLocation(real) {
+            kept = real
+        } else {
+            let copy = FileManager.default.temporaryDirectory.appendingPathComponent("append-" + url.lastPathComponent)
+            try? FileManager.default.removeItem(at: copy)
+            kept = LibraryFiles.copy(real, to: copy) ? copy : nil
+        }
+        guard let kept else { problem("\(url.lastPathComponent) could not be read."); return }
+        // After the Files picker has gone.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { libraryChoice = LibraryChoice(url: kept, link: link) }
+    }
+
+    /// Import ▸ PBR Textures as Material: the images are kept in Blender
+    /// Local ▸ Textures and become one material on the active object.
+    // MARK: External Data, Defaults
+
+    /// `file.unpack_all`'s methods, by Blender's words for them.
+    private static let unpackMethods = [
+        ("USE_LOCAL", "Use files in current directory (create when necessary)"),
+        ("WRITE_LOCAL", "Write files to current directory (overwrite existing files)"),
+        ("USE_ORIGINAL", "Use files in original location (create when necessary)"),
+        ("WRITE_ORIGINAL", "Write files to original location (overwrite existing files)"),
+        ("KEEP", "Disable auto-pack, keep all packed files"),
+        ("REMOVE", "Remove Pack"),
+    ]
+
+    private struct MissingFile: Decodable { let file: String; let users: [String] }
+    private struct FoundFiles: Decodable { let found: Int; let left: [MissingFile] }
+
+    private func files(_ call: String, undo: String) -> Bool {
+        guard let bridge else { return false }
+        let outcome = bridge.run("import _blenderkit_files as _bk_f\n_bk_f.\(call)", undo: undo)
+        if !outcome.succeeded { problem(outcome.error ?? "") }
+        return outcome.succeeded
+    }
+
+    private func packAutomatically() {
+        _ = files("toggle_autopack()", undo: "Automatically Pack Resources")
+    }
+
+    private func unpack(_ method: String) {
+        let folder = LibraryFiles.documents.appendingPathComponent("Textures", isDirectory: true).path
+        _ = files("unpack(\(Bpy.quote(method)), \(Bpy.quote(folder)))", undo: "Unpack Resources")
+    }
+
+    private func listed(_ missing: [MissingFile]) -> String {
+        let shown = missing.prefix(8).map { "\($0.file) (\($0.users.joined(separator: ", ")))" }
+        return (shown + (missing.count > 8 ? ["+ \(missing.count - 8)"] : [])).joined(separator: "\n")
+    }
+
+    private func reportMissing() {
+        let missing = LibraryFiles.decode([MissingFile].self, from: bridge?.capture(
+            "import _blenderkit_files as _bk_f, json; print(json.dumps(_bk_f.missing()))")) ?? []
+        offersFind = !missing.isEmpty
+        filesReport = missing.isEmpty ? Translation.iface("Every file this scene uses was found.") : listed(missing)
+    }
+
+    /// Looks in the folder just picked. What it holds is readable only until
+    /// this returns, so found files outside the app's folder are copied in.
+    private func findMissing(in picked: URL) {
+        guard let bridge, !session.isRunning else { return }
+        let folder = LibraryFiles.resolve(picked)
+        let access = folder.startAccessingSecurityScopedResource()
+        defer { if access { folder.stopAccessingSecurityScopedResource() } }
+        let own = LibraryFiles.documents
+        let outcome = bridge.run("import _blenderkit_files as _bk_f\n_bk_found = _bk_f.find_missing(\(Bpy.quote(folder.path)), "
+                                 + "\(Bpy.quote(own.path)), \(Bpy.quote(own.appendingPathComponent("Found Files").path)))",
+                                 undo: "Find Missing Files", working: "Finding Missing Files")
+        guard outcome.succeeded else { problem(outcome.error ?? ""); return }
+        let answer = LibraryFiles.decode(FoundFiles.self, from: bridge.capture("import json; print(json.dumps(_bk_found))"))
+        offersFind = !(answer?.left.isEmpty ?? true)
+        filesReport = Translation.iface("Missing files found: \(answer?.found ?? 0)")
+            + (offersFind ? "\n\n" + listed(answer?.left ?? []) : "")
+    }
+
+    /// Save Startup File's scene, which File ▸ New ▸ General opens.
+    static var startupURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("startup.blend")
+    }
+
+    private func saveStartup() {
+        // Nothing in the scene changes: no undo step.
+        guard let bridge, !session.isRunning else { return }
+        let outcome = bridge.run("import _blenderkit_files as _bk_f\n_bk_f.save_startup(\(Bpy.quote(Self.startupURL.path)))")
+        if outcome.succeeded { session.note("Startup file saved") } else { problem(outcome.error ?? "") }
+    }
+
+    private func importTextures(_ urls: [URL]) {
+        guard let bridge, !session.isRunning else { problem("A script is running. Try again when it has finished."); return }
+        let images = urls.filter { LibraryFiles.imageEndings.contains($0.pathExtension.lowercased()) }
+        guard !images.isEmpty else { problem("None of the chosen files is an image."); return }
+        let kept = images.compactMap { LibraryFiles.keep($0, in: "Textures") }
+        guard kept.count == images.count else { problem("The images could not be copied into Blender Local ▸ Textures."); return }
+        let python = "import _blenderkit_library, json\nprint(_blenderkit_library.pbr_material(json.loads("
+            + Bpy.quote(LibraryFiles.json(kept.map(\.path))) + ")))"
+        let outcome = bridge.run(python, undo: "PBR Textures as Material")
+        guard outcome.succeeded else { problem(outcome.error ?? "The material could not be made."); return }
+        let text = "Made a material from \(kept.count) image\(kept.count == 1 ? "" : "s")."
+        session.note(text)
     }
 
     private func problem(_ text: String) {
@@ -401,7 +637,9 @@ struct FileMenu: View {
         guard let bridge, !session.isRunning else { return }
         // Priced as a script's load: the startup file is one the app never
         // writes and a script can (`Bpy.pricedLoad`).
-        bridge.run(Bpy.newScene)
+        let startup = Self.startupURL
+        bridge.run(session.usesRealBlender && FileManager.default.fileExists(atPath: startup.path)
+                   ? Bpy.newScene(startup: startup) : Bpy.newScene)
     }
 
     private func newScene(appTemplate: String) {
@@ -431,45 +669,6 @@ struct FileMenu: View {
         session.saveDocument(url, scene: scene)
         savedFiles = SceneDocument.listSaved()
         if FileManager.default.fileExists(atPath: url.path) { lastSavedURL = url }
-    }
-}
-
-/// Blender's Edit menu (`TOPBAR_MT_edit`).
-struct EditMenu: View {
-    var scene: BKScene
-    var session: BpySession
-    var undo: UndoStack
-
-    var body: some View {
-        Menu("Edit") {
-            Button(undo.undoName.map { "Undo \($0)" } ?? "Undo") { session.performUndo() }
-                .disabled(session.isRunning || session.gestureHold != nil
-                          || (session.usesRealBlender ? !session.backendCanUndo : !undo.canUndo))
-            Button(undo.redoName.map { "Redo \($0)" } ?? "Redo") { session.performRedo() }
-                .disabled(session.isRunning || session.gestureHold != nil
-                          || (session.usesRealBlender ? !session.backendCanRedo : !undo.canRedo))
-            BUnavailable("Undo History")
-
-            Divider()
-            BUnavailable("Adjust Last Operation…")
-            BUnavailable("Repeat Last")
-            BUnavailable("Repeat History…")
-
-            Divider()
-            BUnavailable("Menu Search…")
-            BUnavailable("Operator Search…")
-
-            Divider()
-            BUnavailable("Rename Active Item…")
-            BUnavailable("Batch Rename…")
-
-            Divider()
-            BUnavailable("Lock Object Modes")
-
-            Divider()
-            BUnavailable("Preferences…")
-        }
-        .menuStyle(BlenderMenuStyle())
     }
 }
 
@@ -548,8 +747,9 @@ struct WindowMenu: View {
 
 /// Blender's Help menu (`TOPBAR_MT_help`). Blender's entries open its web
 /// pages, which Blender Local does not, so they are listed and disabled.
-/// Report a Bug is the exception: it opens this app's GitHub issues, and Send
-/// Feedback (the app's own) emails the developer (Feedback.swift).
+/// Report a Bug is the exception: it opens this app's GitHub issues. Send
+/// Feedback (an email to the developer) and Join the Discord Server are the
+/// app's own (Feedback.swift).
 struct HelpMenu: View {
     var session: BpySession
 

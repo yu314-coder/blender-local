@@ -251,6 +251,35 @@ static PyObject *bk_sync_gpencil_py(PyObject *self, PyObject *args)
     Py_RETURN_NONE;
 }
 
+/// sync_hair(name, record, points, strands, selection) — an object's hair
+/// (`_blenderkit_hair.push`). True when it was taken, False when it was told to
+/// keep what it does not have; raises ValueError for a record it cannot read
+/// or an object it does not hold.
+static PyObject *bk_sync_hair_py(PyObject *self, PyObject *args)
+{
+    const char *name, *record;
+    Py_buffer points, strands, selection;
+    if (!PyArg_ParseTuple(args, "ssy*y*y*", &name, &record, &points, &strands, &selection)) return NULL;
+    int rc = bk_sync_hair(name, record, points.buf, (long)points.len, strands.buf, (long)strands.len,
+                          selection.buf, (long)selection.len);
+    PyBuffer_Release(&points);
+    PyBuffer_Release(&strands);
+    PyBuffer_Release(&selection);
+    if (rc < 0) {
+        PyErr_Format(PyExc_ValueError, "malformed hair record for %s", name);
+        return NULL;
+    }
+    return PyBool_FromLong(rc);
+}
+
+/// hair_limit() — (strands, points), the most the 3D View draws of one object.
+static PyObject *bk_hair_limit_py(PyObject *self, PyObject *args)
+{
+    long strands = 0, points = 0;
+    bk_hair_limit(&strands, &points);
+    return Py_BuildValue("(ll)", strands, points);
+}
+
 /// sync_edges(name, edges) — the edges of the mesh just pushed, two vertex
 /// indices each, for a mesh with no faces to draw: a wire circle, an unfilled
 /// curve. Without it such an object never reached the interface at all.
@@ -267,6 +296,32 @@ static PyObject *bk_sync_edges_py(PyObject *self, PyObject *args)
     PyBuffer_Release(&edges);
     if (rc != 0) {
         PyErr_Format(PyExc_ValueError, "malformed edges for mirrored object %s", name);
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+/// sync_result(name, positions, normals, triangles) — what the modifiers shown
+/// in Edit Mode make of the mesh just pushed, which is its cage
+/// (`_blenderkit_sync._edit_result`). Raises ValueError for buffers that do
+/// not describe a mesh.
+static PyObject *bk_sync_result_py(PyObject *self, PyObject *args)
+{
+    const char *name;
+    Py_buffer co, normals, tris;
+    if (!PyArg_ParseTuple(args, "sy*y*y*", &name, &co, &normals, &tris)) return NULL;
+    int rc = -1;
+    if (co.len % (3 * sizeof(float)) == 0 && normals.len == co.len
+        && tris.len % (3 * sizeof(unsigned int)) == 0) {
+        rc = bk_sync_result(name, (const float *)co.buf, (int)(co.len / sizeof(float)),
+                            (const float *)normals.buf,
+                            (const unsigned int *)tris.buf, (int)(tris.len / sizeof(unsigned int)));
+    }
+    PyBuffer_Release(&co);
+    PyBuffer_Release(&normals);
+    PyBuffer_Release(&tris);
+    if (rc != 0) {
+        PyErr_Format(PyExc_ValueError, "malformed modifier result for mirrored object %s", name);
         return NULL;
     }
     Py_RETURN_NONE;
@@ -1344,6 +1399,9 @@ static PyMethodDef bk_methods[] = {
     {"sync_relations",    bk_sync_relations_py, METH_VARARGS, "Hand the interface the object's parent and what it depends on."},
     {"sync_knots",        bk_sync_knots_py, METH_VARARGS, "Hand the interface a curve's control points, which it snaps to."},
     {"sync_gpencil",      bk_sync_gpencil_py, METH_VARARGS, "Hand the renderer a Grease Pencil object's layers and drawings."},
+    {"sync_hair",         bk_sync_hair_py, METH_VARARGS, "Hand the renderer an object's hair."},
+    {"hair_limit",        bk_hair_limit_py, METH_NOARGS, "The strands and points of one object the 3D View draws at most."},
+    {"sync_result",       bk_sync_result_py, METH_VARARGS, "Hand the renderer what the modifiers make of the mesh being edited."},
     {"sync_edges",        bk_sync_edges_py, METH_VARARGS, "Hand the renderer the edges of a mirrored mesh that has no faces."},
     {"sync_points",       bk_sync_points_py, METH_VARARGS, "Hand Edit Mode a curve's or a lattice's control points, and the Data tab its settings."},
     {"sync_groups",       bk_sync_groups_py, METH_VARARGS, "Hand the Data tab a mesh's vertex groups and shape keys."},

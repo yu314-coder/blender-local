@@ -58,7 +58,7 @@ extension ViewportCamera {
         var out = self
         if isOrthographic {
             let scale = Float(max(rect.width / size.width, rect.height / size.height))
-            out.distance = Self.zoomRegionDistance(distance * scale, near: near)
+            out.distance = Self.zoomRegionDistance(distance * scale)
             let at = depth ?? simd_dot(target - eye, simd_normalize(target - eye))
             guard let p = point(at: centre, depth: at, size: size) else { return nil }
             out.target = p
@@ -70,7 +70,7 @@ extension ViewportCamera {
             let halfDiagonal = simd_distance(p, corner)
             let aspect = Float(size.width / size.height)
             out.target = p
-            out.distance = Self.zoomRegionDistance(halfDiagonal / (tan(fovY / 2) * max(aspect, 1)), near: near)
+            out.distance = Self.zoomRegionDistance(halfDiagonal / (tan(fovY / 2) * max(aspect, 1)))
         }
         guard out.target.x.isFinite, out.distance.isFinite else { return nil }
         return out
@@ -79,7 +79,7 @@ extension ViewportCamera {
     /// Blender's soft range for the distance (`ED_view3d_dist_soft_range_get`
     /// keeps it past one and a half clip starts); the far end is the app's
     /// zoom's.
-    static func zoomRegionDistance(_ d: Float, near: Float) -> Float {
-        min(max(d, near * 1.5), 500)
+    static func zoomRegionDistance(_ d: Float) -> Float {
+        min(max(d, nearestFramed), distanceRange.upperBound)
     }
 }

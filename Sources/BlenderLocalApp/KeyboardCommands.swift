@@ -39,6 +39,17 @@ struct ScriptingKeyActions {
 
 /// What the 3D View offers while it is on screen and nothing is taking the
 /// keyboard's letters — no sheet, no operator search, no text field.
+/// Blender's Sculpt Curves keymap: what its keys run while hair is in its
+/// Sculpt Mode.
+struct HairSculptKeys {
+    /// A row of the mode's Select menu: A, Alt+A, Ctrl+I, Shift+A.
+    var row: (CurvesSculptBpy.Row) -> Void
+    /// 1 and 2: Control Point (POINT) and Curve (CURVE).
+    var setDomain: (String) -> Void
+    /// ] and [: the brush larger, or smaller.
+    var scaleBrush: (Bool) -> Void
+}
+
 struct ViewportKeyActions {
     var isRunning: Bool
     var hasActiveObject: Bool
@@ -185,6 +196,10 @@ struct ViewportKeyActions {
     var rename: (() -> Void)? = nil
     var insertKeyframe: () -> Void = {}
     var deleteKeyframes: () -> Void = {}
+    /// A Grease Pencil object is being drawn, edited or sculpted, and a row
+    /// of its menus (I, Shift+I, Alt+I).
+    var drawing = false
+    var drawingRow: (PointsBpy.Command) -> Void = { _ in }
     /// Numpad 4/6/8/2 (`view3d.view_orbit`), Numpad 9, Ctrl+Numpad 4/6/8/2.
     var orbit: (_ azimuth: Float, _ elevation: Float) -> Void = { _, _ in }
     var pan: (_ dx: Float, _ dy: Float) -> Void = { _, _ in }
@@ -255,6 +270,8 @@ struct ViewportKeyActions {
     /// Shift+Numpad 1, 3 and 7: Align View to Active (`view3d.view_axis`,
     /// align_active).
     var alignView: (ViewportCamera.Viewpoint) -> Void = { _ in }
+    /// Hair's Sculpt Mode, whose own keys take these places; nil otherwise.
+    var hair: HairSculptKeys? = nil
 }
 
 private struct AppKeyActionsKey: FocusedValueKey { typealias Value = AppKeyActions }
@@ -402,7 +419,12 @@ struct BlenderCommands: Commands {
                 Button("Front") { v.view(.front) }
                 Button("Right") { v.view(.right) }
             } else {
-                Button("Front") { v.view(.front) }.keyboardShortcut("1", modifiers: [])
+                // 1 is Control Point in hair's Sculpt Mode (ViewportKeymap).
+                if v.hair != nil {
+                    Button("Front") { v.view(.front) }
+                } else {
+                    Button("Front") { v.view(.front) }.keyboardShortcut("1", modifiers: [])
+                }
                 Button("Right") { v.view(.right) }.keyboardShortcut("3", modifiers: [])
             }
             Button("Top") { v.view(.top) }.keyboardShortcut("7", modifiers: [])
@@ -488,11 +510,11 @@ struct BlenderCommands: Commands {
     /// Blender's Select menu's first three rows, A, Alt+A and Ctrl+I.
     @ViewBuilder private var selectCommands: some View {
         if let v = view3D {
-            Button("All") { v.selectAll() }
+            Button("All") { if let hair = v.hair { hair.row(.all) } else { v.selectAll() } }
                 .keyboardShortcut("a", modifiers: [])
-            Button("None") { v.deselectAll() }
+            Button("None") { if let hair = v.hair { hair.row(.none) } else { v.deselectAll() } }
                 .keyboardShortcut("a", modifiers: .option)
-            Button("Invert") { v.invertSelection() }
+            Button("Invert") { if let hair = v.hair { hair.row(.invert) } else { v.invertSelection() } }
                 .keyboardShortcut("i", modifiers: .command)
             if v.editing {
                 // Blender's L and Shift+L pick what is linked to the element
@@ -581,7 +603,9 @@ struct BlenderCommands: Commands {
                 ForEach(PrimitiveKind.allCases) { kind in
                     Button(kind.displayName) { v.add(kind) }
                 }
-                if let objectAdd { ObjectAddItems(add: objectAdd.add, addImage: objectAdd.addImage) }
+                if let objectAdd {
+                    ObjectAddItems(add: objectAdd.add, addImage: objectAdd.addImage, growsHair: objectAdd.growsHair)
+                }
             }
             .disabled(v.editing || v.isRunning)
             // In Edit Mode, the selected elements (`duplicateSelected`):
@@ -621,7 +645,7 @@ struct BlenderCommands: Commands {
             // Blender's shading group, then QuadriFlow, which Blender keeps
             // under Object Data ▸ Remesh.
             ShadingItems(meshInObjectMode: v.activeIsMesh && !v.editing && !v.isRunning,
-                         hasObject: v.hasActiveObject && !v.isRunning,
+                         hasObject: v.objectRelations.canShade && !v.isRunning,
                          essentialsLibrary: v.essentialsLibrary,
                          shade: v.shade, perform: v.perform)
             Button("QuadriFlow Remesh") { v.perform(LastOperator.quadriflowRemesh()) }
@@ -631,7 +655,7 @@ struct BlenderCommands: Commands {
             // Shift+H everything else, Alt+H brings back what was hidden. A
             // submenu cannot carry a key, so these are rows of their own.
             ForEach(Bpy.ShowHide.allCases, id: \.self) { what in
-                Button(what.label(editing: v.editing)) { v.showHide(what) }
+                Button(v.drawing ? PointsBpy.showHideLayers(what).label : what.label(editing: v.editing)) { v.showHide(what) }
                     .keyboardShortcut("h", modifiers: what == .reveal ? .option
                                       : what == .hideUnselected ? .shift : [])
                     .disabled(v.isRunning)
@@ -668,8 +692,8 @@ struct BlenderCommands: Commands {
                 .keyboardShortcut("b", modifiers: .command)
                 .disabled(!v.editing || v.isRunning)
             Button("Inset Faces") { v.mesh(.inset) }
-                .keyboardShortcut(v.editing ? KeyboardShortcut("i", modifiers: []) : nil)
-                .disabled(!v.editing || v.isRunning)
+                .keyboardShortcut(v.editingMesh ? KeyboardShortcut("i", modifiers: []) : nil)
+                .disabled(!v.editingMesh || v.isRunning)
             Button("Subdivide") { v.mesh(.subdivide) }
                 .disabled(!v.editing || v.isRunning)
             Divider()

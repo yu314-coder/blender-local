@@ -73,7 +73,7 @@ struct ToolHeader: View {
             weightBrushSettings
         case .texturePaint:
             TexturePaintHeader(scene: scene, tool: tool)
-        case .drawGreasePencil:
+        case .drawGreasePencil, .sculptGreasePencil, .sculptCurves:
             Text(tool.label)
                 .font(BTheme.Font.ui(11))
                 .foregroundStyle(BTheme.textDim)

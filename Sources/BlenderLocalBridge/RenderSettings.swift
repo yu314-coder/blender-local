@@ -89,6 +89,9 @@ public struct RenderSettings: Decodable, Equatable, Sendable {
         /// The node a socket is driven by, when it is linked.
         public var colorLinked: String?
         public var strengthLinked: String?
+        /// The image in the Environment Texture on the Color, when that is
+        /// what drives it ("" with no image opened yet).
+        public var environment: String?
     }
 
     public var engine: String
@@ -380,6 +383,15 @@ public enum RenderSettingsBpy {
         "import _blenderkit_render\n_blenderkit_render.world_background(color=("
             + [linear.x, linear.y, linear.z].map { number(min(max($0, 0), 1e6)) }.joined(separator: ", ") + "))"
     }
+
+    /// World ▸ Surface ▸ Color ▸ Environment Texture ▸ Open: the image at
+    /// `path` lights the scene.
+    public static func worldEnvironment(_ path: String) -> String {
+        "import _blenderkit_library\n_blenderkit_library.environment(\(Bpy.quote(path)))"
+    }
+
+    /// The Color socket's Remove: the Environment Texture taken off.
+    public static let worldEnvironmentClear = "import _blenderkit_library\n_blenderkit_library.environment_clear()"
 
     /// World ▸ Surface ▸ Strength.
     public static func worldStrength(_ value: Double) -> String {

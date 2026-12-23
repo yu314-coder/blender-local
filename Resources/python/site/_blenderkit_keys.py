@@ -204,15 +204,18 @@ def _finish(changed):
 # Selecting keys
 # ---------------------------------------------------------------------------
 
-def click_select(frame, extend=False, deselect_all=True):
+def click_select(frame, extend=False, deselect_all=True, only=None):
     """A click on the summary at `frame` (`action.clickselect`): the column's
     keys replace the selection, and the channels are deselected
     (`mouse_action_keys`); with `extend` (Shift) each key there is toggled
     (`select_bezier_invert`); on nothing, with `deselect_all`, everything is
-    deselected. A key is in the column within Blender's threshold."""
+    deselected. A key is in the column within Blender's threshold. `only`,
+    the keys of some channels, is a click on a row that stands for them: an
+    object's, a group's (`actkeys_mselect_single`)."""
     channels = timeline_channels()
     before = [channel.selection() for channel in channels]
-    hits = [[abs(f - frame) <= anim.THRESHOLD for f in channel.frames()] for channel in channels]
+    hits = [[(only is None or str(channel.key) in only) and abs(f - frame) <= anim.THRESHOLD
+             for f in channel.frames()] for channel in channels]
     found = any(any(row) for row in hits)
     wanted = [list(row) for row in before]
     clear = False

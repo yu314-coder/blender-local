@@ -175,7 +175,7 @@ struct TransformGizmo {
         let h = max(Float(size.height), 1)
         // Orthographic has no depth falloff: the scale is fixed by the framing.
         let depth = camera.isOrthographic ? camera.distance
-                                          : max(length(point - camera.eye), 0.01)
+                                          : max(length(point - camera.eye), 1e-5)
         return 2 * depth * tan(camera.fovY * 0.5) / h
     }
 
@@ -897,12 +897,7 @@ struct TransformGizmo {
         guard size.width > 0, size.height > 0 else { return nil }
         let ndc = SIMD2<Float>(Float(point.x / size.width) * 2 - 1,
                                1 - Float(point.y / size.height) * 2)
-        let inv = projection.matrix.inverse
-        let near = inv * SIMD4(ndc.x, ndc.y, 0, 1)
-        let far  = inv * SIMD4(ndc.x, ndc.y, 1, 1)
-        guard abs(near.w) > 1e-6, abs(far.w) > 1e-6 else { return nil }
-        let o = near.xyz / near.w
-        return (o, normalize(far.xyz / far.w - o))
+        return projection.matrix.sightLine(atNDC: ndc)
     }
 
     /// Where the touch ray meets a plane through the gizmo origin.
@@ -1436,7 +1431,7 @@ extension TransformGizmo {
         let e1 = b - a, e2 = c - a
         let p = cross(d, e2)
         let det = dot(e1, p)
-        guard abs(det) > 1e-7 else { return nil }
+        guard abs(det) > 1e-7 * length(e1) * length(e2) else { return nil }
         let invDet = 1 / det
         let t0 = o - a
         let u = dot(t0, p) * invDet

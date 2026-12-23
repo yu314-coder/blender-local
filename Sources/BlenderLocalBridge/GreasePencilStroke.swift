@@ -125,13 +125,7 @@ public struct GPView: Equatable, Sendable {
 
     /// The ray under a point of the view, from the near plane.
     public func ray(_ p: SIMD2<Float>) -> (origin: SIMD3<Float>, direction: SIMD3<Float>) {
-        let inverse = viewProjection.inverse
-        let n = ndc(p)
-        let near = inverse * SIMD4(n.x, n.y, 0, 1)
-        let far = inverse * SIMD4(n.x, n.y, 1, 1)
-        let a = SIMD3(near.x, near.y, near.z) / near.w
-        let b = SIMD3(far.x, far.y, far.z) / far.w
-        return (a, simd_normalize(b - a))
+        viewProjection.sightLine(atNDC: ndc(p)) ?? (.zero, forward)
     }
 
     /// Where a world point is in the view, and its clip w (> 0 in front).

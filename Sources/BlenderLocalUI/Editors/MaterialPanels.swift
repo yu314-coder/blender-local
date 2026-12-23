@@ -691,10 +691,11 @@ struct NodeItemsView: View {
     }
 }
 
-/// An Image Texture's Open: a picture from Photos or Files, made into what
-/// Blender reads (`ReferenceImages.prepare`) and copied where it can load it.
+/// The Open of an Image Texture and of a modifier's Image input: a picture
+/// from Photos or Files, made into what Blender reads
+/// (`ReferenceImages.prepare`) and copied where it can load it.
 /// `opened` gets the file's path, or nil and why not.
-private struct ImageOpenRow: View {
+struct ImageOpenRow: View {
     let opened: (String?, String?) -> Void
     @State private var asking = false
 
@@ -811,7 +812,9 @@ private struct InputRow: View {
             case "VALUE", "INT":
                 MaterialNumberField(label: input.label, value: input.value?.number ?? 0,
                                     step: input.type == "INT" ? 0.1 : step,
-                                    unit: input.type == "INT" ? .count : (input.subtype == "DISTANCE" ? .meters : .none),
+                                    unit: input.type == "INT" ? .count
+                                        : input.subtype == "DISTANCE" ? .meters
+                                        : input.subtype == "ANGLE" ? .degrees : .none,
                                     slider: input.sliderRange,
                                     clamp: { input.clamped($0) },
                                     preview: { v in preview(number: v) },
@@ -839,10 +842,62 @@ private struct InputRow: View {
                                             })
                     }
                 }
-            default:
+            case "ROTATION":
+                // An Euler, in radians as Blender stores it, shown in degrees.
+                let v = input.value?.vector ?? [0, 0, 0]
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(input.label).font(BTheme.Font.ui(13)).foregroundStyle(BTheme.textDim)
+                    ForEach(0..<min(v.count, 3), id: \.self) { axis in
+                        MaterialNumberField(label: ["X", "Y", "Z"][axis], value: v[axis], step: step, unit: .degrees,
+                                            clamp: { $0 }, preview: { _ in },
+                                            commit: { component in
+                                                var next = v
+                                                next[axis] = component
+                                                send(MaterialBpy.setInput(input, vector: next, node: node.name,
+                                                                          material: material, editing: editing))
+                                            })
+                    }
+                }
+            case "STRING":
                 labelled(input.label) {
-                    Text(input.value?.text ?? "").font(BTheme.Font.mono(13)).foregroundStyle(BTheme.textDim)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    SocketTextField(text: input.value?.text ?? "") { typed in
+                        send(MaterialBpy.setInput(input, value: Bpy.quote(typed), node: node.name,
+                                                  material: material, editing: editing))
+                    }
+                }
+            default:
+                if let options = input.options {
+                    // A data-block socket: the names it can be given.
+                    let held = input.value?.text ?? ""
+                    labelled(input.label) {
+                        Menu {
+                            ForEach(options, id: \.self) { option in
+                                Button {
+                                    send(MaterialBpy.setInput(input, value: Bpy.quote(option[0]), node: node.name,
+                                                              material: material, editing: editing))
+                                } label: {
+                                    Label { Text(verbatim: option[0].isEmpty ? Translation.iface("None") : option[1]) }
+                                        icon: { Image(systemName: option[0] == held ? "checkmark" : "") }
+                                }
+                            }
+                        } label: {
+                            HStack {
+                                Text(verbatim: held.isEmpty ? Translation.iface("None") : held)
+                                    .font(BTheme.Font.ui(13)).foregroundStyle(BTheme.text).lineLimit(1)
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.up.chevron.down").font(.system(size: 9)).foregroundStyle(BTheme.textDim)
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(maxWidth: .infinity, minHeight: BTheme.Metric.touchField)
+                            .background(BTheme.field)
+                            .clipShape(RoundedRectangle(cornerRadius: BTheme.Metric.corner))
+                        }
+                    }
+                } else {
+                    labelled(input.label) {
+                        Text(input.value?.text ?? "").font(BTheme.Font.mono(13)).foregroundStyle(BTheme.textDim)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
             }
         }
@@ -985,7 +1040,7 @@ private struct MaterialNumberField: View {
 /// A colour held in Blender, picked in sRGB. The system picker streams every
 /// change; each is previewed in the 3D View, and the colour is written once
 /// the picking has paused, so one pick is one write and one undo step.
-private struct MaterialColorField: View {
+struct MaterialColorField: View {
     let label: String
     /// As Blender holds it: linear, alpha last.
     let linear: SIMD4<Float>
@@ -1127,3 +1182,29 @@ enum MaterialPanelsDebug {
     }
 }
 #endif
+
+
+/// A String socket's value: typed, sent on Return or when the field is left.
+struct SocketTextField: View {
+    var text: String
+    var commit: (String) -> Void
+    @State private var typed = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField("", text: $typed)
+            .font(BTheme.Font.ui(13))
+            .foregroundStyle(BTheme.text)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .focused($focused)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: BTheme.Metric.touchField)
+            .background(BTheme.field)
+            .clipShape(RoundedRectangle(cornerRadius: BTheme.Metric.corner))
+            .onAppear { typed = text }
+            .onChange(of: text) { _, now in if !focused { typed = now } }
+            .onSubmit { commit(typed) }
+            .onChange(of: focused) { _, on in if !on, typed != text { commit(typed) } }
+    }
+}

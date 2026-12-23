@@ -1,7 +1,9 @@
 import Foundation
 import Metal
 import simd
+#if canImport(UIKit)
 import UIKit
+#endif
 
 /// What the terminal's `viewport` command prints: everything about the 3D
 /// Viewport that helps someone else see why it draws what it draws, as text
@@ -57,9 +59,11 @@ public enum ViewportDebug {
         let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let process = ProcessInfo.processInfo
         out.append("===== Blender Local viewport report =====")
+        #if canImport(UIKit)
         out.append("app \(version) | \(machine) | \(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
         let screen = UIScreen.main
         out.append("screen \(Int(screen.bounds.width))x\(Int(screen.bounds.height)) pt @\(number(Float(screen.scale)))x | \(screen.maximumFramesPerSecond) Hz")
+        #endif
         let gpu = MTLCreateSystemDefaultDevice()
         out.append("gpu \(gpu?.name ?? "none") | memory in use \(MemoryFootprint.now().map { "\($0.current / 1_048_576) MB" } ?? "?") of \(process.physicalMemory / 1_073_741_824) GB | thermal \(process.thermalState.rawValue) | low power \(process.isLowPowerModeEnabled)")
 

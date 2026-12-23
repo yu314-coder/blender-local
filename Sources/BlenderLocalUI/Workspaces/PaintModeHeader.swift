@@ -31,7 +31,7 @@ struct PaintModeHeader: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if weightMode { weightsMenu }
+            if weightMode { weightsMenu } else { paintMenu }
             brushMenu
             toolButtons
             if let blend = state?.blend, let blends = state?.blends,
@@ -143,8 +143,42 @@ struct PaintModeHeader: View {
             }
             Divider()
             Button("Set Weight") { run("bpy.ops.paint.weight_set()", undo: "Set Weight") }
+            Button { arm(.value) } label: { checkRow("Sample Weight", checked: scene.paintSample == .value) }
+            Button { arm(.group) } label: { checkRow("Sample Group", checked: scene.paintSample == .group) }
         }
         .menuStyle(BlenderMenuStyle())
+    }
+
+    /// Blender's Paint menu in Vertex Paint (`VIEW3D_MT_paint_vertex`): each
+    /// row its operator, with its settings in Adjust Last Operation.
+    private var paintMenu: some View {
+        Menu("Paint") {
+            let rows = LastOperator.vertexPaintRows
+            ForEach(rows.indices, id: \.self) { i in
+                if let row = rows[i] {
+                    Button(row.label) { perform(row.op) }
+                } else {
+                    Divider()
+                }
+            }
+            Button { arm(.value) } label: { checkRow("Sample Color", checked: scene.paintSample == .value) }
+        }
+        .menuStyle(BlenderMenuStyle())
+    }
+
+    /// The next tap in the 3D View samples; picking the row again lets go.
+    private func arm(_ what: BKScene.PaintSample) {
+        scene.paintSample = scene.paintSample == what ? nil : what
+        if scene.paintSample != nil {
+            bridge?.showReport(what == .group ? "Sample Group" : weightMode ? "Sample Weight" : "Sample Color",
+                               "Tap the mesh in the 3D View.")
+        }
+    }
+
+    private func perform(_ op: LastOperator) {
+        guard let bridge, !session.isRunning, !session.sculptStrokeOpen else { return }
+        bridge.perform(op)
+        refresh()
     }
 
     /// Blender's Options and Symmetry popovers and the brush's Advanced

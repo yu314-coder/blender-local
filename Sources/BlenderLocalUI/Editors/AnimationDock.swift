@@ -178,7 +178,7 @@ struct AnimationDock: View {
         AnimationKeyActions(
             isRunning: session.isRunning,
             isPlaying: driver.isPlaying,
-            editing: scene.mode == .edit,
+            editing: [.edit, .drawGreasePencil, .sculptGreasePencil].contains(scene.mode),
             autoKey: scene.animation.autoKey,
             timelineShown: scene.animation.showsTimeline,
             insertKeyframe: { driver.insertKeyframe() },

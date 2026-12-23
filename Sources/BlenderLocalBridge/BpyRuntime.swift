@@ -1,7 +1,9 @@
 import Foundation
 import simd
 import Observation
+#if canImport(UIKit)
 import UIKit
+#endif
 
 /// One line of interpreter output.
 public struct BpyLine: Identifiable, Sendable {
@@ -662,7 +664,9 @@ public final class BpySession {
             let blender = runtime.query("import _blenderkit_debug; print(_blenderkit_debug.viewport())", scene: scene)
                 .map(\.text).joined(separator: "\n")
             let report = ViewportDebug.report(scene: scene, blender: blender)
+            #if canImport(UIKit)
             UIPasteboard.general.string = report.joined(separator: "\n")
+            #endif
             console += report.map { BpyLine(.output, $0) }
             console.append(BpyLine(.info, "Copied: paste it wherever it is wanted."))
             lastConsoleOutput = console.count..<console.count
@@ -1156,12 +1160,22 @@ public final class BpySession {
         #endif
     }
 
-    private func stepBackendHistory(_ direction: Int) {
+    /// Edit ▸ Undo History: to one of `backendHistory.labels`.
+    public func jumpInHistory(to index: Int) {
+        guard usesRealBlender, !isRunning, index != backendHistory.index,
+              backendHistory.labels.indices.contains(index) else { return }
+        if let held = gestureHold { note(held); return }
+        stepBackendHistory(index < backendHistory.index ? -1 : 1, to: index)
+    }
+
+    private func stepBackendHistory(_ direction: Int, to target: Int? = nil) {
         guard let boundScene else { return }
         let verb = direction < 0 ? "Undo" : "Redo"
-        let name = direction < 0 ? backendHistory.undoLabel : backendHistory.redoLabel
+        let name = target.map { backendHistory.labels[$0] }
+            ?? (direction < 0 ? backendHistory.undoLabel : backendHistory.redoLabel)
         let started = Date()
-        let output = runtime.evaluate(BackendHistoryPython.step(direction), scene: boundScene)
+        let output = runtime.evaluate(target.map(BackendHistoryPython.jump) ?? BackendHistoryPython.step(direction),
+                                      scene: boundScene)
         let errors = output.filter { $0.kind == .error }
         let state = output.filter { $0.kind == .output }.map(\.text).joined(separator: "\n")
         // An error with no state back is the step's own failure. With the state
@@ -1173,7 +1187,7 @@ public final class BpySession {
         applyBackendHistory(state, what: verb, started: started, mirror: runtime.lastSyncDuration)
         backendRevision &+= 1
         noteBackendChange()
-        note((name.isEmpty ? verb : "\(verb) \(name)")
+        note((name.isEmpty ? verb : target == nil ? "\(verb) \(name)" : "\(verb) to \(name)")
              + ". Reacquire Python variables that referenced old Blender datablocks.")
         if let last = errors.last?.text {
             console += errors

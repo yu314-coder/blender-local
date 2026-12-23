@@ -59,7 +59,7 @@ struct MemoryGauge: View {
         switch fraction {
         case 0.85...: return .red
         case 0.65...: return .orange
-        default: return budget > 0 ? Color(red: 0.42, green: 0.75, blue: 0.45) : BTheme.textDim
+        default: return budget > 0 ? Color(dark: 0x6BBF73, light: 0x1F7A2C) : BTheme.textDim
         }
     }
 

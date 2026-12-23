@@ -863,6 +863,7 @@ func bk_scene_modifier_set(_ obj: UnsafePointer<CChar>?, _ mod: UnsafePointer<CC
         // The two switches every modifier has.
         case "show_viewport":   stack[index].showInViewport = a != 0
         case "show_render":     stack[index].showInRender = a != 0
+        case "show_in_editmode": stack[index].showInEditMode = a != 0
         case "use_clip":        stack[index].mirrorClip = a != 0
         case "use_mirror_merge": stack[index].mirrorMerge = a != 0
         // RNA's hard minimum is 0, and Blender clamps an assignment below it
@@ -1219,6 +1220,47 @@ func bk_sync_edges(_ name: UnsafePointer<CChar>?, _ edges: UnsafePointer<UInt32>
     }
 }
 
+/// What the modifiers shown in Edit Mode make of the mesh just pushed, which
+/// is its cage (`_blenderkit_sync._edit_result`): the surface the 3D View
+/// draws under the cage's wire, as Blender's Edit Mode does.
+@_cdecl("bk_sync_result")
+func bk_sync_result(_ name: UnsafePointer<CChar>?, _ positions: UnsafePointer<Float>?, _ count: Int32,
+                    _ normals: UnsafePointer<Float>?,
+                    _ triangles: UnsafePointer<UInt32>?, _ tcount: Int32) -> Int32 {
+    onMain {
+        guard SceneSync.active, let name = name.map({ String(cString: $0) }),
+              let positions, let normals, let triangles,
+              count > 0, count % 3 == 0, tcount > 0, tcount % 3 == 0
+        else { return -1 }
+        let target = SceneSync.pending.last?.name == name
+            ? SceneSync.pending.last
+            : SceneSync.pending.last { $0.name == name }
+        guard let target else { return -1 }
+        let p = UnsafeBufferPointer(start: positions, count: Int(count))
+        let n = UnsafeBufferPointer(start: normals, count: Int(count))
+        let t = UnsafeBufferPointer(start: triangles, count: Int(tcount))
+        // The same result as last pass: the mesh it already is, so the
+        // renderer keeps the buffers it made for it.
+        if let old = SceneSync.previous[name]?.editResult,
+           old.matches(positions: p, normals: n, triangles: t) {
+            target.setEditResult(old, version: SceneSync.previous[name]?.editResultVersion)
+            return 0
+        }
+        let vertexCount = Int(count) / 3
+        for index in t where Int(index) >= vertexCount { return -1 }
+        var vertices: [MeshVertex] = []
+        vertices.reserveCapacity(vertexCount)
+        for v in 0..<vertexCount {
+            let i = v * 3
+            vertices.append(MeshVertex(SIMD3(p[i], p[i + 1], p[i + 2]), SIMD3(n[i], n[i + 1], n[i + 2])))
+        }
+        // No edges: only its triangles are drawn.
+        target.setEditResult(MeshData(vertices: vertices, indices: Array(t),
+                                      edgesOf: MeshData(vertices: [], wireEdges: [])), version: nil)
+        return 0
+    }
+}
+
 /// A Grease Pencil object's layers, materials and drawings
 /// (`_blenderkit_gpencil.push`, GreasePencil.swift): during a pass onto the
 /// object the pass just pushed, reusing what the one on screen already has
@@ -1248,6 +1290,45 @@ func bk_sync_gpencil(_ name: UnsafePointer<CChar>?, _ record: UnsafePointer<CCha
         else { return -1 }
         return 0
     }
+}
+
+/// An object's hair (`_blenderkit_hair.push`, HairCurves.swift), onto the
+/// object `bk_sync_gpencil` would take: what a pass keeps is what the one on
+/// screen has.
+@_cdecl("bk_sync_hair")
+func bk_sync_hair(_ name: UnsafePointer<CChar>?, _ record: UnsafePointer<CChar>?,
+                  _ points: UnsafeRawPointer?, _ pointsLength: Int,
+                  _ strands: UnsafeRawPointer?, _ strandsLength: Int,
+                  _ selection: UnsafeRawPointer?, _ selectionLength: Int) -> Int32 {
+    onMain {
+        guard let name = name.map({ String(cString: $0) }), let record = record.map({ String(cString: $0) }),
+              pointsLength >= 0, strandsLength >= 0, selectionLength >= 0,
+              pointsLength == 0 || points != nil, strandsLength == 0 || strands != nil,
+              selectionLength == 0 || selection != nil
+        else { return -1 }
+        func bytes(_ start: UnsafeRawPointer?, _ count: Int) -> UnsafeRawBufferPointer {
+            UnsafeRawBufferPointer(start: count == 0 ? nil : start, count: count)
+        }
+        let target: BKObject?
+        if SceneSync.active {
+            target = SceneSync.pending.last?.name == name
+                ? SceneSync.pending.last
+                : SceneSync.pending.last { $0.name == name }
+        } else {
+            target = PythonSceneBridge.scene.flatMap { SceneMirror.frameIndex.object(named: name, in: $0.objects) }
+        }
+        guard let target else { return -1 }
+        return target.installHair(record: record, points: bytes(points, pointsLength),
+                                  strands: bytes(strands, strandsLength),
+                                  selection: bytes(selection, selectionLength),
+                                  previous: SceneSync.active ? SceneSync.previous[name] : nil)
+    }
+}
+
+@_cdecl("bk_hair_limit")
+func bk_hair_limit(_ strands: UnsafeMutablePointer<Int>?, _ points: UnsafeMutablePointer<Int>?) {
+    strands?.pointee = HairDisplay.current.strands
+    points?.pointee = HairDisplay.current.points
 }
 
 /// Blender's active UV map and seams for the mesh just pushed. `bk_sync_push`

@@ -89,13 +89,22 @@ public final class OperatorCatalogue {
         loaded = !entries.isEmpty
     }
 
-    /// The probe's lines, `path<TAB>name`, as entries; a line with no name
-    /// (or a backend that prints paths alone) is labelled by its identifier.
+    /// Hair's operators that follow a pointer over Blender's 3D View — a
+    /// brush's stroke, the Draw and Pen tools — which a search has none of. A
+    /// brush strokes from the 3D View in Sculpt Mode.
+    static let pointerDriven: Set<String> = [
+        "curves.draw", "curves.pen", "curves.select_linked_pick",
+        "sculpt_curves.brush_stroke", "sculpt_curves.min_distance_edit",
+    ]
+
+    /// The probe's lines, `path<TAB>name`, as entries, without
+    /// `pointerDriven`; a line with no name (or a backend that prints paths
+    /// alone) is labelled by its identifier.
     public static func entries(fromProbe text: String) -> [Entry] {
         text.split(separator: "\n").compactMap { line in
             let parts = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
             let path = parts[0].trimmingCharacters(in: .whitespaces)
-            guard path.contains("."), !path.contains(" ") else { return nil }
+            guard path.contains("."), !path.contains(" "), !pointerDriven.contains(path) else { return nil }
             let name = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
             return Entry(path: path, name: name)
         }

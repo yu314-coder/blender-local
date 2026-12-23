@@ -14,13 +14,15 @@ import SwiftUI
 /// the reveal first, then Hide Selected and Hide Unselected.
 struct ShowHideMenu: View {
     var editing: Bool
+    /// In a Grease Pencil mode the rows hide layers.
+    var drawing = false
     var run: (Bpy.ShowHide) -> Void
 
     var body: some View {
         Menu("Show/Hide") {
             ForEach(Bpy.ShowHide.allCases, id: \.self) { what in
                 if what == .hideSelected { Divider() }
-                Button(what.label(editing: editing)) { run(what) }
+                Button(drawing ? PointsBpy.showHideLayers(what).label : what.label(editing: editing)) { run(what) }
             }
         }
     }
@@ -51,7 +53,7 @@ struct SeparateMenu: View {
 struct ShadingItems: View {
     /// A mesh is active and the view is in object mode.
     var meshInObjectMode: Bool
-    /// Anything is active.
+    /// Something selected can be shaded (`ObjectRelationState.canShade`).
     var hasObject: Bool
     /// Whether Blender has the Essentials asset library Auto Smooth loads
     /// from (`BpySession.essentialsLibrary`); nil until Blender is asked,
@@ -88,11 +90,12 @@ struct ShadingItems: View {
 }
 
 /// The Object menu's Duplicate Linked and Join (after Duplicate Objects, as
-/// Blender has them), then Parent and Convert — VIEW3D_MT_object's rows in
-/// 5.2.1's order. Each is Blender's operator through `perform`, so its redo
-/// panel (Keep Transform, the Clear type, Keep Original) opens where Blender's
-/// undo keeps the history, and what it did — a hierarchy in the Outliner, a
-/// joined mesh, a curve — comes back through the mirror.
+/// Blender has them), then Parent, Quick Effects and Convert —
+/// VIEW3D_MT_object's rows in 5.2.1's order. Each is Blender's operator
+/// through `perform`, so its redo panel (Keep Transform, the Clear type, Keep
+/// Original) opens where Blender's undo keeps the history, and what it did —
+/// a hierarchy in the Outliner, a joined mesh, a curve — comes back through
+/// the mirror.
 ///
 /// `withKeys` gives the rows Blender's keys, for the Mac menu bar: Alt+D for
 /// Duplicate Linked, and Ctrl+J for Join as ⌘J (Blender's Ctrl is ⌘ here, as
@@ -107,6 +110,7 @@ struct ObjectRelationItems: View {
         DuplicateLinkedJoinItems(state: state, withKeys: withKeys, perform: perform)
         Divider()
         ObjectParentMenu(state: state, perform: perform)
+        ObjectQuickEffectsMenu(state: state, perform: perform)
         ObjectConvertMenu(state: state, perform: perform)
     }
 }
@@ -139,6 +143,11 @@ struct ObjectParentMenu: View {
                 .disabled(!state.canParent)
             Button("Object (Keep Transform)") { perform(.parent(keepTransform: true)) }
                 .disabled(!state.canParent)
+            // Ctrl+P's row for hair, drawn only when there is some to attach.
+            if state.offersAttachCurves {
+                Button(LastOperator.attachCurvesLabel) { perform(.attachCurvesToSurface()) }
+                    .disabled(!state.canParent)
+            }
             // Ctrl+P's rows for an armature as the parent.
             ForEach(LastOperator.ArmatureParent.allCases, id: \.self) { type in
                 Button(type.label) { perform(.parentArmature(type)) }
@@ -151,6 +160,22 @@ struct ObjectParentMenu: View {
             }
             if !state.canParent && state.available {
                 Text("Select the children, then the parent last")
+            }
+        }
+        .disabled(!state.available)
+    }
+}
+
+/// Object ▸ Quick Effects, a row greyed while the scene has nothing for it.
+struct ObjectQuickEffectsMenu: View {
+    var state: ObjectRelationState
+    var perform: (LastOperator) -> Void
+
+    var body: some View {
+        Menu("Quick Effects") {
+            ForEach(QuickEffect.allCases, id: \.self) { effect in
+                Button(effect.label) { perform(.quickEffect(effect)) }
+                    .disabled(!state.offers(effect))
             }
         }
         .disabled(!state.available)
