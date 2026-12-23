@@ -16,6 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 LANGUAGES = {
     'zh-Hans': 'zh_HANS', 'zh-Hant': 'zh_HANT', 'ja': 'ja', 'ko': 'ko',
     'es': 'es', 'fr': 'fr', 'de': 'de', 'ru': 'ru',
+    'pt-BR': 'pt_BR',
 }
 CATALOGS = [
     *glob.glob('/Volumes/D/OfflinAi/app_packages/site-packages/bpy/*/datafiles/locale'),
