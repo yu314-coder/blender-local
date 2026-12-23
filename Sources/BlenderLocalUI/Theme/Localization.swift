@@ -29,6 +29,7 @@ public enum Translation {
         ("fr", "French - Français"),
         ("de", "German - Deutsch"),
         ("ru", "Russian - Русский"),
+        ("pt-BR", "Portuguese (Brazil) - Português (Brasil)"),
     ]
 
     public static let defaultsKey = "BLInterfaceLanguage"

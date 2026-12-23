@@ -161,7 +161,7 @@ to that limit and takes more only when a scene needs it, and the denoiser works
 in tiles, so a render that would not fit says so instead of closing the app.
 
 **Languages**: English, Simplified and Traditional Chinese, Japanese, Korean,
-Spanish, French, German and Russian, chosen in Preferences ▸ Translation ▸
+Spanish, French, German, Russian and Brazilian Portuguese, chosen in Preferences ▸ Translation ▸
 Language as in Blender (Automatic follows the iPad, or the language set for the
 app in Settings). Every Blender term comes from Blender's own translation for
 that language, so menus read as Blender's do; the app's own text is translated
