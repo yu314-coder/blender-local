@@ -948,6 +948,7 @@
  "Run Scripts Off the Main Thread": "Exécuter les scripts hors du fil principal",
  "Run failed": "L’exécution a échoué",
  "Running": "En cours",
+ "Running on the main thread: Blender gives out its window, screen and workspace there only.": "Exécution sur le fil principal : Blender ne fournit sa fenêtre, son écran et son espace de travail que là.",
  "Running on the main thread: loading a file takes down Blender's screen, which exists there only.": "Exécution sur le fil principal : charger un fichier démonte l’écran de Blender, qui n’existe que là.",
  "Running on the main thread: picking a brush needs Blender's workspace, which Blender gives out there only.": "Exécution sur le fil principal : choisir une brosse nécessite l’espace de travail de Blender, que Blender ne fournit que là.",
  "Running on the main thread: temp_override needs the window, area and region Blender gives out there only.": "Exécution sur le fil principal : temp_override nécessite la fenêtre, la zone et la région que Blender ne fournit que là.",

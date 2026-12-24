@@ -195,10 +195,12 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
     /// the gizmo about 700 metres across — built, drawn, and entirely outside
     /// the frame, which looked exactly like a gizmo that was never drawn.
     private(set) var pointSize: CGSize = .zero
-    #if DEBUG
-    /// What the last frame cleared to and its width in pixels, which a DEBUG
-    /// capture repeats (`captureFrame`).
+    /// What the last frame cleared to: the background Wireframe's edges turn to
+    /// where the surface faces the view (`drawEdges`), and a DEBUG capture's
+    /// (`captureFrame`).
     private var lastClearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+    #if DEBUG
+    /// The last frame's width in pixels, which a DEBUG capture repeats.
     private var lastDrawableWidth: CGFloat = 0
     #endif
 
@@ -888,8 +890,8 @@ final class ViewportRenderer: NSObject, MTKViewDelegate {
 
         let began = CACurrentMediaTime()
         pointSize = view.bounds.size
-        #if DEBUG
         lastClearColor = view.clearColor
+        #if DEBUG
         lastDrawableWidth = view.drawableSize.width
         #endif
         let frame = encodeFrame(encoder, size: view.drawableSize)

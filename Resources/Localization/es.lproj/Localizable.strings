@@ -2857,6 +2857,7 @@
 "Run Scripts Off the Main Thread" = "Ejecutar scripts fuera del hilo principal";
 "Run failed" = "La ejecución falló";
 "Running" = "En ejecución";
+"Running on the main thread: Blender gives out its window, screen and workspace there only." = "En ejecución en el hilo principal: Blender solo proporciona ahí su ventana, su pantalla y su espacio de trabajo.";
 "Running on the main thread: loading a file takes down Blender's screen, which exists there only." = "En ejecución en el hilo principal: cargar un archivo desmonta la pantalla de Blender, que solo existe ahí.";
 "Running on the main thread: picking a brush needs Blender's workspace, which Blender gives out there only." = "En ejecución en el hilo principal: elegir un pincel necesita el espacio de trabajo de Blender, que Blender solo proporciona ahí.";
 "Running on the main thread: temp_override needs the window, area and region Blender gives out there only." = "En ejecución en el hilo principal: temp_override necesita la ventana, el área y la región que Blender solo proporciona ahí.";

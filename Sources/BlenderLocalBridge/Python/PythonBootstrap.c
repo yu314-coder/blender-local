@@ -631,6 +631,78 @@ static PyObject *bk_is_main_thread(PyObject *self, PyObject *args)
     return PyBool_FromLong(pthread_main_np());
 }
 
+/// Whether this thread is running Python for the app (`bk_python_run`).
+///
+/// Only such a thread may wait for the main one. Blender runs Python on
+/// threads of its own as well — a driver, a render's handlers — and the main
+/// thread may be waiting for exactly those.
+static _Thread_local int g_running_here = 0;
+
+/// Whether the caller is on the thread a script runs on, away from the main
+/// one: where Blender's context gives out no window and no screen, and from
+/// where the main thread can be asked (`on_main`).
+static PyObject *bk_script_thread(PyObject *self, PyObject *args)
+{
+    (void)self; (void)args;
+    return PyBool_FromLong(g_running_here > 0 && !pthread_main_np());
+}
+
+/// One call the main thread makes for a script's thread, and what came of it.
+typedef struct {
+    PyObject *function, *arguments;
+    PyObject *result, *raised;
+} bk_main_call;
+
+/// On the main thread. The script's thread has let go of the GIL and waits.
+static void bk_main_call_run(void *info)
+{
+    bk_main_call *call = info;
+    PyGILState_STATE gil = PyGILState_Ensure();
+    call->result = PyObject_CallObject(call->function, call->arguments);
+    if (!call->result) call->raised = PyErr_GetRaisedException();
+    PyGILState_Release(gil);
+}
+
+void bk_run_on_main(void (*work)(void *), void *info, int turning);
+
+/// on_main(function, *arguments): calls it on the main thread and gives back
+/// what it returns, or raises what it raised. In place on any thread but a
+/// script's own (`script_thread`).
+static PyObject *bk_ask_main(PyObject *args, int turning)
+{
+    Py_ssize_t count = PyTuple_GET_SIZE(args);
+    if (count < 1 || !PyCallable_Check(PyTuple_GET_ITEM(args, 0))) {
+        PyErr_SetString(PyExc_TypeError, "on_main needs a function to call");
+        return NULL;
+    }
+    bk_main_call call = {PyTuple_GET_ITEM(args, 0), PyTuple_GetSlice(args, 1, count), NULL, NULL};
+    if (!call.arguments) return NULL;
+    if (g_running_here > 0 && !pthread_main_np()) {
+        Py_BEGIN_ALLOW_THREADS
+        bk_run_on_main(bk_main_call_run, &call, turning);
+        Py_END_ALLOW_THREADS
+        if (!call.result) PyErr_SetRaisedException(call.raised);
+    } else {
+        call.result = PyObject_CallObject(call.function, call.arguments);
+    }
+    Py_DECREF(call.arguments);
+    return call.result;
+}
+
+static PyObject *bk_on_main_py(PyObject *self, PyObject *args)
+{
+    (void)self;
+    return bk_ask_main(args, 0);
+}
+
+/// The same for Python that takes seconds: the window gets its turns between
+/// two bytecodes of it.
+static PyObject *bk_on_main_turning_py(PyObject *self, PyObject *args)
+{
+    (void)self;
+    return bk_ask_main(args, 1);
+}
+
 static PyObject *bk_mode(PyObject *self, PyObject *args)
 {
     char buf[32] = {0};
@@ -1423,6 +1495,9 @@ static PyMethodDef bk_methods[] = {
     {"active_name",       bk_active,    METH_NOARGS,  "Name of the active object, or None."},
     {"mode",              bk_mode,      METH_NOARGS,  "The mode the interface is in."},
     {"is_main_thread",    bk_is_main_thread, METH_NOARGS, "Whether this is the main thread, where Blender gives out window and area."},
+    {"script_thread",     bk_script_thread, METH_NOARGS, "Whether this is a script's own thread, away from the main one."},
+    {"on_main",           bk_on_main_py, METH_VARARGS, "Call a function on the main thread and give back what it returns or raises."},
+    {"on_main_turning",   bk_on_main_turning_py, METH_VARARGS, "on_main for Python that takes seconds: the window keeps turning."},
     {"set_active",        bk_set_active,METH_VARARGS, "Make one object active, without selecting it."},
     {"is_selected",       bk_is_selected, METH_VARARGS, "Whether one object is selected."},
     {"bounds",            bk_bounds,    METH_VARARGS, "World-space (minx,miny,minz,maxx,maxy,maxz)."},
@@ -1691,7 +1766,9 @@ char *bk_python_run(const char *source, int *ok)
     // running on another, and two threads in CPython without the GIL is not a
     // race, it is a crash.
     PyGILState_STATE _gil = PyGILState_Ensure();
+    g_running_here++;
     char *_result = bk_python_run_locked(source, ok);
+    g_running_here--;
     PyGILState_Release(_gil);
     return _result;
 }

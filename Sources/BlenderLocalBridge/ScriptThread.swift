@@ -3,24 +3,60 @@ import Foundation
 /// Which thread a script or console line runs on.
 ///
 /// Scripts run off the main thread when the setting says so, which keeps the
-/// interface drawing while they work. Three things work on the main thread
+/// interface drawing while they work. Four things work on the main thread
 /// only. One is `Context.temp_override` with a window, screen, area or region.
 /// Blender gives those members out on the main thread and reads None for them
 /// anywhere else, so off it the override cannot reach the operators inside the
 /// block, and before `_blenderkit_context.py` it also wiped the main thread's
-/// window and screen as it ended. The others are loading a file (`fileReads`)
-/// and picking a brush (`brushPicks`).
+/// window and screen as it ended. The others are loading a file (`fileReads`),
+/// picking a brush (`brushPicks`) and Blender's own window and screen
+/// (`interfaceNames`).
+///
+/// What a script needs the main thread for one call at a time — Edit Mode's
+/// operators, a move, an export, the mode it is in — is not decided here: the
+/// script stays on its thread and has the main one make that call
+/// (`_blenderkit_context.py`, "What a script's thread has the main thread do").
 public enum ScriptThread {
     /// Whether `source` runs on the main thread even when scripts normally run
-    /// off it: whenever it mentions `temp_override`, one of `fileReads` or one
-    /// of `brushPicks` at all.
+    /// off it: whenever it mentions `temp_override`, one of `fileReads`, one
+    /// of `brushPicks` or one of `interfaceNames` at all.
     ///
     /// Deliberately blunt. The members arrive in every shape — keywords,
     /// `**override`, a dict built from `context.copy()` — and a mention in a
     /// comment only costs one run on the main thread, which is how every
     /// script ran before build 20.
     public static func needsMainThread(_ source: String) -> Bool {
-        source.contains("temp_override") || readsFile(source) || picksBrush(source)
+        source.contains("temp_override") || readsFile(source) || picksBrush(source) || namesInterface(source)
+    }
+
+    /// Blender's window, screen and workspace, as a script reads them:
+    /// `for area in bpy.context.screen.areas`, the way half the scripts on the
+    /// web switch a 3D View to Rendered.
+    ///
+    /// Off the main thread `bpy.context.window`, `.screen` and `.workspace`
+    /// are None, and that line stopped the script: "'NoneType' object has no
+    /// attribute 'areas'". Handed over from the main thread they would not do
+    /// either: setting `window.scene` or an area's type asks the context for
+    /// the window again as it is set, which off it left the scene as it was
+    /// or took the main thread's window with it.
+    public static let interfaceNames = [
+        "window", "windows", "screen", "screens", "areas", "workspace", "workspaces",
+    ]
+
+    /// Whether `source` reads one of `interfaceNames` of something. Whole
+    /// names only — `context.window_manager` is there on every thread — and
+    /// not `bpy.ops.screen`, whose operators poll for themselves.
+    public static func namesInterface(_ source: String) -> Bool {
+        interfaceNames.contains { name in
+            var from = source.startIndex
+            while let found = source.range(of: "." + name, range: from..<source.endIndex) {
+                let next = source[found.upperBound...].first
+                let goesOn = next.map { $0 == "_" || $0.isLetter || $0.isNumber } ?? false
+                if !goesOn, !source[..<found.lowerBound].hasSuffix("ops") { return true }
+                from = found.upperBound
+            }
+            return false
+        }
     }
 
     /// The operators that pick a brush: `brush.asset_activate`, the line
@@ -99,10 +135,15 @@ public enum ScriptThread {
     public static let brushPickNote =
         "Running on the main thread: picking a brush needs Blender's workspace, which Blender gives out there only."
 
+    /// Said instead when the run is there because it names Blender's window,
+    /// screen or workspace.
+    public static let interfaceNote =
+        "Running on the main thread: Blender gives out its window, screen and workspace there only."
+
     /// The note for a run of `source` that `needsMainThread` put on the main thread.
     public static func note(for source: String) -> String {
         if readsFile(source) { return fileReadNote }
-        if !source.contains("temp_override") && picksBrush(source) { return brushPickNote }
-        return mainThreadNote
+        if source.contains("temp_override") { return mainThreadNote }
+        return picksBrush(source) ? brushPickNote : interfaceNote
     }
 }

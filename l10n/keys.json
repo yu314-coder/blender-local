@@ -2965,6 +2965,7 @@
  "Run Scripts Off the Main Thread",
  "Run failed",
  "Running",
+ "Running on the main thread: Blender gives out its window, screen and workspace there only.",
  "Running on the main thread: loading a file takes down Blender's screen, which exists there only.",
  "Running on the main thread: picking a brush needs Blender's workspace, which Blender gives out there only.",
  "Running on the main thread: temp_override needs the window, area and region Blender gives out there only.",

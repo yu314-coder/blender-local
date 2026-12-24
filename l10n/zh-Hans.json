@@ -943,6 +943,7 @@
  "Run Scripts Off the Main Thread": "在主线程之外运行脚本",
  "Run failed": "运行失败",
  "Running": "运行中",
+ "Running on the main thread: Blender gives out its window, screen and workspace there only.": "正在主线程上运行：Blender 只在主线程上提供窗口、屏幕和工作区。",
  "Running on the main thread: loading a file takes down Blender's screen, which exists there only.": "正在主线程上运行：加载文件会拆除 Blender 的屏幕，而屏幕只存在于主线程。",
  "Running on the main thread: picking a brush needs Blender's workspace, which Blender gives out there only.": "正在主线程上运行：选取笔刷需要 Blender 的工作区，而 Blender 只在主线程上提供工作区。",
  "Running on the main thread: temp_override needs the window, area and region Blender gives out there only.": "正在主线程上运行：temp_override 需要 Blender 只在主线程上提供的窗口、区域和区块。",

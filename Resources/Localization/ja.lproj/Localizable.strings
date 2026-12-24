@@ -2874,6 +2874,7 @@
 "Run Scripts Off the Main Thread" = "メインスレッド外でスクリプトを実行";
 "Run failed" = "実行に失敗しました";
 "Running" = "実行中";
+"Running on the main thread: Blender gives out its window, screen and workspace there only." = "メインスレッドで実行中: Blender はウィンドウ・画面・ワークスペースをメインスレッドでしか渡しません。";
 "Running on the main thread: loading a file takes down Blender's screen, which exists there only." = "メインスレッドで実行中: ファイルの読み込みは Blender の画面を閉じますが、画面はメインスレッドにしかありません。";
 "Running on the main thread: picking a brush needs Blender's workspace, which Blender gives out there only." = "メインスレッドで実行中: ブラシの選択には Blender のワークスペースが必要で、Blender はそれをメインスレッドでしか渡しません。";
 "Running on the main thread: temp_override needs the window, area and region Blender gives out there only." = "メインスレッドで実行中: temp_override には Blender がメインスレッドでしか渡さないウィンドウ・エリア・リージョンが必要です。";

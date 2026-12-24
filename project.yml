@@ -160,7 +160,7 @@ targets:
         # not continue BenchCode's build numbering.
         MARKETING_VERSION: "1.4.2"
         # Build numbers restart with each version: 1.1 starts at build 1.
-        CURRENT_PROJECT_VERSION: "10"
+        CURRENT_PROJECT_VERSION: "11"
 
         # The main thread's stack, 8 MB as a Mac's is, not iOS's 1 MB. The
         # first layout resolves LayoutWorkspace's view types, nested deeply
@@ -254,5 +254,5 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Blender Local
         MARKETING_VERSION: "1.4.2"
-        CURRENT_PROJECT_VERSION: "10"
+        CURRENT_PROJECT_VERSION: "11"
         SKIP_INSTALL: YES

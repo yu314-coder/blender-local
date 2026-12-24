@@ -1285,6 +1285,7 @@
  "Run Scripts Off the Main Thread": "Executar scripts fora da thread principal",
  "Run failed": "Falha na execução",
  "Running": "Em execução",
+ "Running on the main thread: Blender gives out its window, screen and workspace there only.": "Executando na thread principal. O Blender fornece a janela, a tela e o espaço de trabalho só nessa thread.",
  "Running on the main thread: loading a file takes down Blender's screen, which exists there only.": "Executando na thread principal. Carregar um arquivo fecha a tela do Blender, que só existe nessa thread.",
  "Running on the main thread: picking a brush needs Blender's workspace, which Blender gives out there only.": "Executando na thread principal. A seleção de pincéis requer o espaço de trabalho do Blender, disponível só nessa thread.",
  "Running on the main thread: temp_override needs the window, area and region Blender gives out there only.": "Executando na thread principal. temp_override requer a janela, a área e a região que o Blender fornece só nessa thread.",

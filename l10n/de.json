@@ -1370,6 +1370,7 @@
  "Run Scripts Off the Main Thread": "Skripte außerhalb des Hauptthreads ausführen",
  "Run failed": "Ausführung fehlgeschlagen",
  "Running": "Läuft",
+ "Running on the main thread: Blender gives out its window, screen and workspace there only.": "Läuft im Hauptthread: Blender gibt Fenster, Bildschirm und Arbeitsplatz nur dort heraus.",
  "Running on the main thread: loading a file takes down Blender's screen, which exists there only.": "Läuft im Hauptthread: Das Laden einer Datei baut Blenders Bildschirm ab, der nur dort existiert.",
  "Running on the main thread: picking a brush needs Blender's workspace, which Blender gives out there only.": "Läuft im Hauptthread: Das Wählen eines Pinsels braucht Blenders Arbeitsplatz, den Blender nur dort herausgibt.",
  "Running on the main thread: temp_override needs the window, area and region Blender gives out there only.": "Läuft im Hauptthread: temp_override braucht Fenster, Bereich und Region, die Blender nur dort herausgibt.",

@@ -245,3 +245,24 @@ final class MainHold: @unchecked Sendable {
 func bk_main_hold(_ on: Int32) {
     if on != 0 { MainHold.begin() } else { MainHold.end() }
 }
+
+/// One call of `_blenderkit.on_main`: Python the script's thread has the main
+/// thread run, because Blender gives out its window and screen there only
+/// (`_blenderkit_context.py`). The script's thread has let go of Python's lock
+/// before it gets here, which `work` takes: with it held, a main thread that
+/// wanted it for anything else would wait for the script and the script for
+/// the main thread.
+///
+/// `turning`: for Python that takes seconds, such as Blender's glTF exporter.
+/// The heartbeat gives the window its turns between two bytecodes, as in a
+/// script that runs on the main thread. A thread of its own for that is not
+/// worth starting for the calls that take microseconds.
+@_cdecl("bk_run_on_main")
+func bk_run_on_main(_ work: @convention(c) (UnsafeMutableRawPointer?) -> Void,
+                    _ info: UnsafeMutableRawPointer?, _ turning: Int32) {
+    onMain {
+        let heartbeat = turning != 0 ? ConsoleStream.startHeartbeat() : nil
+        work(info)
+        heartbeat?.cancel()
+    }
+}

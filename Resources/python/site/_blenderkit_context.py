@@ -27,11 +27,17 @@ Loading a file is the other thing that needs the main thread. It takes down
 Blender's screen on the way (`guard_file_reads`), and on the script thread
 that crashed the app, so off the main thread the operators that do it are
 refused in words instead.
+
+What the screen answers of the context — the mode, the object in Edit Mode,
+the selected bones — and the operators that poll for it are missing on the
+script thread too. Those the main thread reads and runs for the script, one
+call at a time (the section "What a script's thread has the main thread do").
 """
 import os
 import sys
 import threading
 import warnings
+from functools import partial
 
 # The members Blender reads back through the main-thread-only accessors.
 UI_MEMBERS = ('window', 'screen', 'area', 'region')
@@ -462,12 +468,257 @@ def _is_main_thread():
         return threading.current_thread() is threading.main_thread()
 
 
+# ---------------------------------------------------------------------------
+# What a script's thread has the main thread do
+#
+# Blender gives out its window and its screen on the main thread only
+# (`ctx_wm_python_context_get`), and the screen is what answers most of the
+# context: the mode, the object in Edit Mode, the objects in the mode, the
+# bones that are selected. On the thread scripts run on `bpy.context.mode` read
+# 'OBJECT' in every Edit Mode and `bpy.context.edit_object` was not there, so a
+# script that went into Edit Mode had its next mesh operator refused: "context
+# is incorrect". Measured in the app on December 24, the same calls on each
+# thread over 18 modes and kinds of object: 46 members of the context missing
+# and 376 operators refused off the main thread only — in Object Mode already
+# `transform.translate` and its kind, `wm.obj_export` and every other file
+# Blender reads and writes itself, in Edit Mode nearly all of `mesh`, `curve`,
+# `armature`, `uv` and `font` — and a few let through that the mode refuses
+# (`object.align` in Edit Mode).
+#
+# So the script's thread has the main thread read those members and run those
+# operators, one call at a time, and goes on with the answer. Everything else
+# of the script, a render among it, stays where the interface keeps drawing.
+# `_blenderkit.on_main` hands the call over and waits for it. Only the thread
+# a script runs on may ask (`_blenderkit.script_thread`): a driver or a
+# render's handler runs on a thread of Blender's own, and the main thread may
+# be waiting for that one.
+#
+# Not the window, the screen and the workspace themselves: what is set on them
+# (`window.scene`, an area's type) asks the context for the window as it is
+# set, so a script that names them runs on the main thread from its first line
+# (`ScriptThread.namesInterface`).
+
+# The members the screen answers (`screen_context_dir`, screen_context.cc),
+# without the scene, the view layer and the six object members that the app's
+# Blender reads from the view layer where it has no screen
+# (`ctx_data_view_layer_object_fallback`, context.cc).
+# run-context-blender-check.sh holds the two lists to Blender's own.
+SCREEN_MEMBERS = frozenset((
+    'selectable_objects', 'editable_objects', 'objects_in_mode', 'objects_in_mode_unique_data',
+    'visible_bones', 'editable_bones', 'selected_bones', 'selected_editable_bones',
+    'visible_pose_bones', 'selected_pose_bones', 'selected_pose_bones_from_active_object',
+    'active_bone', 'active_pose_bone', 'edit_object', 'sculpt_object', 'vertex_paint_object',
+    'weight_paint_object', 'image_paint_object', 'particle_edit_object', 'pose_object',
+    'active_nla_track', 'active_nla_strip', 'selected_nla_strips', 'selected_movieclip_tracks',
+    'annotation_data', 'annotation_data_owner', 'active_annotation_layer', 'grease_pencil',
+    'active_operator', 'active_action', 'selected_visible_actions', 'selected_editable_actions',
+    'visible_fcurves', 'editable_fcurves', 'selected_visible_fcurves', 'selected_editable_fcurves',
+    'active_editable_fcurve', 'selected_editable_keyframes', 'ui_list', 'property',
+    'asset_library_reference', 'active_strip', 'strips', 'selected_strips',
+    'selected_editable_strips', 'sequencer_scene'))
+# Those read from the view layer: off the main thread the scene's first one,
+# or the first not used for rendering (`BKE_view_layer_default_view`), where
+# the window may show another. Asked of the main thread only then.
+LAYER_MEMBERS = frozenset((
+    'view_layer', 'layer_collection', 'collection', 'active_object', 'object', 'selected_objects',
+    'selected_editable_objects', 'visible_objects', 'objects'))
+
+# The modules that work on Blender's own interface, which the app does not have
+# (`_blenderkit_sync._INTERFACE_MODULES`). Theirs stay refused on a script's
+# thread, as Blender refuses them there: they close its one window, split its
+# areas, open a splash screen or start its own playback.
+_INTERFACE_MODULES = ('screen', 'view2d', 'wm', 'ui', 'workspace')
+# But for these, which work on the scene.
+_SCENE_OPERATORS = frozenset((
+    'screen.frame_jump', 'screen.frame_offset', 'screen.keyframe_jump', 'screen.marker_jump',
+    'screen.time_jump',
+    'wm.append', 'wm.link', 'wm.id_linked_relocate',
+    'wm.alembic_export', 'wm.alembic_import', 'wm.fbx_import', 'wm.grease_pencil_export_pdf',
+    'wm.grease_pencil_export_svg', 'wm.grease_pencil_import_svg', 'wm.obj_export', 'wm.obj_import',
+    'wm.ply_export', 'wm.ply_import', 'wm.stl_export', 'wm.stl_import', 'wm.usd_export', 'wm.usd_import'))
+# Operators of the scene's modules that open a window or step Blender's own
+# undo, which the app's history keeps: refused there as well.
+_LEFT_REFUSED = frozenset(('render.view_show', 'render.view_cancel', 'ed.undo', 'ed.redo',
+                           'ed.undo_redo', 'ed.undo_history', 'ed.undo_push'))
+# What takes an object from one mode to another: on the main thread always, as
+# the app's own mode menu runs it. The mode's tool is made in Blender's
+# workspace, which it gives out there only, and Sculpt Mode's undo starts there
+# (`require_undo_stack`).
+_MODE_CHANGES = frozenset((
+    'object.mode_set', 'object.mode_set_with_submode', 'object.editmode_toggle',
+    'object.posemode_toggle', 'object.transfer_mode', 'sculpt.sculptmode_toggle',
+    'paint.weight_paint_toggle', 'paint.vertex_paint_toggle', 'paint.texture_paint_toggle',
+    'particle.particle_edit_toggle', 'curves.sculptmode_toggle', 'grease_pencil.paintmode_toggle',
+    'grease_pencil.sculptmode_toggle', 'grease_pencil.vertexmode_toggle',
+    'grease_pencil.weightmode_toggle'))
+# What Blender lets through on a script's thread and does less there, so on the
+# main thread always too. Measured in the app on December 24, about ninety
+# calls in Object Mode on each thread, and read from Blender's source for the
+# rest: the ones that ask for `selectable_objects` or `editable_objects` found
+# none (Select Random and Select More: finished, nothing selected); a new view
+# layer is shown in the window; a brush goes to the tool in the window's
+# workspace (`give_brush_tool`); a collection's exporters run operators that
+# poll for the window; and these of Blender's own written in Python read it
+# themselves, so every glTF export and Quick Liquid stopped at "'NoneType'
+# object has no attribute", and Quick Explode hands it to a `temp_override`,
+# which the guard below drops with a warning.
+# Not Quick Fur and Quick Smoke, which come out the same on either thread: the
+# redo panel runs them again on the script's, with the window turning, and a
+# hundred thousand hairs are 1.6 s on an M4.
+_FALL_SHORT = frozenset((
+    'object.select_random', 'object.select_more', 'object.select_less', 'object.paths_clear',
+    'scene.view_layer_add', 'brush.asset_activate',
+    'collection.export_all', 'collection.exporter_export', 'wm.collection_export_all',
+    'object.quick_explode', 'object.quick_liquid', 'import_scene.gltf', 'export_scene.gltf'))
+# Of those, the ones that take seconds and are written in Python: the window
+# gets its turns between two lines of theirs, as when the app's File menu runs
+# them (`BpySession.captureKeepingResponsive`).
+_TURNING = frozenset((
+    'collection.export_all', 'collection.exporter_export', 'wm.collection_export_all',
+    'object.quick_explode', 'object.quick_liquid', 'import_scene.gltf', 'export_scene.gltf'))
+# In a mode, Blender's operators go to the main thread, but these modules', which
+# go only where Blender refuses them here: a render takes minutes and does not
+# ask the context for the mode, and a file of a script's runs as the script does.
+_BY_POLL = ('render', 'script')
+# Every member that may be asked of the main thread: one look for the rest.
+_ASKED_MEMBERS = SCREEN_MEMBERS | LAYER_MEMBERS | {'mode'}
+
+
+def _script_thread():
+    """Whether this is a script's own thread, from which the main thread can be
+    asked. Never in desktop Blender or the simulator's stand-in; in the app
+    `_blenderkit.script_thread` itself, from `install` on (`_meet_app`)."""
+    return False
+
+
+def _on_main(function, *arguments):
+    """`function(*arguments)` on the main thread, which `_blenderkit.on_main`
+    does in the app."""
+    return function(*arguments)
+
+
+def _on_main_turning(function, *arguments):
+    """The same, with the window given its turns between two lines of Python
+    (`_blenderkit.on_main_turning`)."""
+    return function(*arguments)
+
+
+def _meet_app():
+    """The app's own for the stand-ins above, looked up once: the first is
+    asked at every operator and most reads of the context."""
+    global _script_thread, _on_main, _on_main_turning
+    app = sys.modules.get('_blenderkit')
+    asked, call = getattr(app, 'script_thread', None), getattr(app, 'on_main', None)
+    if asked is not None and call is not None:
+        _script_thread, _on_main = asked, call
+        _on_main_turning = getattr(app, 'on_main_turning', call)
+
+
+def _other_view_layer(context):
+    """Whether the window shows another view layer than the one Blender reads
+    off the main thread. One look at how many there are, for a scene with one."""
+    try:
+        scene = _struct_getattribute(context, 'scene')
+        if scene is None or len(scene.view_layers) < 2:
+            return False
+        windows = _struct_getattribute(context, 'window_manager').windows
+        return len(windows) > 0 and windows[0].view_layer != _struct_getattribute(context, 'view_layer')
+    except (AttributeError, RuntimeError, ReferenceError):
+        return False
+
+
+def _in_a_mode():
+    """Whether the active object is in a mode other than Object Mode, read from
+    the object: `bpy.context.mode` reads 'OBJECT' on a script's thread."""
+    import bpy
+    try:
+        active = bpy.context.view_layer.objects.active
+        return active is not None and active.mode != 'OBJECT'
+    except (AttributeError, RuntimeError, ReferenceError):
+        return False
+
+
+def _read_on_main(context, name):
+    """Whether `bpy.context.<name>` is read on the main thread for a script."""
+    if name in SCREEN_MEMBERS:
+        return True
+    if name == 'mode':
+        return _in_a_mode()
+    return name in LAYER_MEMBERS and _other_view_layer(context)
+
+
+def _read(context, name):
+    return _struct_getattribute(context, name)
+
+
+def _raw(guarded):
+    """Blender's own operator under the app's wrappers."""
+    operator = guarded._operator
+    while isinstance(operator, _Guarded):
+        operator = operator._operator
+    return operator
+
+
+def _in_python(path):
+    """Whether the operator is written in Python: Blender keeps the class of
+    those only (`bpy.types.OBJECT_OT_align`). Its own calls and its reads of
+    the context ask the main thread by themselves. Not a macro's, whose steps
+    Blender runs."""
+    import bpy
+    module, _, name = path.partition('.')
+    found = getattr(bpy.types, '%s_OT_%s' % (module.upper(), name), None)
+    return found is not None and not issubclass(found, bpy.types.Macro)
+
+
+def _runs_on_main(guarded, args):
+    """Whether the operator `guarded`, called with `args` on a script's thread,
+    is run on the main thread: one that changes the mode or falls short here,
+    any of Blender's in a mode or while the window shows another view layer,
+    and any that Blender refuses here."""
+    operator = _raw(guarded)
+    path = operator_path(operator.idname())
+    module = path.partition('.')[0]
+    if path in _MODE_CHANGES or path in _FALL_SHORT:
+        return True
+    if path in _LEFT_REFUSED or (module in _INTERFACE_MODULES and path not in _SCENE_OPERATORS):
+        return False
+    if module not in _INTERFACE_MODULES and module not in _BY_POLL:
+        import bpy
+        if (_in_a_mode() or _other_view_layer(bpy.context)) and not _in_python(path):
+            return True
+    return not _poll(operator, args)
+
+
+def _poll(operator, args):
+    """`operator`'s poll on this thread, in the execution context the call
+    names. True where the poll cannot be asked: the call says why itself."""
+    try:
+        return operator.poll(*[a for a in args[:1] if isinstance(a, str)])
+    except (AttributeError, TypeError, ValueError, RuntimeError):
+        return True
+
+
+def _poll_for(guarded):
+    """`bpy.ops.x.y.poll`: Blender's, asked where the call would run."""
+    def poll(*args):
+        if _script_thread() and _runs_on_main(guarded, args):
+            return _on_main(_poll_there, guarded, args)
+        return _raw(guarded).poll(*args)
+    poll.__doc__ = getattr(_raw(guarded).poll, '__doc__', None)
+    return poll
+
+
+def _poll_there(guarded, args):
+    return _raw(guarded).poll(*args)
+
+
 def install(bpy):
     """Wrap `bpy.types.Context.temp_override`, once. Returns whether it is wrapped.
 
     Guards the file-reading operators too (`guard_file_reads`), and counts the
     file loads that free Blender's undo stack (`require_undo_stack`).
     """
+    _meet_app()
     guard_file_reads(bpy)
     guard_library_write(bpy)
     _count_loads(bpy)
@@ -557,6 +808,11 @@ class _Guarded:
         def __call__(self, *args, **values):
             if _in_force:
                 refuse_stale_members(self)
+            if _script_thread() and _runs_on_main(self, args):
+                hand_over = _on_main_turning if operator_path(self.idname()) in _TURNING else _on_main
+                # A partial, so that a traceback has no more of the app's lines
+                # in it than the same call's on the main thread.
+                return hand_over(partial(call, self, *args, **values))
             return call(self, *args, **values)
         cls.__call__ = __call__
 
@@ -580,6 +836,8 @@ class _Guarded:
         # plain function, whose `__self__` would be the operator (`_unbound`).
         if name == '_operator':
             raise AttributeError(_SLOT_REFUSAL.format(what='This operator'))
+        if name == 'poll':
+            return _poll_for(self)
         return _unbound(getattr(self._operator, name))
 
     def __dir__(self):
@@ -1121,6 +1379,28 @@ class _UndoInArea(_Guarded):
             return self._operator(*args, **keywords)
 
 
+class _UndoPush(_Guarded):
+    # `ed.undo_push`, from a script: done, and nothing pushed, once the app's
+    # history keeps the steps (`_blenderkit_undo.keeps_steps`). A run is one
+    # step there, however many the script asks for. Pushed on Blender's stack
+    # all the same, it stood between two of the history's own: measured in
+    # desktop 5.2.1 with the app's history, a script that added a cube, pushed
+    # and added a sphere, then Undo — the sphere went and the cube stayed,
+    # under the name of the step before, and the scene the history began with
+    # could not be reached any more. The app's modules push for the history,
+    # and theirs is Blender's.
+    __slots__ = ()
+    __doc__ = _Guarded.__doc__
+
+    def __call__(self, *args, **keywords):
+        undo = sys.modules.get('_blenderkit_undo')
+        # The caller, past the wrapper `__init_subclass__` puts around this.
+        caller = sys._getframe(2).f_globals.get('__name__') or ''
+        if undo is not None and not caller.startswith('_blenderkit') and undo.keeps_steps():
+            return {'FINISHED'}
+        return self._operator(*args, **keywords)
+
+
 def flips_rotation(args, keywords):
     """Whether Blender would turn this `transform.rotate` call the other way
     than the app means: under the borrowed view a command runs in while Blender
@@ -1379,6 +1659,8 @@ def guard_file_reads(bpy):
             return _SculptEntry(operator, path)
         if path == 'transform.rotate':
             return _Rotate(operator, path)
+        if path == 'ed.undo_push':
+            return _UndoPush(_UndoInArea(operator, path) if _without_interface() else operator, path)
         if path in SCENE_SWITCHES:
             inner = _UndoInArea(operator, path) if _without_interface() else operator
             return _SceneSwitch(inner, path)
@@ -2506,6 +2788,8 @@ def _context_getattribute(self, name):
         caller = sys._getframe(1)
         if caller.f_globals is not _GLOBALS:
             _refuse_freed(caller, 'bpy.context.' + name)
+    if name in _ASKED_MEMBERS and _script_thread() and _read_on_main(self, name):
+        return _on_main(_read, self, name)
     if name == 'evaluated_depsgraph_get':
         # The vertex budget's gate first, for the view layer this context
         # evaluates (`_blenderkit_gate.before_evaluation`): a depsgraph

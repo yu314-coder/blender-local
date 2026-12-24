@@ -1061,6 +1061,7 @@
  "Run Scripts Off the Main Thread": "在主執行緒以外執行命令稿",
  "Run failed": "執行失敗",
  "Running": "執行中",
+ "Running on the main thread: Blender gives out its window, screen and workspace there only.": "在主執行緒上執行：Blender 只在主執行緒提供視窗、畫面和工作空間。",
  "Running on the main thread: loading a file takes down Blender's screen, which exists there only.": "在主執行緒上執行：載入檔案會關閉 Blender 的畫面，而該畫面只存在於主執行緒。",
  "Running on the main thread: picking a brush needs Blender's workspace, which Blender gives out there only.": "在主執行緒上執行：選擇筆刷需要 Blender 的工作空間，而 Blender 只在主執行緒提供。",
  "Running on the main thread: temp_override needs the window, area and region Blender gives out there only.": "在主執行緒上執行：temp_override 需要 Blender 只在主執行緒提供的視窗、區域和區塊。",

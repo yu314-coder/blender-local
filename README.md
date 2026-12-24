@@ -40,7 +40,9 @@ Questions, bugs and things you made: join the
   stack, with `.blend` checkpoints as the fallback. The scene autosaves, as a
   `.blend`, and comes back on launch.
 - **Scripts drive the same Blender.** The Scripting tab runs Python against the
-  scene the Layout tab shows.
+  scene the Layout tab shows. A script has a thread of its own, so the window
+  keeps working while it runs; what Blender allows only on the main thread is
+  run there for it, one call at a time.
 - **Blender's names.** Tools, menus, panels and commands Blender has are
   called what Blender 5.2 calls them, checked against Blender's own menus,
   toolbar and RNA; what Blender has no equivalent for keeps a name of the
@@ -254,6 +256,8 @@ Brazilian Portuguese is thanks to [danihmorais](https://github.com/danihmorais).
 **Scripting**
 - A Monaco editor with Blender-aware completion.
 - A Python console and the app's shell commands.
+- Scripts can use the tools of Edit Mode and the other modes, Blender's
+  transform operators, and its importers and exporters.
 
 **Files**
 - `.blend` save and open, Link and Append, and an Asset Browser.

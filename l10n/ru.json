@@ -914,6 +914,7 @@
  "Run Scripts Off the Main Thread": "Выполнять скрипты вне главного потока",
  "Run failed": "Запуск не удался",
  "Running": "Выполняется",
+ "Running on the main thread: Blender gives out its window, screen and workspace there only.": "Выполняется в главном потоке: окно, экран и рабочее пространство Blender выдаёт только там.",
  "Running on the main thread: loading a file takes down Blender's screen, which exists there only.": "Выполняется в главном потоке: загрузка файла сносит экран Blender, который существует только там.",
  "Running on the main thread: picking a brush needs Blender's workspace, which Blender gives out there only.": "Выполняется в главном потоке: для выбора кисти нужно рабочее пространство Blender, которое Blender выдаёт только там.",
  "Running on the main thread: temp_override needs the window, area and region Blender gives out there only.": "Выполняется в главном потоке: temp_override нужны окно, область и регион, которые Blender выдаёт только там.",

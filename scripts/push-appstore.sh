@@ -35,11 +35,16 @@ echo "== regenerating the project at build $BUILD =="
 ( cd "$ROOT" && CURRENT_PROJECT_VERSION="$BUILD" xcodegen generate >/dev/null )
 
 echo "== archiving =="
+# The whole log in a file: what stopped a build stands far above its last lines.
+LOG="$(mktemp -t bk-archive)"
 xcodebuild -project "$ROOT/BlenderLocal.xcodeproj" -scheme BlenderLocal \
     -configuration Release -destination 'generic/platform=iOS' \
     -archivePath "$ARCHIVE" \
     CURRENT_PROJECT_VERSION="$BUILD" \
-    archive | tail -3
+    archive > "$LOG" 2>&1 || {
+        grep -E "error:|\*\* ARCHIVE" "$LOG" | sort -u | head -20
+        echo "the archive failed; its log is $LOG"; exit 1; }
+tail -3 "$LOG"; rm -f "$LOG"
 
 # The built plist is the only place worth reading these back from: a key set
 # without the INFOPLIST_KEY_ prefix silently never reaches it.

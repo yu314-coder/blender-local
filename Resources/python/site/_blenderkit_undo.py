@@ -1042,6 +1042,13 @@ def cancel_rewind():
     return state()
 
 
+def keeps_steps():
+    """Whether the history has a step, so that one pushed on Blender's stack by
+    anything else would stand between two of its own
+    (`_blenderkit_context._UndoPush`)."""
+    return bool(_steps)
+
+
 def current_step():
     """The step the history stands at, as a handle for `back_to`; None with no
     step."""

@@ -2891,6 +2891,7 @@
 "Run Scripts Off the Main Thread" = "메인 스레드 밖에서 스크립트 실행";
 "Run failed" = "실행 실패";
 "Running" = "실행 중";
+"Running on the main thread: Blender gives out its window, screen and workspace there only." = "메인 스레드에서 실행 중: Blender는 창, 화면, 작업공간을 그곳에서만 제공합니다.";
 "Running on the main thread: loading a file takes down Blender's screen, which exists there only." = "메인 스레드에서 실행 중: 파일을 불러오면 Blender의 화면이 내려가는데, 화면은 그곳에만 있습니다.";
 "Running on the main thread: picking a brush needs Blender's workspace, which Blender gives out there only." = "메인 스레드에서 실행 중: 브러시를 고르려면 Blender의 작업공간이 필요한데, Blender는 그곳에서만 제공합니다.";
 "Running on the main thread: temp_override needs the window, area and region Blender gives out there only." = "메인 스레드에서 실행 중: temp_override에는 창, 영역, 리전이 필요한데, Blender는 그곳에서만 제공합니다.";
