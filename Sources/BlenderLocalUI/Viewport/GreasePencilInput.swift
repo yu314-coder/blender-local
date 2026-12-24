@@ -152,8 +152,12 @@ extension MetalViewportView.Coordinator {
             let down = CGPoint(x: now.x - travelled.x, y: now.y - travelled.y)
             switch g.state {
             case .began, .changed, .ended:
-                gpInput.owner = ObjectIdentifier(g)
+                // The last move's shape goes, and the drag still owns the next
+                // one: `cancel` lets the owner go, so it is named after. Named
+                // before, only the first event of a drag was the shape's, and
+                // the rest of it turned the view (python-ios-lib issue 4).
                 gpInput.cancel()
+                gpInput.owner = ObjectIdentifier(g)
                 renderer?.gpLiveStroke = GPLiveStroke()
                 let shape = parent.tool.greasePencilShape(from: down, to: now)
                 guard hypot(now.x - down.x, now.y - down.y) > 3,
@@ -375,18 +379,9 @@ extension MetalViewportView.Coordinator {
             debugStroke(path, erasing: erasing, view: view) { next(0.8) }
         } else if op.hasPrefix("shape-") {
             // `shape-line|box|circle`: a primitive tool's drag across the
-            // middle of the view, through the calls its drag makes.
+            // middle of the view, through the drag's own handler.
             let which: ActiveTool = op.hasSuffix("box") ? .gpBox : (op.hasSuffix("circle") ? .gpCircle : .gpLine)
-            let a = CGPoint(x: size.width * 0.35, y: size.height * 0.35)
-            let b = CGPoint(x: size.width * 0.65, y: size.height * 0.6)
-            let shape = which.greasePencilShape(from: a, to: b)
-            if beginGreasePencil(at: shape[0], in: view, pressure: 1, erasing: false) {
-                for point in shape { addGreasePencil(point, pressure: 1, in: view) }
-                endGreasePencil(in: view)
-            }
-            print("[bk] draw-op \(op): \(shape.count) points sent; "
-                  + "\(parent.scene.active?.greasePencilInfo.map { "\($0)".count } ?? -1) chars of info")
-            next(0.8)
+            debugShape(which, from: at(0.35, 0.35), to: at(0.65, 0.6)) { next(0.8) }
         } else if op.hasPrefix("frame-"), let frame = Int(op.dropFirst(6)) {
             let outcome = bridge.run("import _blenderkit_anim\n_blenderkit_anim.frame_set(\(frame))")
             print("[bk] draw-op \(op): " + (outcome.succeeded ? "frame \(parent.scene.frameCurrent)" : "REFUSED: \(outcome.error ?? "")"))
@@ -513,6 +508,34 @@ extension MetalViewportView.Coordinator {
         step()
     }
 
+    /// A primitive tool's drag, event by event through `handleOrbit` as a
+    /// finger's comes, and whether it made a stroke and left the view alone.
+    private func debugShape(_ tool: ActiveTool, from a: CGPoint, to b: CGPoint, done: @escaping () -> Void) {
+        let kept = parent.tool
+        func strokes() -> Int { parent.scene.active?.greasePencilInfo?.strokeCount ?? 0 }
+        parent.tool = tool
+        // The tool goes through SwiftUI's state: read back on a later turn.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            let before = strokes(), eye = self.parent.camera.eye
+            let drag = ScriptedPan(from: a)
+            var live = 0
+            for i in 0...12 {
+                let t = CGFloat(i) / 12
+                drag.move(to: CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t),
+                          i == 0 ? .began : (i == 12 ? .ended : .changed))
+                self.handleOrbit(drag)
+                live = max(live, self.renderer?.gpLiveStroke.points.count ?? 0)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                print("[bk] draw-op \(tool.label): \(strokes() - before) stroke(s) more, \(live) points shown while dragging, "
+                      + "the view \(simd_distance(eye, self.parent.camera.eye) < 1e-5 ? "kept" : "MOVED")")
+                fflush(stdout)
+                self.parent.tool = kept
+                done()
+            }
+        }
+    }
+
     private func debugReport() {
         guard let object = parent.scene.active else { print("[bk] draw report: no active object"); return }
         let info = object.greasePencilInfo
@@ -529,5 +552,24 @@ extension MetalViewportView.Coordinator {
               + "keys \(object.timelineKeys.map { String(Int($0.frame)) }.joined(separator: " "))")
         fflush(stdout)
     }
+}
+
+/// A one-finger drag told where it is, for the hooks that go through a drag's
+/// own handler.
+final class ScriptedPan: UIPanGestureRecognizer {
+    private let start: CGPoint
+    private var here: CGPoint
+    private var phase = UIGestureRecognizer.State.possible
+
+    init(from start: CGPoint) {
+        self.start = start; here = start
+        super.init(target: nil, action: nil)
+    }
+
+    func move(to point: CGPoint, _ phase: UIGestureRecognizer.State) { here = point; self.phase = phase }
+
+    override var state: UIGestureRecognizer.State { get { phase } set { phase = newValue } }
+    override func location(in view: UIView?) -> CGPoint { here }
+    override func translation(in view: UIView?) -> CGPoint { CGPoint(x: here.x - start.x, y: here.y - start.y) }
 }
 #endif

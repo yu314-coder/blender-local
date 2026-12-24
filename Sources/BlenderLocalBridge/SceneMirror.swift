@@ -25,11 +25,17 @@ public enum SceneMirror {
     /// is a Subdivision Surface. Read as flags rather than as a suffix, so one flag cannot
     /// hide another. The mesh is installed with `setEvaluatedMesh`: it is
     /// Blender's evaluated mesh, and the Swift stack never runs over it.
+    ///
+    /// `edges` are Blender's own, of a mesh with faces, and `drawnEdges` how
+    /// many of them it draws (`MeshData.drawnEdges`). Nil from the simulator's
+    /// stand-in, which has none, and for a mesh with no faces, whose edges
+    /// follow (`installEdges`): the sides of the triangles then stand in.
     public static func object(named name: String, kind: String,
                               matrix: UnsafeBufferPointer<Double>,
                               positions: UnsafeBufferPointer<Float>,
                               normals: UnsafeBufferPointer<Float>,
                               triangles: UnsafeBufferPointer<UInt32>,
+                              edges: UnsafeBufferPointer<UInt32>? = nil, drawnEdges: Int? = nil,
                               colour: SIMD4<Float>?,
                               previous: BKObject?) -> (object: BKObject, unchanged: Bool)? {
         guard matrix.count == 16, normals.count == positions.count,
@@ -53,11 +59,14 @@ public enum SceneMirror {
         obj.symmetry = symmetry(flags)
 
         var unchanged = false
-        if let old = previous, old.isMirrored,
-           old.evaluatedBase.matches(positions: positions, normals: normals, triangles: triangles) {
+        let base = previous.flatMap { $0.isMirrored ? $0.evaluatedBase : nil }
+        // The edges are compared too: dissolving a square's diagonal leaves
+        // the same vertices and may leave the same triangles.
+        let sameEdges = edges.map { base?.hasEdges($0, drawn: drawnEdges) ?? false } ?? true
+        if let base, sameEdges, base.matches(positions: positions, normals: normals, triangles: triangles) {
             // The same geometry as last time. Reusing it skips the edge
             // hashing and, in the merge, the GPU upload.
-            obj.setEvaluatedMesh(old.evaluatedBase)
+            obj.setEvaluatedMesh(base)
             unchanged = true
         } else {
             let count = positions.count / 3
@@ -71,14 +80,16 @@ public enum SceneMirror {
                                            SIMD3(normals[i], normals[i + 1], normals[i + 2])))
             }
             for t in triangles where Int(t) >= count { return nil }
-            if let old = previous, old.isMirrored, !triangles.isEmpty,
-               old.evaluatedBase.indices.elementsEqual(triangles) {
+            let known = base.flatMap { !triangles.isEmpty && MeshData.same($0.indices, triangles) ? $0 : nil }
+            if let known, sameEdges {
                 // Moved vertices, the same faces (a brush, a modifier's
                 // value, a transform in Edit Mode): the edges are the same.
-                obj.setEvaluatedMesh(MeshData(vertices: vertices, indices: old.evaluatedBase.indices,
-                                              edgesOf: old.evaluatedBase))
+                obj.setEvaluatedMesh(MeshData(vertices: vertices, indices: known.indices, edgesOf: known))
+            } else if let own = edges.flatMap({ Self.edges($0, vertexCount: count) }) {
+                obj.setEvaluatedMesh(MeshData(vertices: vertices, indices: known?.indices ?? Array(triangles),
+                                              blenderEdges: own, drawn: drawnEdges))
             } else {
-                obj.setEvaluatedMesh(MeshData(vertices: vertices, indices: Array(triangles)))
+                obj.setEvaluatedMesh(MeshData(vertices: vertices, indices: known?.indices ?? Array(triangles)))
             }
         }
 

@@ -58,7 +58,7 @@ extension ViewportRenderer {
         item.colour = SIMD3(colour.x, colour.y, colour.z)
         item.roughness = look.displayRoughness
         item.metallic = look.displayMetallic
-        item.wire = !selected ? SIMD3(0.55, 0.55, 0.55)
+        item.wire = !selected ? .zero
             : active ? SIMD3(1.000, 0.627, 0.157) : SIMD3(0.929, 0.341, 0.000)
         // As a surface's outline (`drawSelectionOutlines`): none round the
         // object being sculpted or painted, a fainter one under the Pencil.

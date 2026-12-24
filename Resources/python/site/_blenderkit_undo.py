@@ -107,7 +107,27 @@ def _context():
     return contextlib.nullcontext()
 
 
+def settle():
+    """Waits for Blender to finish storing the last sculpt strokes, before an
+    Undo or a Redo.
+
+    Blender compresses a stroke's positions on a thread of their own once the
+    stroke's step is pushed (`PositionUndoStorage`, sculpt_undo.cc). Taking a
+    step back waits for that on a plain mesh (`restore_position_mesh`), but not
+    on a Multires level (`restore_position_grids`): an Undo that came first
+    found nothing stored, gave nothing back, and the step after it was one
+    behind. Measured in desktop 5.2.1 with no code of the app's: an Undo
+    straight after a Grab on a 2-level cube was wrong 9 times in 10, and never
+    in 400 with this, nor on one thread. `bpy.app.memory_usage_undo` adds up
+    the steps' sizes, and waits for each to be known."""
+    size = getattr(bpy.app, 'memory_usage_undo', None)
+    if size is not None:
+        size()
+
+
 def _operator(name, **arguments):
+    if name in ('undo', 'redo'):
+        settle()
     with _context():
         result = getattr(bpy.ops.ed, name)(**arguments)
     if 'FINISHED' not in result:

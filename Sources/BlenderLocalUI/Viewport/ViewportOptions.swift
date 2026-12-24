@@ -6,7 +6,8 @@ import Foundation
 /// shown disabled, the way Blender greys out what does not apply, rather than
 /// appearing to work.
 struct ViewportOptions {
-    /// Blender's overlay toggle: grid, axes and object outlines.
+    /// Blender's overlay toggle: grid, axes, object outlines and what Edit
+    /// Mode draws over the object.
     var showOverlays = true
     /// Blender's X-Ray: surfaces become translucent so what is behind shows.
     var xray = false

@@ -2150,5 +2150,15 @@
  "Fur and hair": "Fell und Haar",
  "2D keyframes": "2D-Schlüsselbilder",
  "{Object ▸ Quick Effects ▸ Quick Fur} covers the selected mesh in fur. Then comb, cut and thicken it in Sculpt Mode; curls, braids and clumps are in {Properties ▸ Modifiers ▸ Add Modifier ▸ Hair}.": "{Object ▸ Quick Effects ▸ Quick Fur} überzieht die ausgewählte Masche mit Fell. Im Skulpturmodus kämmen, schneiden und verdichten Sie es; Locken, Zöpfe und Büschel finden Sie unter {Properties ▸ Modifiers ▸ Add Modifier ▸ Hair}.",
- "The Dope Sheet lists the layers of a Grease Pencil drawing. Move, duplicate and delete their keyframes there. In Draw Mode, {Draw ▸ Animation} inserts a blank one.": "Das DopeSheet listet die Ebenen einer Grease-Pencil-Zeichnung auf. Verschieben, duplizieren und löschen Sie dort ihre Schlüsselbilder. Im Zeichenmodus fügt {Draw ▸ Animation} ein leeres ein."
+ "The Dope Sheet lists the layers of a Grease Pencil drawing. Move, duplicate and delete their keyframes there. In Draw Mode, {Draw ▸ Animation} inserts a blank one.": "Das DopeSheet listet die Ebenen einer Grease-Pencil-Zeichnung auf. Verschieben, duplizieren und löschen Sie dort ihre Schlüsselbilder. Im Zeichenmodus fügt {Draw ▸ Animation} ein leeres ein.",
+ "How far apart the grid's lines are. Front, Top and the other straight views show finer lines as you zoom in. Any other view stops at 1 m, or 1 ft in Imperial, so set 0.1 for 10 cm.": "Abstand der Rasterlinien. Vorne, Oben und die anderen geraden Ansichten zeigen beim Heranzoomen feinere Linien. Jede andere Ansicht hört bei 1 m auf, bei imperialen Einheiten bei 1 ft. Für 10 cm also 0,1 einstellen.",
+ "100 Meters": "100 Meter",
+ "10 Meters": "10 Meter",
+ "10 Centimeters": "10 Zentimeter",
+ "Chains": "Ketten",
+ "Furlongs": "Furlongs",
+ "Thou": "Thou",
+ "Yards": "Yards",
+ "Closer zoom, finer grid": "Näher zoomen, feineres Raster",
+ "Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show finer grid lines as you zoom in, and the grid's unit is under the view's name.": "Zoomen Sie bis auf 1 mm an ein Objekt heran oder bis auf 500 m heraus. Vorne, Oben und die anderen geraden Ansichten zeigen beim Heranzoomen feinere Rasterlinien, und die Einheit des Rasters steht unter dem Namen der Ansicht."
 }

@@ -281,16 +281,16 @@ public enum AutoMerge {
             let t = Int(i) < target.count ? newIndex[target[Int(i)]] : -1
             return t >= 0 ? UInt32(t) : nil
         }
-        if mesh.indices.isEmpty {
+        var edges: [UInt32] = []
+        if mesh.indices.isEmpty || mesh.hasBlenderEdges {
             var seen = Set<UInt64>()
-            var edges: [UInt32] = []
             for e in stride(from: 0, to: mesh.edges.count - 1, by: 2) {
                 guard let a = remap(mesh.edges[e]), let b = remap(mesh.edges[e + 1]), a != b,
                       seen.insert(UInt64(min(a, b)) << 32 | UInt64(max(a, b))).inserted else { continue }
                 edges += [a, b]
             }
-            return MeshData(vertices: kept, wireEdges: edges)
         }
+        if mesh.indices.isEmpty { return MeshData(vertices: kept, wireEdges: edges) }
         var indices: [UInt32] = []
         indices.reserveCapacity(mesh.indices.count)
         for t in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
@@ -298,7 +298,8 @@ public enum AutoMerge {
                   let c = remap(mesh.indices[t + 2]), a != b, b != c, a != c else { continue }
             indices += [a, b, c]
         }
-        var result = MeshData(vertices: kept, indices: indices)
+        var result = mesh.hasBlenderEdges ? MeshData(vertices: kept, indices: indices, blenderEdges: edges)
+            : MeshData(vertices: kept, indices: indices)
         ModifierStack.recomputeNormals(&result, welded: true)
         return result
     }
@@ -769,8 +770,8 @@ struct PointTree {
 /// The viewport holds triangles, and a quad's diagonal is not one of
 /// Blender's edges. When the mirror has said which edges are real and which
 /// polygon each triangle came from (`EditTopology`), this rebuilds Blender's
-/// polygons from them; otherwise every triangle is a face and every triangle
-/// edge an edge.
+/// polygons from them; otherwise every triangle is a face, and every edge the
+/// mesh lists an edge.
 public struct MeshConnectivity: Sendable {
     public private(set) var edges: [SIMD2<Int32>] = []
     /// Each face's vertices.

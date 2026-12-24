@@ -65,9 +65,14 @@ struct SplitViewport: View {
                           onCommit: onCommit,
                           onStrokeEnd: onStrokeEnd)
             .overlay(alignment: .topLeading) {
-                ViewportInfoText(scene: scene, camera: camera, throughCamera: false)
-                    .padding(.leading, 14).padding(.top, 10)
-                    .allowsHitTesting(false)
+                GeometryReader { geo in
+                    // In a Quad View only the first view names the grid's unit.
+                    ViewportInfoText(scene: scene, camera: camera, throughCamera: false,
+                                     size: locked == nil || locked == .top ? geo.size : nil,
+                                     showsGrid: options.showOverlays)
+                        .padding(.leading, 14).padding(.top, 10)
+                }
+                .allowsHitTesting(false)
             }
             .overlay(alignment: .topTrailing) {
                 VStack(alignment: .trailing, spacing: 8) {

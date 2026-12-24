@@ -1146,7 +1146,8 @@ func bk_sync_push(_ name: UnsafePointer<CChar>?, _ kind: UnsafePointer<CChar>?,
                   _ normals: UnsafePointer<Float>?, _ ncount: Int32,
                   _ tris: UnsafePointer<UInt32>?, _ tcount: Int32,
                   _ selected: Int32, _ active: Int32,
-                  _ rgba: UnsafePointer<Float>?) -> Int32 {
+                  _ rgba: UnsafePointer<Float>?,
+                  _ edges: UnsafePointer<UInt32>?, _ ecount: Int32, _ drawnEdges: Int32) -> Int32 {
     onMain {
         guard SceneSync.active,
               let name = name.map({ String(cString: $0) }),
@@ -1163,6 +1164,8 @@ func bk_sync_push(_ name: UnsafePointer<CChar>?, _ kind: UnsafePointer<CChar>?,
             positions: UnsafeBufferPointer(start: verts, count: Int(vcount)),
             normals: UnsafeBufferPointer(start: normals, count: Int(ncount)),
             triangles: UnsafeBufferPointer(start: tris, count: Int(tcount)),
+            edges: ecount < 0 ? nil : UnsafeBufferPointer(start: edges, count: edges == nil ? 0 : Int(ecount)),
+            drawnEdges: drawnEdges < 0 ? nil : Int(drawnEdges),
             colour: rgba.map { SIMD4($0[0], $0[1], $0[2], $0[3]) },
             previous: SceneSync.previous[name])
         else { return -1 }
@@ -1197,8 +1200,7 @@ func bk_sync_end() {
 }
 
 /// The edges of the mesh just pushed, for one with no faces: a wire circle,
-/// an unfilled curve. `bk_sync_push` carries triangles only, and the mirror
-/// used to drop every mesh that had none.
+/// an unfilled curve. The mirror used to drop every mesh that had none.
 @_cdecl("bk_sync_edges")
 func bk_sync_edges(_ name: UnsafePointer<CChar>?, _ edges: UnsafePointer<UInt32>?,
                    _ count: Int32) -> Int32 {
@@ -1994,16 +1996,17 @@ func bk_anim_set_frame(_ frame: Int32, _ subframe: Double,
 func bk_anim_set_mesh(_ name: UnsafePointer<CChar>?, _ verts: UnsafePointer<Float>?, _ vcount: Int32,
                       _ normals: UnsafePointer<Float>?, _ ncount: Int32,
                       _ tris: UnsafePointer<UInt32>?, _ tcount: Int32,
-                      _ edges: UnsafePointer<UInt32>?, _ ecount: Int32) -> Int32 {
+                      _ edges: UnsafePointer<UInt32>?, _ ecount: Int32, _ drawnEdges: Int32) -> Int32 {
     onMain {
         guard let scene = PythonSceneBridge.scene,
               let name = name.map({ String(cString: $0) }) else { return -1 }
-        // -1: a mesh with faces, whose edges come from its triangles.
+        // -1: none sent, and all of them drawn.
         return Int32(AnimationMirror.applyMesh(named: name,
                                                positions: animationBuffer(verts, vcount),
                                                normals: animationBuffer(normals, ncount),
                                                triangles: animationBuffer(tris, tcount),
                                                edges: ecount < 0 ? nil : animationBuffer(edges, ecount),
+                                               drawnEdges: drawnEdges < 0 ? nil : Int(drawnEdges),
                                                to: scene, index: SceneMirror.frameIndex))
     }
 }

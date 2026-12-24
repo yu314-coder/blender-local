@@ -828,21 +828,25 @@ static PyObject *bk_sync_end_py(PyObject *self, PyObject *args)
 }
 
 /// push(name, kind, matrix(16 doubles as bytes), verts, normals, tris,
-///      selected, active, rgba)
+///      selected, active, rgba[, edges[, drawn]]): `edges` are Blender's, of a
+/// mesh with faces, and `drawn` how many of them it draws.
 static PyObject *bk_sync_push_py(PyObject *self, PyObject *args)
 {
     const char *name, *kind;
-    Py_buffer mat, verts, norms, tris, rgba;
-    int selected = 0, active = 0;
-    if (!PyArg_ParseTuple(args, "ssy*y*y*y*iiy*", &name, &kind, &mat,
-                          &verts, &norms, &tris, &selected, &active, &rgba)) {
+    Py_buffer mat, verts, norms, tris, rgba, edges;
+    int selected = 0, active = 0, drawn = -1;
+    edges.buf = NULL; edges.obj = NULL; edges.len = 0;
+    if (!PyArg_ParseTuple(args, "ssy*y*y*y*iiy*|y*i", &name, &kind, &mat,
+                          &verts, &norms, &tris, &selected, &active, &rgba, &edges, &drawn)) {
         return NULL;
     }
+    int has_edges = PyTuple_GET_SIZE(args) > 9;
     if (mat.len != 16 * sizeof(double) || rgba.len != 4 * sizeof(float) ||
         verts.len % (3 * sizeof(float)) || norms.len != verts.len ||
-        tris.len % (3 * sizeof(unsigned int))) {
+        tris.len % (3 * sizeof(unsigned int)) || edges.len % (2 * sizeof(unsigned int))) {
         PyBuffer_Release(&mat); PyBuffer_Release(&verts); PyBuffer_Release(&norms);
         PyBuffer_Release(&tris); PyBuffer_Release(&rgba);
+        if (has_edges) PyBuffer_Release(&edges);
         PyErr_SetString(PyExc_ValueError, "invalid viewport buffer dimensions");
         return NULL;
     }
@@ -851,9 +855,12 @@ static PyObject *bk_sync_push_py(PyObject *self, PyObject *args)
                           (const float *)verts.buf, (int)(verts.len / 4),
                           (const float *)norms.buf, (int)(norms.len / 4),
                           (const unsigned int *)tris.buf, (int)(tris.len / 4),
-                          selected, active, (const float *)rgba.buf);
+                          selected, active, (const float *)rgba.buf,
+                          has_edges ? (const unsigned int *)edges.buf : NULL,
+                          has_edges ? (int)(edges.len / 4) : -1, drawn);
     PyBuffer_Release(&mat); PyBuffer_Release(&verts); PyBuffer_Release(&norms);
     PyBuffer_Release(&tris); PyBuffer_Release(&rgba);
+    if (has_edges) PyBuffer_Release(&edges);
     if (rc != 0) {
         PyErr_SetString(PyExc_ValueError, "malformed mesh in sync push");
         return NULL;
@@ -1222,8 +1229,9 @@ static PyObject *bk_anim_mesh_py(PyObject *self, PyObject *args)
 {
     const char *name;
     Py_buffer verts, norms, tris, edges;
+    int drawn = -1;
     edges.buf = NULL; edges.obj = NULL; edges.len = 0;
-    if (!PyArg_ParseTuple(args, "sy*y*y*|y*", &name, &verts, &norms, &tris, &edges)) return NULL;
+    if (!PyArg_ParseTuple(args, "sy*y*y*|y*i", &name, &verts, &norms, &tris, &edges, &drawn)) return NULL;
     int has_edges = PyTuple_GET_SIZE(args) > 4;
     int rc = -1;
     if (verts.len % (3 * sizeof(float)) == 0 && norms.len == verts.len &&
@@ -1234,7 +1242,7 @@ static PyObject *bk_anim_mesh_py(PyObject *self, PyObject *args)
                               (const unsigned int *)tris.buf,
                               (int)(tris.len / sizeof(unsigned int)),
                               has_edges ? (const unsigned int *)edges.buf : NULL,
-                              has_edges ? (int)(edges.len / sizeof(unsigned int)) : -1);
+                              has_edges ? (int)(edges.len / sizeof(unsigned int)) : -1, drawn);
     }
     PyBuffer_Release(&verts); PyBuffer_Release(&norms); PyBuffer_Release(&tris);
     if (has_edges) PyBuffer_Release(&edges);

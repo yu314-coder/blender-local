@@ -133,6 +133,9 @@
 "1 Cut" = "1개 잘라내기";
 "1 item" = "1개 항목";
 "1 point" = "1 포인트";
+"10 Centimeters" = "10 센티미터";
+"10 Meters" = "10 미터";
+"100 Meters" = "100 미터";
 "11 Samples" = "11 샘플";
 "16 Samples" = "16 샘플";
 "250 ms (33 ms); Slow 250 ms to 1 s, or frames past 33 ms; Freeze past 1 s; Failed on " = "250 ms 미만(33 ms); 느림: 250 ms~1 s 또는 33 ms를 넘는 프레임; 멈춤: 1 s 초과; 실패: ";
@@ -651,6 +654,7 @@
 "Centers" = "중심";
 "Centimeters" = "센티미터";
 "Chain Length" = "체인 길이";
+"Chains" = "체인";
 "Change Case" = "대소문자를 변경";
 "Change its numbers at any time: a modifier never changes the mesh itself." = "수치는 언제든지 바꿀 수 있습니다. 모디파이어는 메시 자체를 바꾸지 않습니다.";
 "Change the Lock On Vertex Groups" = "버텍스 그룹에 대한 잠금을 변경";
@@ -738,6 +742,7 @@
 "Close Sidebar" = "사이드바 닫기";
 "Close needs a selected stroke that is open" = "닫기에는 열려 있는 선택된 스트로크가 필요합니다";
 "Closed" = "닫힘";
+"Closer zoom, finer grid" = "더 가까운 줌, 더 촘촘한 격자";
 "Closest" = "가까운";
 "Cloth" = "옷감";
 "Cloth Damping" = "천 감쇠";
@@ -1563,6 +1568,7 @@
 "Horizontal" = "수평";
 "Horizontal Split" = "수평 분할";
 "How Do I…" = "사용 방법…";
+"How far apart the grid's lines are. Front, Top and the other straight views show finer lines as you zoom in. Any other view stops at 1 m, or 1 ft in Imperial, so set 0.1 for 10 cm." = "격자선의 간격입니다. 앞쪽, 위쪽처럼 축을 따라 보는 뷰에서는 줌인할수록 더 촘촘한 선이 나타납니다. 다른 뷰에서는 1 m(야드파운드법에서는 1 ft)가 최소이므로, 10 cm로 하려면 0.1로 설정합니다.";
 "How long since it started" = "시작한 후 경과 시간";
 "Hue" = "색조";
 "Ico Sphere" = "아이코 구체";
@@ -3984,6 +3990,7 @@
 "Y Subdivisions" = "Y 분할";
 "YXZ Euler" = "YXZ 오일러";
 "YZX Euler" = "YZX 오일러";
+"Yards" = "야드";
 "Your .blend files are in the Files app under Blender Local, and in {File ▸ Open Recent}." = ".blend 파일은 파일 앱의 Blender Local과 {File ▸ Open Recent}에 있습니다.";
 "Your scene came back: " = "씬이 돌아왔습니다: ";
 "Your scene did NOT come back exactly: " = "씬이 정확히 돌아오지 않았습니다: ";
@@ -4002,6 +4009,7 @@
 "Zoom Region (Shift+B): a box over the middle" = "영역 줌 (Shift+B): 가운데를 덮는 박스";
 "Zoom Region: %.2f m to %.2f m" = "영역 줌: %.2f m → %.2f m";
 "Zoom Region…" = "영역 줌…";
+"Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show finer grid lines as you zoom in, and the grid's unit is under the view's name." = "물체에서 1 mm까지 줌인하고 500 m까지 줌아웃할 수 있습니다. 앞쪽, 위쪽처럼 축을 따라 보는 뷰에서는 줌인할수록 더 촘촘한 격자선이 나타나고, 격자의 단위가 뷰 이름 아래에 표시됩니다.";
 "{Density} fills in thin places, {Add} plants single hairs and {Delete} takes hair away." = "{Density}는 성긴 곳을 채우고, {Add}는 한 가닥씩 심고, {Delete}는 헤어를 없앱니다.";
 "{Edit ▸ Undo History} goes back to any step. {Repeat Last} does the last command again, and {Batch Rename…} renames many things at once." = "{Edit ▸ Undo History}에서는 원하는 단계로 돌아갑니다. {Repeat Last} 명령은 마지막 명령을 다시 실행하고, {Batch Rename…} 명령은 여러 이름을 한 번에 바꿉니다.";
 "{File ▸ Export} writes the same kinds. To export part of the scene, select it first and choose the selection in the export sheet." = "{File ▸ Export} 메뉴는 같은 형식으로 내보냅니다. 씬의 일부만 내보내려면 먼저 선택한 다음 내보내기 시트에서 선택 항목을 고르세요.";

@@ -259,13 +259,13 @@ def _symmetry(obj):
 def _push_placeholder(obj, active_name, surface=None):
     # Non-mesh objects still belong in the outliner and can be transformed.
     # One origin point and no triangles gives them bounds without fake geometry.
-    # `surface`: the (positions, normals, triangles) hair was made into.
+    # `surface`: the (positions, normals, triangles, edges) hair was made into.
     if surface is None:
         surface = (array('f', [0, 0, 0]).tobytes(), array('f', [0, 0, 1]).tobytes(), b'')
     _blenderkit.sync_push(obj.name, _kind(obj),
-        _matrix_bytes(obj.matrix_world), *surface,
+        _matrix_bytes(obj.matrix_world), *surface[:3],
         int(obj.select_get()), int(obj.name == active_name),
-        array('f', list(obj.color)).tobytes())
+        array('f', list(obj.color)).tobytes(), *surface[3:])
     _push_display(obj)
     _push_modifiers(obj)
     _push_relations(obj)
@@ -943,9 +943,13 @@ def _sync(report=False):
                     tris = _unhidden_triangles(mesh, tris)
                     ntris = len(tris) // 3
                 drawn_level = sculpt_display is not None and obj.name == active_name
+                # Blender's edges, for the lines drawn over the faces.
+                sides, drawn = None, -1
                 if drawn_level:
-                    co, normals, tris = sculpt_display
+                    co, normals, tris, sides = sculpt_display
                     nverts, ntris = len(co) // 3, len(tris) // 3
+                elif ntris:
+                    sides, drawn = _surface_edges(obj, mesh, hiding)
                 # No faces: a wire circle, an unfilled curve, an edge-only
                 # mesh. Its edges are what there is to draw and to pick; a
                 # mesh of loose vertices alone still arrives, with its bounds.
@@ -994,6 +998,7 @@ def _sync(report=False):
                     1 if obj.select_get() else 0,
                     1 if obj.name == active_name else 0,
                     colour.tobytes(),
+                    *(() if sides is None else (sides, drawn)),
                 )
                 if edit_result is not None:
                     try:
@@ -1391,15 +1396,113 @@ def _unhidden_triangles(mesh, tris):
 
 
 def _unhidden_edges(mesh, edges):
-    """A wire mesh's edges less the hidden ones, while editing."""
+    """A mesh's edges less the hidden ones, while editing."""
     hidden = _hidden_flags(mesh.edges)
     if hidden is None:
         return edges
     kept = array('I')
+    try:
+        import numpy as np
+
+        shown = np.frombuffer(hidden, dtype=np.int8) == 0
+        kept.frombytes(np.frombuffer(edges, dtype=np.uint32).reshape(-1, 2)[shown].tobytes())
+        return kept
+    except Exception:
+        pass
     for e in range(len(edges) // 2):
         if not hidden[e]:
             kept.extend(edges[2 * e:2 * e + 2])
     return kept
+
+
+def _surface_edges(obj, mesh, hiding):
+    """The edges of a mesh with faces, two vertices each, and how many of
+    them, from the first, Blender's wireframe draws (-1: all of them). None
+    for the simulator's stand-in, which has no edge list.
+
+    The viewport made its edges from the triangles, and so drew a diagonal
+    across every square in Wireframe: 18 lines on a cube that has 12 (a
+    comparison with desktop 5.2.1, December 24). Blender's own list, read
+    whole: 1.3 ms for the 2,002,000 edges of a million squares there."""
+    try:
+        edges = array('I', [0]) * (2 * len(mesh.edges))
+        mesh.edges.foreach_get('vertices', edges)
+    except (AttributeError, TypeError, RuntimeError):
+        return None, -1
+    if hiding:
+        # Hidden faces are not drawn in Edit and Sculpt Mode, nor their edges.
+        edges = _unhidden_edges(mesh, edges)
+    if getattr(obj, 'mode', '') == 'EDIT':
+        return edges, -1                            # Edit Mode draws every edge of the mesh being edited.
+    try:
+        return _optimal_display(obj, mesh, edges)
+    except (AttributeError, TypeError, ValueError, IndexError, ImportError) as error:
+        print(f"[Blender Local] {obj.name}: its Optimal Display could not be read: {error}")
+        return edges, -1
+
+
+# The modifiers after a Subdivision Surface that hand its mesh on with the same
+# edges: those that only move vertices or write their data. Any other makes a
+# mesh of its own, and Blender then draws every edge of it.
+_KEEPS_EDGES = {
+    'ARMATURE', 'CAST', 'CLOTH', 'COLLISION', 'CORRECTIVE_SMOOTH', 'CURVE', 'DATA_TRANSFER', 'DISPLACE',
+    'DYNAMIC_PAINT', 'HOOK', 'LAPLACIANDEFORM', 'LAPLACIANSMOOTH', 'LATTICE', 'MESH_CACHE', 'MESH_DEFORM',
+    'NODES', 'NORMAL_EDIT', 'PARTICLE_SYSTEM', 'SHRINKWRAP', 'SIMPLE_DEFORM', 'SMOOTH', 'SOFT_BODY',
+    'SURFACE', 'SURFACE_DEFORM', 'UV_PROJECT', 'UV_WARP', 'VERTEX_WEIGHT_EDIT', 'VERTEX_WEIGHT_MIX',
+    'VERTEX_WEIGHT_PROXIMITY', 'WARP', 'WAVE', 'WEIGHTED_NORMAL'}
+
+
+def _optimal_display(obj, mesh, edges):
+    """(edges, how many of them Blender draws), the drawn ones first.
+
+    A Subdivision Surface or Multires with Optimal Display on, as it is by
+    default, draws only what the edges it was given became
+    (`subsurf_optimal_display_edges`, which no script can read). Subdividing
+    puts those first: 2^level for each edge it was given, through vertices
+    numbered one after the other (subdiv_foreach.cc). So the mesh's own
+    counts say how many there are, and that numbering whether a Geometry
+    Nodes modifier after it handed on the same mesh. An Array or Mirror that
+    merges nothing repeats all of it. Checked in desktop 5.2.1 against an attribute
+    on the edges the modifier was given (scripts/run-wireframe-blender-check.sh)."""
+    level, copies = 0, 1
+    render = bpy.context.scene.render
+    for m in obj.modifiers:
+        if not m.show_viewport:
+            continue
+        if m.type in ('SUBSURF', 'MULTIRES'):
+            levels = min(m.levels, render.simplify_subdivision) if render.use_simplify else m.levels
+            if levels > 0:
+                level, copies = (levels if m.show_only_control_edges else 0), 1
+        elif m.type == 'ARRAY' and m.fit_type == 'FIXED_COUNT' and not m.use_merge_vertices:
+            copies *= max(m.count, 1)
+        elif m.type == 'MIRROR' and not any(m.use_bisect_axis):
+            copies *= 1 << sum(m.use_axis)
+        elif m.type not in _KEEPS_EDGES:
+            level = 0
+    count, corners = len(edges) // 2, len(mesh.loops)
+    if not level or count != len(mesh.edges) or count % copies or corners % (copies << 2 * level):
+        return edges, -1
+    import numpy as np
+
+    parts = 1 << level
+    count //= copies
+    own = count - (corners // copies >> 2 * level) * (parts >> 1) * (parts - 1)
+    if own <= 0 or own % parts:
+        return edges, -1
+    rows = np.frombuffer(edges, dtype=np.uint32).reshape(copies, count, 2)
+    # Vertices merged where the copies meet make a mesh of its own as well.
+    if any(not np.array_equal(rows[k], rows[0] + k * (len(mesh.vertices) // copies)) for k in range(1, copies)):
+        return edges, -1
+    ends = rows[0, :own].reshape(-1, parts, 2)
+    added = ends[0, 0, 1] + np.arange(len(ends) * (parts - 1), dtype=np.uint32).reshape(-1, parts - 1)
+    if not (np.array_equal(ends[:, :-1, 1], added) and np.array_equal(ends[:, 1:, 0], added)):
+        return edges, -1
+    if copies > 1:
+        edges = array('I')
+        edges.frombytes(rows[:, :own].tobytes())
+        edges.frombytes(rows[:, own:].tobytes())
+    return edges, own * copies
+
 
 # Modes the interface keeps for itself on top of Blender's object mode.
 # Texture Paint here is Swift working on the display cache, so Blender stays
@@ -1523,10 +1626,11 @@ _REALIZED_MOST = 300_000
 
 
 def _instances_of(obj, depsgraph):
-    """{mesh pointer: (co, triangles, [matrix, ...])} of what `obj` instances,
-    read once a pass for every object."""
-    import numpy
+    """{mesh pointer: ({'co', 'corners', 'corner_edges', 'edges', 'starts',
+    'sharp_face', 'sharp_edge'}, [matrix, ...])} of what `obj` instances, read
+    once a pass for every object."""
     if 'read' not in _instances_seen:
+        import numpy
         _instances_seen['read'] = True
         for inst in depsgraph.object_instances:
             if not inst.is_instance:
@@ -1537,67 +1641,91 @@ def _instances_of(obj, depsgraph):
                 continue
             parts = _instances_seen.setdefault(parent.original.name, {})
             key = data.as_pointer()
-            part = parts.get(key)
-            if part is None:
+            if key not in parts:
                 # The instance is only this while the loop is on it: its
                 # geometry is read now.
-                co = numpy.empty(len(data.vertices) * 3, dtype=numpy.float32)
-                data.vertices.foreach_get('co', co)
-                data.calc_loop_triangles()
-                triangles = numpy.empty(len(data.loop_triangles) * 3, dtype=numpy.int32)
-                data.loop_triangles.foreach_get('vertices', triangles)
-                part = parts[key] = (co.reshape(-1, 3), triangles.reshape(-1, 3), [])
-            part[2].append(numpy.array(inst.matrix_world, dtype=numpy.float64))
+                parts[key] = (_topology(data), [])
+            parts[key][1].append(numpy.array(inst.matrix_world, dtype=numpy.float64))
     return _instances_seen.get(obj.name)
+
+
+# A mesh's arrays as Blender keeps them, read and written whole:
+# `loops.foreach_get('edge_index')` takes 70 ms on 640,000 corners, these 0.05.
+_ARRAYS = {'co': ('position', 'vector', 3, 'f4'), 'edges': ('.edge_verts', 'value', 2, 'i4'),
+           'corners': ('.corner_vert', 'value', 1, 'i4'), 'corner_edges': ('.corner_edge', 'value', 1, 'i4'),
+           'sharp_face': ('sharp_face', 'value', 1, '?'), 'sharp_edge': ('sharp_edge', 'value', 1, '?')}
+
+
+def _topology(mesh):
+    """A mesh's own arrays, as `_instances_of` keeps them."""
+    import numpy
+    edges, corners, faces = len(mesh.edges), len(mesh.loops), len(mesh.polygons)
+    counts = dict(co=len(mesh.vertices), edges=edges, corners=corners, corner_edges=corners,
+                  sharp_face=faces, sharp_edge=edges)
+    found = {}
+    for name, (layer, field, width, kind) in _ARRAYS.items():
+        values = numpy.zeros(counts[name] * width, dtype=kind)
+        layer = mesh.attributes.get(layer)
+        if layer is not None and len(layer.data) == counts[name]:
+            layer.data.foreach_get(field, values)
+        found[name] = values.reshape(-1, width) if width > 1 else values
+    # (Unsigned, as Blender's own type says: signed took 5 ms, this 0.03.)
+    found['starts'] = numpy.empty(faces, dtype='u4')
+    mesh.polygons.foreach_get('loop_start', found['starts'])
+    return found
 
 
 def _realized_instances(obj, mesh, depsgraph):
     """A scratch mesh of `mesh` and what the object instances, in the
     object's own space, or None where it instances no mesh. The caller removes
-    it."""
+    it.
+
+    Its faces and edges are the instanced meshes' own, flat faces and sharp
+    edges among them: without those, a scatter of cubes was shaded as if each
+    were smooth."""
     try:
         import numpy
         parts = _instances_of(obj, depsgraph)
         if not parts:
             return None
-        total = sum(len(co) * len(matrices) for co, _, matrices in parts.values())
+        total = sum(len(part['co']) * len(matrices) for part, matrices in parts.values())
         stride = max(1, -(-total // _REALIZED_MOST))
         if stride > 1:
             print(f"[Blender Local] {obj.name} instances {total} vertices: every {stride}th instance is drawn.")
         inverse = numpy.array(obj.matrix_world.inverted_safe(), dtype=numpy.float64)
-        base = len(mesh.vertices)
-        cos, tris = [], []
-        offset = base
-        for co, triangles, matrices in parts.values():
-            chosen = matrices[::stride]
-            if not chosen or not len(triangles):
-                continue
-            local = numpy.einsum('ij,kjl->kil', inverse, numpy.stack(chosen))        # (k, 4, 4)
-            placed = numpy.einsum('kij,nj->kni', local[:, :3, :3], co) + local[:, None, :3, 3]
-            k, n = placed.shape[0], placed.shape[1]
-            cos.append(placed.reshape(-1, 3).astype(numpy.float32))
-            tris.append((triangles[None, :, :] + (offset + numpy.arange(k) * n)[:, None, None]).reshape(-1, 3))
-            offset += k * n
-        if not cos:
+        own = _topology(mesh)
+        placed = [(own, own['co'][None])]
+        for part, matrices in parts.values():
+            local = numpy.einsum('ij,kjl->kil', inverse, numpy.stack(matrices[::stride]))        # (k, 4, 4)
+            placed.append((part, numpy.einsum('kij,nj->kni', local[:, :3, :3], part['co']) + local[:, None, :3, 3]))
+        # Each copy's numbers go on from those of the copies before it.
+        joined, ahead = {name: [] for name in own}, dict(co=0, edges=0, corners=0)
+        for part, co in placed:
+            copies = numpy.arange(len(co))
+            joined['co'].append(co)
+            for name, of in (('edges', 'co'), ('corners', 'co'), ('corner_edges', 'edges'), ('starts', 'corners')):
+                joined[name].append(numpy.add.outer(ahead[of] + copies * len(part[of]), part[name]))
+            for name in ('sharp_face', 'sharp_edge'):
+                joined[name].append(numpy.tile(part[name], len(co)))
+            for name in ahead:
+                ahead[name] += len(co) * len(part[name])
+        if ahead['edges'] == len(own['edges']):
             return None
-        added_co = numpy.concatenate(cos)
-        added_tris = numpy.concatenate(tris).astype(numpy.int32)
+        joined = {name: numpy.concatenate([array.ravel() for array in arrays]) for name, arrays in joined.items()}
         made = mesh.copy()
-        old_loops, old_polys = len(made.loops), len(made.polygons)
-        own = numpy.empty(base * 3, dtype=numpy.float32)
-        made.vertices.foreach_get('co', own)
-        loop_verts = numpy.empty(old_loops, dtype=numpy.int32)
-        made.loops.foreach_get('vertex_index', loop_verts)
-        starts = numpy.empty(old_polys, dtype=numpy.int32)
-        made.polygons.foreach_get('loop_start', starts)
-        made.vertices.add(len(added_co))
-        made.loops.add(added_tris.size)
-        made.polygons.add(len(added_tris))
-        made.vertices.foreach_set('co', numpy.concatenate((own, added_co.ravel())))
-        made.loops.foreach_set('vertex_index', numpy.concatenate((loop_verts, added_tris.ravel())))
-        made.polygons.foreach_set('loop_start', numpy.concatenate(
-            (starts, old_loops + 3 * numpy.arange(len(added_tris), dtype=numpy.int32))))
-        made.update(calc_edges=True)
+        made.vertices.add(ahead['co'] - len(made.vertices))
+        made.edges.add(ahead['edges'] - len(made.edges))
+        made.loops.add(ahead['corners'] - len(made.loops))
+        made.polygons.add(len(joined['starts']) - len(made.polygons))
+        made.polygons.foreach_set('loop_start', joined['starts'].astype('u4'))
+        for name, (layer, field, _, kind) in _ARRAYS.items():
+            values = joined[name].astype(kind)
+            if kind != '?':
+                made.attributes[layer].data.foreach_set(field, values)
+            elif values.any():
+                layer = made.attributes.get(layer) or made.attributes.new(layer, 'BOOLEAN', 'FACE' if name == 'sharp_face' else 'EDGE')
+                layer.data.foreach_set(field, values)
+        made.update()
         return made
     except Exception as error:                      # noqa: BLE001 - the object is still drawn, without them
         print(f"[Blender Local] {obj.name}: its instances could not be drawn: {error}")

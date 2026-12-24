@@ -696,8 +696,11 @@ def push_mesh(obj, depsgraph):
         if ntris:
             # The arrays themselves, not copies of them (`tobytes` made 18 MB
             # of copies a call for a 378,008-vertex mesh): the bridge reads
-            # any buffer.
-            _blenderkit.anim_mesh(obj.name, co, normals, tris)
+            # any buffer. With Blender's edges, for a mesh whose faces the
+            # frame changed.
+            edges, drawn = _blenderkit_sync()._surface_edges(obj, mesh, hiding)
+            lines = () if edges is None else (edges,) if drawn < 0 else (edges, drawn)
+            _blenderkit.anim_mesh(obj.name, co, normals, tris, *lines)
             # And how Blender shades it, as the mirroring pass sends it: a
             # deformed flat face turns its normal with it, and a sculpt
             # stroke's chunk arrives here (`_blenderkit_sculpt._mirror`).

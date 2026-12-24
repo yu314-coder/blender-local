@@ -16,8 +16,18 @@ public struct MeshVertex: Sendable {
 public struct MeshData: Sendable {
     public var vertices: [MeshVertex]
     public var indices: [UInt32]
-    /// Unique edges, for the wireframe/outline overlay Blender draws.
+    /// Unique edges, two vertex indices each, for the lines Blender draws.
     public var edges: [UInt32]
+    /// Whether `edges` are Blender's own, in its order, loose ones included:
+    /// what the mirror sends. Otherwise they are the sides of the triangles
+    /// (`buildEdges`), with a diagonal across every square that Blender has
+    /// no edge for and draws no line along.
+    public var hasBlenderEdges = false
+    /// How many of `edges`, counted from the first, Blender draws. Fewer than
+    /// all of them under a Subdivision Surface or Multires with Optimal
+    /// Display on, Blender's default: only the ones the mesh's own edges
+    /// became, which come first (`_blenderkit_sync._optimal_display`).
+    public var drawnEdges: Int?
     /// One UV per vertex, empty until the mesh is unwrapped. Only the
     /// simulator's own projections write this; a mesh mirrored from Blender
     /// carries Blender's UVs in `cornerUVs` instead.
@@ -172,6 +182,17 @@ public struct MeshData: Sendable {
         self.vertices = vertices
         self.indices = indices
         self.edges = same.edges
+        self.hasBlenderEdges = same.hasBlenderEdges
+        self.drawnEdges = same.drawnEdges
+    }
+
+    /// Blender's triangles with Blender's edges (`hasBlenderEdges`).
+    public init(vertices: [MeshVertex], indices: [UInt32], blenderEdges: [UInt32], drawn: Int? = nil) {
+        self.vertices = vertices
+        self.indices = indices
+        self.edges = blenderEdges
+        self.hasBlenderEdges = true
+        self.drawnEdges = drawn
     }
 
     /// A mesh with no faces — a wire circle, an unfilled curve, an edge-only
@@ -181,10 +202,57 @@ public struct MeshData: Sendable {
         self.vertices = vertices
         self.indices = []
         self.edges = wireEdges
+        self.hasBlenderEdges = true
     }
 
     /// Edges and no faces: drawn and picked by its lines.
     public var isWire: Bool { indices.isEmpty && !edges.isEmpty }
+
+    /// The entries of `edges` the 3D View draws (`drawnEdges`).
+    public var drawnEdgeIndices: Int { min(2 * max(drawnEdges ?? .max / 4, 0), edges.count) }
+
+    /// Added to a vertex in `faceEnds`, for an edge that no face has.
+    public static let looseEnd: UInt32 = 1 << 31
+
+    /// The drawn edges by the first face along each, whose normal Blender's
+    /// wireframe is shaded with: two entries of `indices` an edge, in the
+    /// order of `edges`. An edge no face has goes by its vertices, with
+    /// `looseEnd` added.
+    public func faceEnds() -> [UInt32] {
+        let count = drawnEdgeIndices / 2
+        var ends = edges[..<(2 * count)].map { $0 | Self.looseEnd }
+        // The edges still waiting for a face, listed under their lower vertex.
+        var first = [Int32](repeating: -1, count: vertices.count)
+        var next = [Int32](repeating: -1, count: count)
+        for e in (0..<count).reversed() {
+            let low = Int(min(edges[2 * e], edges[2 * e + 1]))
+            next[e] = first[low]
+            first[low] = Int32(e)
+        }
+        for corner in indices.indices {
+            let after = corner % 3 == 2 ? corner - 2 : corner + 1
+            let a = indices[corner], b = indices[after]
+            let low = Int(min(a, b)), high = max(a, b)
+            var before = -1, e = Int(first[low])
+            while e >= 0, max(edges[2 * e], edges[2 * e + 1]) != high { (before, e) = (e, Int(next[e])) }
+            guard e >= 0 else { continue }
+            let same = edges[2 * e] == a
+            (ends[2 * e], ends[2 * e + 1]) = (UInt32(same ? corner : after), UInt32(same ? after : corner))
+            if before < 0 { first[low] = next[e] } else { next[before] = next[e] }
+        }
+        return ends
+    }
+
+    /// Whether these are its edges, and as many of them drawn.
+    func hasEdges(_ blender: UnsafeBufferPointer<UInt32>, drawn: Int?) -> Bool {
+        (hasBlenderEdges || blender.isEmpty) && drawnEdges == drawn && Self.same(edges, blender)
+    }
+
+    static func same(_ values: [UInt32], _ other: UnsafeBufferPointer<UInt32>) -> Bool {
+        guard values.count == other.count else { return false }
+        guard let bytes = other.baseAddress, !values.isEmpty else { return true }
+        return values.withUnsafeBytes { memcmp($0.baseAddress!, bytes, $0.count) == 0 }
+    }
 
     /// Each triangle contributes three edges; a shared edge appears twice, so
     /// deduplicate on the unordered pair.

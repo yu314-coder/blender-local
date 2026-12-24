@@ -572,7 +572,9 @@ struct LayoutWorkspace: View {
                             VStack(alignment: .leading, spacing: 0) {
                                 // Blender's view text: User Perspective, then the frame,
                                 // the collection and the active object.
-                                ViewportInfoText(scene: scene, camera: camera, throughCamera: inCameraView)
+                                ViewportInfoText(scene: scene, camera: camera, throughCamera: inCameraView,
+                                                 size: split == .quad ? nil : viewportSize,
+                                                 showsGrid: options.showOverlays)
                                     .padding(.leading, 14).padding(.top, 10)
                                     .allowsHitTesting(false)
                                 HStack { cutToolBar; pickBar; cursorToolBar; measureToolBar; Spacer(minLength: 0) }
@@ -2991,6 +2993,7 @@ struct LayoutWorkspace: View {
             case "edge": setSelectMode(.edge)
             case "face": setSelectMode(.face)
             case "sidebar": showsSidebar.toggle()
+            case "more": showsMore = true
             case "edit": toggleEditing()
             // The mode menu's Draw Mode, as a tap on it runs it (`drawMode`).
             case "draw": enterMode(.drawGreasePencil)
@@ -5754,6 +5757,17 @@ struct LayoutWorkspace: View {
                 // VIEW3D_PT_overlay_edit_mesh_measurement), each read from
                 // Blender (EditMeasure.swift).
                 moreSection("Viewport Overlays") {
+                    // Guides ▸ Scale (VIEW3D_PT_overlay_guides).
+                    if session.usesRealBlender {
+                        VStack(alignment: .leading, spacing: 4) {
+                            GridScaleField(value: scene.units.grid) { bridge?.run(GridSteps.scalePython($0)) }
+                                .disabled(session.isRunning)
+                            Text("How far apart the grid's lines are. Front, Top and the other straight views show finer lines as you zoom in. Any other view stops at 1 m, or 1 ft in Imperial, so set 0.1 for 10 cm.")
+                                .font(BTheme.Font.ui(11))
+                                .foregroundStyle(BTheme.textDim)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                     moreSwitch(MeasureOverlays.statisticsLabel, icon: "chart.bar.xaxis",
                                isOn: $options.measure.statistics,
                                note: !session.usesRealBlender

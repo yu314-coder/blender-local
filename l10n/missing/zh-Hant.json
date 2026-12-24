@@ -192,6 +192,7 @@
  "Vector((%@, %@, %@))",
  "With a trackpad or mouse, a right-click opens the context menu. ",
  "With {Render Engine} set to Cycles, {Properties ▸ Render} has a {Bake} panel. ",
+ "Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show ",
  "{Edit ▸ Undo History} goes back many steps at once.",
  "{Edit ▸ Undo History} goes back to any step. {Repeat Last} does the last command again, ",
  "{Object ▸ Quick Effects ▸ Quick Fur} covers the selected mesh in fur. Then comb, cut and thicken it in Sculpt Mode; ",

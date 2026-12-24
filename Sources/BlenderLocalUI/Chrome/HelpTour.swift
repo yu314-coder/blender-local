@@ -121,6 +121,9 @@ struct HelpStep {
         HelpStep(spot: .timeline, icon: "pencil.and.scribble", title: "2D keyframes",
                  text: "The Dope Sheet lists the layers of a Grease Pencil drawing. Move, duplicate and delete their keyframes there. "
                      + "In Draw Mode, {Draw ▸ Animation} inserts a blank one."),
+        HelpStep(spot: nil, icon: "plus.magnifyingglass", title: "Closer zoom, finer grid",
+                 text: "Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show "
+                     + "finer grid lines as you zoom in, and the grid's unit is under the view's name."),
         HelpStep(spot: .workspaces, icon: "point.3.connected.trianglepath.dotted", title: "Geometry Nodes",
                  text: "The {Geometry Nodes} tab opens the node editor of the active object. Tap {New}, then add and connect nodes; "
                      + "the 3D Viewport shows the result. The group's inputs are in {Properties ▸ Modifiers}."),

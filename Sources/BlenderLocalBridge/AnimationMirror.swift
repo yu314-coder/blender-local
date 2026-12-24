@@ -183,9 +183,11 @@ public enum AnimationMirror {
     /// again. Returns 1 when the mesh changed, 0 when it came back identical,
     /// and -1 when there is no such object or the buffers are malformed.
     ///
-    /// `edges` is sent for a mesh with no faces — a wire circle, a curve, an
-    /// edge-only mesh — whose lines are all there is to draw; nil for one with
-    /// faces, whose edges come from its triangles. `push_mesh` used to skip a
+    /// `edges` are Blender's, and `drawnEdges` how many of them it draws
+    /// (`MeshData.drawnEdges`); for a mesh with no faces — a wire circle, a
+    /// curve, an edge-only mesh — they are all there is to draw. Nil for one
+    /// with faces keeps the edges it has while its triangles stay the same,
+    /// and takes its triangles' sides otherwise. `push_mesh` used to skip a
     /// mesh with no triangles, so a deforming wire stood still through
     /// playback and moved only at the next whole mirror: measured in 5.2.1, a
     /// wire circle with a Wave was drawn 0.126 from where Blender had it at
@@ -203,7 +205,7 @@ public enum AnimationMirror {
     public static func applyMesh(named name: String, positions: UnsafeBufferPointer<Float>,
                                  normals: UnsafeBufferPointer<Float>,
                                  triangles: UnsafeBufferPointer<UInt32>,
-                                 edges: UnsafeBufferPointer<UInt32>? = nil,
+                                 edges: UnsafeBufferPointer<UInt32>? = nil, drawnEdges: Int? = nil,
                                  to scene: BKScene,
                                  index: ObjectNameIndex = ObjectNameIndex()) -> Int {
         // By the frame's shared index on device (SceneMirror.frameIndex), as
@@ -214,19 +216,12 @@ public enum AnimationMirror {
         else { return -1 }
         let vertexCount = positions.count / 3
         guard !triangles.contains(where: { Int($0) >= vertexCount }) else { return -1 }
-        // A mesh with faces draws the edges of its triangles; one without
-        // draws the edges Blender sent, none if it sent none.
-        var wire: [UInt32]?
-        if triangles.isEmpty {
-            guard let checked = SceneMirror.edges(edges ?? UnsafeBufferPointer(start: nil, count: 0),
-                                                  vertexCount: vertexCount)
-            else { return -1 }
-            wire = checked
-        }
-
+        // One with no faces draws the edges Blender sent, none if it sent none.
+        let edges = edges ?? (triangles.isEmpty ? UnsafeBufferPointer(start: nil, count: 0) : nil)
         let base = object.evaluatedBase
         let sameTopology = object.isMirrored && base.vertices.count == vertexCount
-            && base.indices.elementsEqual(triangles) && (wire == nil || base.edges == wire!)
+            && MeshData.same(base.indices, triangles)
+            && (edges.map { base.hasEdges($0, drawn: drawnEdges) } ?? true)
         if sameTopology, base.matches(positions: positions, normals: normals, triangles: triangles) {
             return 0
         }
@@ -250,8 +245,12 @@ public enum AnimationMirror {
                 vertices.append(MeshVertex(SIMD3(positions[p], positions[p + 1], positions[p + 2]),
                                            SIMD3(normals[p], normals[p + 1], normals[p + 2])))
             }
-            mesh = wire.map { MeshData(vertices: vertices, wireEdges: $0) }
-                ?? MeshData(vertices: vertices, indices: Array(triangles))
+            if let edges {
+                guard let own = SceneMirror.edges(edges, vertexCount: vertexCount) else { return -1 }
+                mesh = MeshData(vertices: vertices, indices: Array(triangles), blenderEdges: own, drawn: drawnEdges)
+            } else {
+                mesh = MeshData(vertices: vertices, indices: Array(triangles))
+            }
         }
         object.setEvaluatedMesh(mesh)
         object.editTopology = nil

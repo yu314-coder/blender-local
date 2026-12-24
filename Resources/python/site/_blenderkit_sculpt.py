@@ -1252,7 +1252,7 @@ def _sculpted_tree(obj):
         cached = _tree_cache.get(obj.name)
         if cached is not None and cached[0] == key:
             return cached[1]
-        co, _, tris = display
+        co, _, tris, _ = display
         vertices = list(zip(co[0::3], co[1::3], co[2::3]))
         triangles = list(zip(tris[0::3], tris[1::3], tris[2::3]))
         tree = BVHTree.FromPolygons(vertices, triangles, all_triangles=True)
@@ -1479,6 +1479,7 @@ def _run(stroke, elements, override_location, opening=0, anchor=False):
 def _undo_last():
     """Takes back the step this stroke pushed last, so the next chunk can
     replace it (the anchored and replayed brushes)."""
+    _undo.settle()
     result = bpy.ops.ed.undo()
     if 'FINISHED' not in result:
         raise Refusal("Blender's undo could not take the stroke back to replace it.")
@@ -1486,6 +1487,7 @@ def _undo_last():
 
 def _redo_last():
     """Puts back the step `_undo_last` took back (see `chunk`)."""
+    _undo.settle()
     result = bpy.ops.ed.redo()
     if 'FINISHED' not in result:
         raise Refusal("Blender's undo could not put the stroke's last step back.")
@@ -2118,8 +2120,8 @@ def _flush(obj):
 
 def multires_display(obj):
     """The mesh Blender's Sculpt Mode draws for an object sculpted on a
-    Multires level, as (vertex positions, normals, triangles) arrays, or None
-    for an object that is not.
+    Multires level, as (vertex positions, normals, triangles, edges) arrays,
+    or None for an object that is not.
 
     In Sculpt Mode Blender evaluates Multires into grids it draws itself, and
     the evaluated mesh a script can read is the base mesh: 1,106 vertices for
@@ -2176,14 +2178,16 @@ def multires_display(obj):
             drawn.vertices.foreach_get('normal', normals)
             tris = array('I', [0]) * (3 * len(drawn.loop_triangles))
             drawn.loop_triangles.foreach_get('vertices', tris)
+            edges = array('I', [0]) * (2 * len(drawn.edges))
+            drawn.edges.foreach_get('vertices', edges)
         finally:
             evaluated.to_mesh_clear()
     finally:
         bpy.data.objects.remove(temp)
         bpy.data.meshes.remove(mesh)
     _display_cache.clear()
-    _display_cache[obj.name] = (key, (co, normals, tris))
-    return co, normals, tris
+    _display_cache[obj.name] = (key, (co, normals, tris, edges))
+    return co, normals, tris, edges
 
 
 def _display_key(obj, modifier):
@@ -2424,8 +2428,7 @@ def _mirror(obj, final=True, stroke=None):
         return
     display = multires_display(obj) if final else None
     if display is not None:
-        co, normals, tris = display
-        _blenderkit.anim_mesh(obj.name, co.tobytes(), normals.tobytes(), tris.tobytes())
+        _blenderkit.anim_mesh(obj.name, *(values.tobytes() for values in display))
         push_mask(obj)
         return
     if active_multires(obj) is not None:

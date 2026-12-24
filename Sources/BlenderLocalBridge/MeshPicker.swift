@@ -140,17 +140,19 @@ public enum MeshPicker {
     /// A vertex is on screen when at least one triangle meeting it faces the
     /// camera. That is exact for a solid like a cube — the one corner at the
     /// back has all three of its triangles facing away — and close enough
-    /// elsewhere that it beats picking through the model. A mesh with no
-    /// triangles at all (loose vertices) has nothing to hide behind, so every
-    /// vertex counts.
+    /// elsewhere that it beats picking through the model. One no triangle
+    /// meets, loose or the end of a loose edge, always counts, and in a mesh
+    /// with no triangles at all every vertex does.
     static func visibleVertices(mesh: MeshData, eye: SIMD3<Float>,
                                 viewDirection: SIMD3<Float>? = nil) -> [Bool]? {
         guard mesh.indices.count >= 3 else { return nil }
         var front = [Bool](repeating: false, count: mesh.vertices.count)
+        var met = front
         var any = false
         var i = 0
         while i + 2 < mesh.indices.count {
             let ia = Int(mesh.indices[i]), ib = Int(mesh.indices[i + 1]), ic = Int(mesh.indices[i + 2])
+            met[ia] = true; met[ib] = true; met[ic] = true
             let a = mesh.vertices[ia].position
             let normal = cross(mesh.vertices[ib].position - a, mesh.vertices[ic].position - a)
             // Towards the eye, or — with no eye to be towards — against the
@@ -164,7 +166,9 @@ public enum MeshPicker {
         }
         // Nothing faces us — a plane seen from behind. Rather than refuse every
         // tap, pick as if the mesh were see-through.
-        return any ? front : nil
+        guard any else { return nil }
+        for v in met.indices where !met[v] { front[v] = true }
+        return front
     }
 
     /// The nearest triangle the tap's ray meets, as a triangle index.
@@ -196,10 +200,10 @@ public enum MeshPicker {
 
     /// The viewport edges a tap may choose.
     ///
-    /// The viewport's edge list is built from triangles, so a quad contributes
-    /// a diagonal Blender has no edge for — selecting one sends Blender an edge
-    /// it cannot find, and nothing happens. When the mirror has told us which
-    /// of them are Blender's, only those are offered.
+    /// An edge list built from triangles has a diagonal for every quad, which
+    /// Blender has no edge for — selecting one sends Blender an edge it cannot
+    /// find, and nothing happens. When the mirror has told us which of them
+    /// are Blender's (`EditTopology.realEdges`), only those are offered.
     static func pickableEdges(mesh: MeshData, topology: EditTopology?) -> [Int] {
         let all = Array(0..<(mesh.edges.count / 2))
         guard let real = topology?.realEdges, !real.isEmpty else { return all }

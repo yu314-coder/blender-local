@@ -124,6 +124,9 @@
 "1 Cut" = "1 次切割";
 "1 item" = "1 個項目";
 "1 point" = "1 個點";
+"10 Centimeters" = "10 公分";
+"10 Meters" = "10 公尺";
+"100 Meters" = "100 公尺";
 "11 Samples" = "11 個樣本";
 "16 Samples" = "16 個樣本";
 "250 ms (33 ms); Slow 250 ms to 1 s, or frames past 33 ms; Freeze past 1 s; Failed on " = "250 毫秒 (33 毫秒)；「緩慢」為 250 毫秒至 1 秒，或影格超過 33 毫秒；「凍結」為超過 1 秒；「失敗」為 ";
@@ -632,6 +635,7 @@
 "Centers" = "中心";
 "Centimeters" = "公分";
 "Chain Length" = "鏈長度";
+"Chains" = "鏈接";
 "Change Case" = "更改大小寫";
 "Change its numbers at any time: a modifier never changes the mesh itself." = "隨時都能更改它的數值：修改器不會改變網格本身。";
 "Change the Lock On Vertex Groups" = "更改頂點群組的鎖定";
@@ -719,6 +723,7 @@
 "Close Sidebar" = "關閉側欄";
 "Close needs a selected stroke that is open" = "「閉合」需要一個已選取的開放筆觸";
 "Closed" = "封閉";
+"Closer zoom, finer grid" = "更近的縮放，更細的格線";
 "Closest" = "最近";
 "Cloth" = "布料";
 "Cloth Damping" = "布料阻尼";
@@ -1410,6 +1415,7 @@
 "Full 3D needs about %.1f GB of memory free and %.1f GB is. Close other apps, or use Relief." = "完整 3D 需要約 %.1f GB 的可用記憶體，目前只有 %.1f GB。請關閉其他 App，或使用浮雕。";
 "Fur" = "絨毛";
 "Fur and hair" = "毛皮與毛髮";
+"Furlongs" = "弗隆";
 "Fuzz" = "絨毛";
 "G again did not slide the selection on %@" = "再按一次 G 沒有在 %@ 上滑動選取項";
 "GESTURE STATE DIFFERS FROM COMMIT" = "手勢狀態與提交不同";
@@ -1528,6 +1534,7 @@
 "Horizontal" = "水平";
 "Horizontal Split" = "水平分割";
 "How Do I…" = "操作教學…";
+"How far apart the grid's lines are. Front, Top and the other straight views show finer lines as you zoom in. Any other view stops at 1 m, or 1 ft in Imperial, so set 0.1 for 10 cm." = "格線之間的距離。前、頂部等正對軸向的檢視在放大時會顯示更細的線；其他檢視最細到 1 公尺（英制為 1 英呎），設為 0.1 即為 10 公分。";
 "How long since it started" = "從開始到現在的時間";
 "Hue" = "色相";
 "Ico Sphere" = "Ico 球體";
@@ -3559,6 +3566,7 @@
 "This scene has no camera. Add ▸ Camera, then Render Animation." = "此場景沒有攝影機。請新增 ▸ 攝影機，然後算繪動畫。";
 "This scene needs more memory than iPadOS gives Blender Local " = "此場景需要的記憶體超過 iPadOS 給予 Blender Local 的 ";
 "This scene needs more memory than iPadOS gives Blender Local for Cycles on the GPU. A lower Resolution %, smaller textures, Cycles on the CPU, or Eevee needs less." = "此場景需要的記憶體超過 iPadOS 給予 Blender Local 在 GPU 上執行 Cycles 的量。較低的解析度 %、較小的紋理、在 CPU 上執行 Cycles 或 Eevee 需要的記憶體較少。";
+"Thou" = "毫英吋";
 "Thousandth of an Inch" = "千分之一英寸";
 "Threshold" = "閾值";
 "Tile %@ of %@ · " = "圖塊 %@ / %@ · ";
@@ -3944,6 +3952,7 @@
 "Y Subdivisions" = "Y 細分";
 "YXZ Euler" = "YXZ 尤拉";
 "YZX Euler" = "YZX 尤拉";
+"Yards" = "碼";
 "Your .blend files are in the Files app under Blender Local, and in {File ▸ Open Recent}." = "您的 .blend 檔案位於「檔案」App 的 Blender Local 中，也可在{File ▸ Open Recent}中找到。";
 "Your scene came back: " = "您的場景已恢復： ";
 "Your scene did NOT come back exactly: " = "您的場景未完全恢復： ";
@@ -3962,6 +3971,7 @@
 "Zoom Region (Shift+B): a box over the middle" = "區域調焦 (Shift+B)：框選中間區域";
 "Zoom Region: %.2f m to %.2f m" = "區域調焦：%.2f m 至 %.2f m";
 "Zoom Region…" = "區域調焦…";
+"Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show finer grid lines as you zoom in, and the grid's unit is under the view's name." = "可放大到距物體 1 公釐，也可縮小到 500 公尺。前、頂部等正對軸向的檢視在放大時會顯示更細的格線，格線的單位寫在檢視名稱下方。";
 "{Density} fills in thin places, {Add} plants single hairs and {Delete} takes hair away." = "{Density}填補稀疏處，{Add}逐根種植，{Delete}去除毛髮。";
 "{Edit ▸ Undo History} goes back to any step. {Repeat Last} does the last command again, and {Batch Rename…} renames many things at once." = "{Edit ▸ Undo History}可返回任何一個步驟。{Repeat Last}會再次執行上一個命令，{Batch Rename…}可一次重新命名多個項目。";
 "{File ▸ Export} writes the same kinds. To export part of the scene, select it first and choose the selection in the export sheet." = "{File ▸ Export}可寫出相同的格式。若要匯出場景的一部分，請先選取這些物體，再於匯出面板中選擇僅匯出選取項。";

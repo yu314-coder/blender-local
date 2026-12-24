@@ -348,15 +348,15 @@ public enum GeometrySnap {
     /// Blender's edges and polygons, recovered from the triangles the viewport
     /// draws.
     ///
-    /// The viewport's edge list comes from triangles, so it holds the
-    /// diagonals triangulation added, which Blender has no edge for, and a
-    /// quad is two triangles where Blender has one face whose centre is not
-    /// either triangle's. The mirror says which is which in two ways: while
-    /// editing, Blender's own edges and each triangle's polygon
-    /// (`EditTopology`); otherwise the face corner behind each triangle
-    /// corner, sent with the UV map, from which `uvDiagonals` marks the
-    /// diagonals. A mesh with neither — no UV map, or the simulator's own
-    /// meshes — can only be taken as triangles, diagonals and all.
+    /// A quad is two triangles where Blender has one face, whose centre is
+    /// not either triangle's, and the side the two share is no edge of
+    /// Blender's. While editing, the mirror says which polygon each triangle
+    /// is of (`EditTopology`). Otherwise Blender's own edges tell
+    /// (`MeshData.hasBlenderEdges`): a side that is not among them is a
+    /// diagonal. In the simulator, whose edge list is made from the
+    /// triangles, the face corner behind each triangle corner says so when
+    /// there is a UV map (`uvDiagonals`), and a mesh with none can only be
+    /// taken as triangles, diagonals and all.
     struct Topology: Sendable {
         var triangles: [SIMD3<Int32>] = []
         var trianglePolygon: [Int32] = []
@@ -438,8 +438,9 @@ public enum GeometrySnap {
                     for e in 0..<pairCount where !real[e] { skip[e] = true }
                 }
             } else {
-                var mask = mesh.uvDiagonals
-                if mask.count != triangleCount, mesh.cornerLoops.count == mesh.indices.count {
+                var mask = mesh.hasBlenderEdges ? [] : mesh.uvDiagonals
+                if mask.count != triangleCount, !mesh.hasBlenderEdges,
+                   mesh.cornerLoops.count == mesh.indices.count {
                     mask = UVUnwrap.diagonals(cornerLoops: mesh.cornerLoops)
                 }
                 // Two triangles across a diagonal are one polygon; the
@@ -450,6 +451,32 @@ public enum GeometrySnap {
                     while parent[Int(x)] != x { parent[Int(x)] = parent[Int(parent[Int(x)])]; x = parent[Int(x)] }
                     return x
                 }
+                func join(_ s: Int32, _ t: Int32) {
+                    let a = root(s), b = root(t)
+                    if a != b { parent[Int(a)] = b }
+                }
+                if mesh.hasBlenderEdges {
+                    // The sides still waiting for the triangle across them,
+                    // listed under their lower vertex.
+                    var waiting: [(b: Int32, triangle: Int32, next: Int32)] = []
+                    var first = [Int32](repeating: -1, count: vertexCount)
+                    for t in 0..<triangleCount {
+                        for k in 0..<3 {
+                            let p = triangles[t][k], q = triangles[t][(k + 1) % 3]
+                            guard Int(max(p, q)) < vertexCount, find(p, q) < 0 else { continue }
+                            let a = Int(min(p, q)), b = max(p, q)
+                            var before: Int32 = -1, at = first[a]
+                            while at >= 0, waiting[Int(at)].b != b { before = at; at = waiting[Int(at)].next }
+                            if at < 0 {
+                                waiting.append((b, Int32(t), first[a]))
+                                first[a] = Int32(waiting.count - 1)
+                                continue
+                            }
+                            join(Int32(t), waiting[Int(at)].triangle)
+                            if before < 0 { first[a] = waiting[Int(at)].next } else { waiting[Int(before)].next = waiting[Int(at)].next }
+                        }
+                    }
+                }
                 if mask.count == triangleCount {
                     var across = [Int32](repeating: -1, count: pairCount)
                     for t in 0..<triangleCount where mask[t] != 0 {
@@ -457,12 +484,7 @@ public enum GeometrySnap {
                             let e = Int(find(triangles[t][k], triangles[t][(k + 1) % 3]))
                             guard e >= 0 else { continue }
                             skip[e] = true
-                            if across[e] < 0 {
-                                across[e] = Int32(t)
-                            } else {
-                                let a = root(Int32(t)), b = root(across[e])
-                                if a != b { parent[Int(a)] = b }
-                            }
+                            if across[e] < 0 { across[e] = Int32(t) } else { join(Int32(t), across[e]) }
                         }
                     }
                 }

@@ -890,12 +890,22 @@ def material_add(name, colour, fill=None):
     return material.name
 
 
-def material_set_colour(name, index, colour):
-    obj = _object(name)
-    slot = obj.material_slots[int(index)]
+def _style(name, index):
+    slot = _object(name).material_slots[int(index)]
     if slot.material is None or slot.material.grease_pencil is None:
         raise Refusal("That slot has no Grease Pencil material.")
-    slot.material.grease_pencil.color = [float(c) for c in colour][:4]
+    return slot.material.grease_pencil
+
+
+def material_set_colour(name, index, colour):
+    _style(name, index).color = [float(c) for c in colour][:4]
+
+
+def material_set_fill(name, index, colour):
+    """The material's Fill ▸ Base Color. One whose fill is hidden, which is
+    alpha 0 (`is_fill_visible`), is made visible by picking a colour."""
+    rgba = [float(c) for c in colour][:4]
+    _style(name, index).fill_color = rgba[:3] + [rgba[3] or 1.0]
 
 
 # --------------------------------------------------------------------------

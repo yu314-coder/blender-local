@@ -262,15 +262,18 @@ def _length(points, first, size, np):
 
 
 def mesh_of(obj, depsgraph):
-    """(positions, normals, triangles) of the mesh a Curves object's Geometry
-    Nodes make of its hair (Curve to Mesh, Curve to Tube), as the bytes
-    `sync_push` takes; None where they make none."""
+    """(positions, normals, triangles, edges) of the mesh a Curves object's
+    Geometry Nodes make of its hair (Curve to Mesh, Curve to Tube), as the
+    bytes `sync_push` takes; None where they make none."""
     if obj.type != 'CURVES' or not _has_nodes(obj):
         return None
     keep, _curves, mesh = curves_of(obj, depsgraph)
     if mesh is None or not len(mesh.polygons):
         return None
     mesh.calc_loop_triangles()
+    from array import array
     from _blenderkit_anim import _read_mesh
     places, normals, triangles = _read_mesh(obj.name, mesh, len(mesh.vertices), len(mesh.loop_triangles))
-    return places.tobytes(), normals.tobytes(), triangles.tobytes()
+    edges = array('I', [0]) * (2 * len(mesh.edges))
+    mesh.edges.foreach_get('vertices', edges)
+    return places.tobytes(), normals.tobytes(), triangles.tobytes(), edges.tobytes()

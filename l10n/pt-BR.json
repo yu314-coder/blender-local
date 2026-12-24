@@ -2297,5 +2297,15 @@
  "{Preferences ▸ Themes} has Blender's light theme. The node, text and animation editors stay dark.": "{Preferences ▸ Themes} tem o tema claro do Blender. Os editores de nós, de texto e de animação continuam escuros.",
  "{Properties ▸ Physics} has Blender's simulations: Cloth, Soft Body, Fluid, Rigid Body, Collision, Force Field and Dynamic Paint. Tap one to add it, then play the animation from its first frame.": "{Properties ▸ Physics} tem as simulações do Blender: Tecido, Corpo maleável, Fluido, Corpo rígido, Colisões, Campos de força e Pintura dinâmica. Toque em uma para adicioná-la e reproduza a animação a partir do primeiro quadro.",
  "{Themes ▸ Presets} has {Blender Dark} and {Blender Light}. The language is under {Translation ▸ Language}.": "{Themes ▸ Presets} tem {Blender Dark} e {Blender Light}. O idioma fica em {Translation ▸ Language}.",
- "Zoom  %.4f m": "Zoom  %.4f m"
+ "Zoom  %.4f m": "Zoom  %.4f m",
+ "How far apart the grid's lines are. Front, Top and the other straight views show finer lines as you zoom in. Any other view stops at 1 m, or 1 ft in Imperial, so set 0.1 for 10 cm.": "Distância entre as linhas da grade. As visualizações frontal, superior e as demais visualizações retas mostram linhas mais finas ao aproximar o zoom. Qualquer outra visualização para em 1 m, ou 1 pé no sistema imperial. Use 0,1 para 10 cm.",
+ "100 Meters": "100 Metros",
+ "10 Meters": "10 Metros",
+ "10 Centimeters": "10 Centímetros",
+ "Chains": "Correntes",
+ "Furlongs": "Furlongs",
+ "Thou": "Milésimos de polegada",
+ "Yards": "Jardas",
+ "Closer zoom, finer grid": "Zoom mais próximo, grade mais fina",
+ "Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show finer grid lines as you zoom in, and the grid's unit is under the view's name.": "Aproxime o zoom até 1 mm de um objeto ou afaste até 500 m. As visualizações frontal, superior e as demais visualizações retas mostram linhas de grade mais finas ao aproximar, e a unidade da grade aparece abaixo do nome da visualização."
 }

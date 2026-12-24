@@ -109,7 +109,14 @@ public enum GreasePencilBpy {
         return module + "_blenderkit_gpencil.material_set_colour(\(Bpy.quote(object)), \(index), "
             + "(\(n(c.x)), \(n(c.y)), \(n(c.z)), \(n(colour.w))))"
     }
-    /// The Stroke panel's colour row is Base Color.
+    /// The Fill panel's Base Color, which a stroke whose type is Fill or Both
+    /// (Edit Mode's Stroke ▸ Set Stroke Type) is filled with.
+    public static func materialFill(_ object: String, index: Int, colour: SIMD4<Float>) -> String {
+        let c = GreasePencilGeometry.linear(SIMD3(colour.x, colour.y, colour.z))
+        return module + "_blenderkit_gpencil.material_set_fill(\(Bpy.quote(object)), \(index), "
+            + "(\(n(c.x)), \(n(c.y)), \(n(c.z)), \(n(colour.w))))"
+    }
+    /// The Stroke and Fill panels' colour rows are both Base Color.
     public static let materialColourUndo = "Base Color"
 
     // MARK: Draw Mode's tool settings

@@ -1553,5 +1553,8 @@
  "Fur and hair": "毛皮とヘアー",
  "2D keyframes": "2Dキーフレーム",
  "{Object ▸ Quick Effects ▸ Quick Fur} covers the selected mesh in fur. Then comb, cut and thicken it in Sculpt Mode; curls, braids and clumps are in {Properties ▸ Modifiers ▸ Add Modifier ▸ Hair}.": "{Object ▸ Quick Effects ▸ Quick Fur} で選択したメッシュが毛皮で覆われます。その後スカルプトモードで、とかす・切る・密度を増やすことができます。カール、三つ編み、束は {Properties ▸ Modifiers ▸ Add Modifier ▸ Hair} にあります。",
- "The Dope Sheet lists the layers of a Grease Pencil drawing. Move, duplicate and delete their keyframes there. In Draw Mode, {Draw ▸ Animation} inserts a blank one.": "ドープシートにグリースペンシルのドローイングのレイヤーが表示され、キーフレームの移動、複製、削除ができます。ドローモードでは {Draw ▸ Animation} で空のキーフレームを挿入できます。"
+ "The Dope Sheet lists the layers of a Grease Pencil drawing. Move, duplicate and delete their keyframes there. In Draw Mode, {Draw ▸ Animation} inserts a blank one.": "ドープシートにグリースペンシルのドローイングのレイヤーが表示され、キーフレームの移動、複製、削除ができます。ドローモードでは {Draw ▸ Animation} で空のキーフレームを挿入できます。",
+ "How far apart the grid's lines are. Front, Top and the other straight views show finer lines as you zoom in. Any other view stops at 1 m, or 1 ft in Imperial, so set 0.1 for 10 cm.": "グリッドの線の間隔です。フロントやトップなど軸に沿ったビューでは、ズームインするほど細かい線が表示されます。それ以外のビューでは 1 m (ヤード・ポンド法では 1 ft) が最小なので、10 cm にするには 0.1 にします。",
+ "Closer zoom, finer grid": "より近いズーム、より細かいグリッド",
+ "Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show finer grid lines as you zoom in, and the grid's unit is under the view's name.": "物体から 1 mm までズームイン、500 m までズームアウトできます。フロントやトップなど軸に沿ったビューでは、ズームインするほど細かいグリッド線が表示され、グリッドの単位がビュー名の下に出ます。"
 }

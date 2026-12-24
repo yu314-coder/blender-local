@@ -199,12 +199,16 @@ int  bk_scene_set_color(const char *obj, double r, double g, double b, double a)
 // --- scene mirroring: bpy.data -> the Metal viewport ---
 // Blender owns the scene; these hand its evaluated meshes to the renderer.
 void bk_sync_begin(void);
+/// `edges`: Blender's, two vertex indices each, `ecount` indices in all, of a
+/// mesh with faces, and how many of the edges it draws; -1 for none sent and
+/// for all of them drawn.
 int  bk_sync_push(const char *name, const char *kind,
                   const double *matrix16,
                   const float *verts, int vcount,
                   const float *normals, int ncount,
                   const unsigned int *tris, int tcount,
-                  int selected, int active, const float *rgba);
+                  int selected, int active, const float *rgba,
+                  const unsigned int *edges, int ecount, int drawn_edges);
 void bk_sync_end(void);
 /// Blender's edit-mode selection on the object being edited, reported after
 /// the meshes: select-mode bits (1 vertex, 2 edge, 4 face), a flag per vertex,
@@ -267,12 +271,12 @@ int  bk_anim_set_frame(int frame, double subframe,
                        const unsigned char *names, int names_len,
                        const double *matrices, int matrix_count);
 /// One mesh a frame change deformed. Returns 1 if replaced, 0 if unchanged, -1.
-/// `edges` (two indices each, `ecount` of them) for a mesh with no faces;
-/// NULL and -1 for one with faces.
+/// `edges` and `drawn_edges` as `bk_sync_push` takes them; none are needed
+/// for a mesh whose triangles are the ones on screen.
 int  bk_anim_set_mesh(const char *name, const float *verts, int vcount,
                       const float *normals, int ncount,
                       const unsigned int *tris, int tcount,
-                      const unsigned int *edges, int ecount);
+                      const unsigned int *edges, int ecount, int drawn_edges);
 /// One mirrored mesh with its vertices moved and its triangles as they were
 /// (a sculpt stroke's chunk): 1 moved, -1 when there is no such mesh to move.
 int  bk_anim_move_mesh(const char *name, const float *verts, int vcount,

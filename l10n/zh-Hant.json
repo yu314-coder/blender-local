@@ -1704,5 +1704,8 @@
  "Fur and hair": "毛皮與毛髮",
  "2D keyframes": "2D 關鍵影格",
  "{Object ▸ Quick Effects ▸ Quick Fur} covers the selected mesh in fur. Then comb, cut and thicken it in Sculpt Mode; curls, braids and clumps are in {Properties ▸ Modifiers ▸ Add Modifier ▸ Hair}.": "{Object ▸ Quick Effects ▸ Quick Fur}會讓選取的網格覆蓋毛皮。之後可在雕塑模式中梳理、修剪和加密；捲髮、辮子和髮束位於{Properties ▸ Modifiers ▸ Add Modifier ▸ Hair}。",
- "The Dope Sheet lists the layers of a Grease Pencil drawing. Move, duplicate and delete their keyframes there. In Draw Mode, {Draw ▸ Animation} inserts a blank one.": "律表會列出蠟筆繪圖的各層，可在其中移動、製作複本和刪除關鍵影格。在繪製模式中，{Draw ▸ Animation}可插入空白關鍵影格。"
+ "The Dope Sheet lists the layers of a Grease Pencil drawing. Move, duplicate and delete their keyframes there. In Draw Mode, {Draw ▸ Animation} inserts a blank one.": "律表會列出蠟筆繪圖的各層，可在其中移動、製作複本和刪除關鍵影格。在繪製模式中，{Draw ▸ Animation}可插入空白關鍵影格。",
+ "How far apart the grid's lines are. Front, Top and the other straight views show finer lines as you zoom in. Any other view stops at 1 m, or 1 ft in Imperial, so set 0.1 for 10 cm.": "格線之間的距離。前、頂部等正對軸向的檢視在放大時會顯示更細的線；其他檢視最細到 1 公尺（英制為 1 英呎），設為 0.1 即為 10 公分。",
+ "Closer zoom, finer grid": "更近的縮放，更細的格線",
+ "Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show finer grid lines as you zoom in, and the grid's unit is under the view's name.": "可放大到距物體 1 公釐，也可縮小到 500 公尺。前、頂部等正對軸向的檢視在放大時會顯示更細的格線，格線的單位寫在檢視名稱下方。"
 }

@@ -86,6 +86,10 @@ and the top bar is tightened to fit.
 - Add meshes, curves, hair, lattices, armatures, Grease Pencil, empties, cameras,
   lights and text.
 - Zoom in as close as Blender does, to 1 mm, to see and select very small parts.
+- Blender's grid: in Front, Top and the other straight views it gets finer as you
+  zoom in, with its unit under the view's name. Viewport Overlays ▸ Scale sets it.
+- Viewport Shading as in Blender: Wireframe with each mesh's own edges, Solid,
+  Material Preview and Rendered (EEVEE or Cycles), and X-Ray.
 - Split the view in two, or Toggle Quad View.
 - Select by tap, Box, Circle or Lasso, or from the Select menu and the Outliner.
 - Drag in the Outliner: onto a collection to move there, onto an object to
@@ -175,7 +179,8 @@ drawn as Blender holds it, and each stroke one undo step.
 **Draw Mode** (Grease Pencil): pick Draw Mode in the mode menu (with no Grease
 Pencil active it adds a Blank one), or Add ▸ Grease Pencil (Blank, Stroke,
 Monkey); then draw with a finger or Apple Pencil, with pressure, the Essentials draw brushes
-and Erase (Dissolve, Point, Stroke). Layers, materials, Additive Drawing,
+and Erase (Dissolve, Point, Stroke), or drag out a Line, Box or Circle. Edit Mode's
+Stroke ▸ Set Stroke Type turns a stroke into a fill. Layers, materials, Additive Drawing,
 keyframes per layer and Onion Skinning make it a 2D animation tool; the 3D
 Viewport draws strokes and fills as Blender does. Edit Mode changes strokes
 point by point, and Sculpt Mode has Blender's brushes for them: Smooth,

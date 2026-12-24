@@ -610,28 +610,48 @@ def record():
     return text
 
 
-def _grid():
-    """The borrowed 3D View's grid scale (`View3DOverlay.grid_scale`), or
-    Blender's default, 1."""
+def _overlay():
+    """The borrowed 3D View's overlay settings (`View3DOverlay`), or None
+    without a 3D View."""
     screen = getattr(bpy.context, 'screen', None)
     windows = getattr(bpy.context.window_manager, 'windows', [])
     screens = [screen] if screen is not None else [w.screen for w in windows if w.screen is not None]
     for s in screens:
         for area in s.areas:
             if area.type == 'VIEW_3D':
-                return float(area.spaces.active.overlay.grid_scale)
-    return 1.0
+                return area.spaces.active.overlay
+    return None
+
+
+def _grid():
+    """The 3D View's grid scale and subdivisions, or Blender's defaults, 1
+    and 10."""
+    overlay = _overlay()
+    return (float(overlay.grid_scale), int(overlay.grid_subdivisions)) if overlay is not None else (1.0, 10)
+
+
+def set_grid_scale(value):
+    """Viewport Overlays, Guides, Scale: the 3D View's grid, that many times
+    as far apart. Every 3D View on screen, as the app draws them all with one
+    set of overlays."""
+    screen = getattr(bpy.context, 'screen', None)
+    windows = getattr(bpy.context.window_manager, 'windows', [])
+    screens = [screen] if screen is not None else [w.screen for w in windows if w.screen is not None]
+    for s in screens:
+        for area in s.areas:
+            if area.type == 'VIEW_3D':
+                area.spaces.active.overlay.grid_scale = value
 
 
 def units_record():
-    """`system=METRIC;rotation=DEGREES;scale=1.0;length=METERS;split=0;grid=1.0`:
+    """`system=METRIC;rotation=DEGREES;scale=1.0;length=METERS;split=0;grid=1.0;subdiv=10`:
     the scene's units, which the ruler and Edit Mode's measurements print
     with (`UnitSettings` in Swift), and the snapping the ruler uses."""
     u = bpy.context.scene.unit_settings
     ts = bpy.context.scene.tool_settings
-    return 'system=%s;rotation=%s;scale=%s;length=%s;split=%d;grid=%s;snap_tool=%s' % (
+    return 'system=%s;rotation=%s;scale=%s;length=%s;split=%d;grid=%s;subdiv=%d;snap_tool=%s' % (
         u.system, u.system_rotation, _number(u.scale_length), u.length_unit,
-        1 if u.use_separate else 0, _number(_grid()), getattr(ts, 'snap_elements_tool', 'GEOMETRY'))
+        1 if u.use_separate else 0, _number(_grid()[0]), _grid()[1], getattr(ts, 'snap_elements_tool', 'GEOMETRY'))
 
 
 def file_record():

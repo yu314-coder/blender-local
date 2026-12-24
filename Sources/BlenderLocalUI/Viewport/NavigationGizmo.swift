@@ -133,6 +133,10 @@ struct ViewportInfoText: View {
     /// Looking through the scene camera (Numpad 0), where Blender says
     /// "Camera Perspective" (or "Camera Orthographic") instead of "User".
     var throughCamera = false
+    /// The view's size in points, for the grid's unit; nil where Blender does
+    /// not write it (a Quad View's other three views).
+    var size: CGSize?
+    var showsGrid = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
@@ -144,8 +148,23 @@ struct ViewportInfoText: View {
             Text(verbatim: Self.selectedName(scene))
                 .font(BTheme.Font.ui(11))
                 .foregroundStyle(BTheme.text.opacity(0.85))
+            if let unit = gridUnit {
+                Text(verbatim: unit)
+                    .font(BTheme.Font.ui(11))
+                    .foregroundStyle(BTheme.text.opacity(0.85))
+            }
         }
         .shadow(color: .black.opacity(0.6), radius: 1, y: 0.5)
+    }
+
+    /// How far apart the grid's finest clear lines are, in a straight
+    /// orthographic view: "10 Centimeters" (`draw_grid_unit_name`).
+    private var gridUnit: String? {
+        guard showsGrid, let size, size.width > 0, size.height > 0,
+              camera.isOrthographic, camera.axisView != nil, !throughCamera else { return nil }
+        let scale = camera.projectionMatrix(aspect: Float(size.width / size.height)).columns.0.x
+        return GridSteps(units: scene.units, axisView: true)
+            .unitText(pointsPerUnit: Float(size.width) * scale / 2, translate: Translation.iface)
     }
 
     static func selectedName(_ scene: BKScene) -> String {

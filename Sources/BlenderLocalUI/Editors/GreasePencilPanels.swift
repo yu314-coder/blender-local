@@ -262,7 +262,7 @@ struct GreasePencilDataPanels: View {
 /// Blender's Material tab for a Grease Pencil object: its material slots,
 /// each a swatch of its stroke colour and its name, the active one lit;
 /// "+" makes a new material from a picked colour; the active one's Base
-/// Color (the Stroke panel's colour).
+/// Color, of its Stroke panel and of its Fill panel.
 struct GreasePencilMaterialPanels: View {
     var session: BpySession
     var bridge: BpyBridge?
@@ -270,6 +270,7 @@ struct GreasePencilMaterialPanels: View {
 
     @State private var adding = false
     @State private var editing = false
+    @State private var editingFill = false
     @State private var colour = Color(red: 0.1, green: 0.1, blue: 0.1)
 
     var body: some View {
@@ -304,23 +305,33 @@ struct GreasePencilMaterialPanels: View {
             }
             if info.materials.indices.contains(info.activeMaterial), let material = info.materials[info.activeMaterial] {
                 BPanel("Stroke") {
-                    HStack {
-                        Text("Base Color").font(BTheme.Font.ui(13)).foregroundStyle(BTheme.textDim)
-                        Spacer()
-                        Button { editing = true } label: { swatch(material.stroke).frame(width: 60) }
-                            .accessibilityLabel("Base Color")
-                            .popover(isPresented: $editing) {
-                                colourChooser("Base Color") { picked in
-                                    run(GreasePencilBpy.materialColour(object.name, index: info.activeMaterial,
-                                                                      colour: SIMD4(picked, material.stroke.w)),
-                                        undo: GreasePencilBpy.materialColourUndo)
-                                }
-                            }
+                    baseColour(material.stroke, shown: $editing) {
+                        GreasePencilBpy.materialColour(object.name, index: info.activeMaterial,
+                                                       colour: SIMD4($0, material.stroke.w))
                     }
-                    .frame(height: BTheme.Metric.touchField)
+                }
+                BPanel("Fill") {
+                    baseColour(material.fill, shown: $editingFill) {
+                        GreasePencilBpy.materialFill(object.name, index: info.activeMaterial,
+                                                     colour: SIMD4($0, material.fill.w))
+                    }
                 }
             }
         }
+    }
+
+    private func baseColour(_ now: SIMD4<Float>, shown: Binding<Bool>,
+                            _ python: @escaping (SIMD3<Float>) -> String) -> some View {
+        HStack {
+            Text("Base Color").font(BTheme.Font.ui(13)).foregroundStyle(BTheme.textDim)
+            Spacer()
+            Button { shown.wrappedValue = true } label: { swatch(now).frame(width: 60) }
+                .accessibilityLabel("Base Color")
+                .popover(isPresented: shown) {
+                    colourChooser("Base Color") { run(python($0), undo: GreasePencilBpy.materialColourUndo) }
+                }
+        }
+        .frame(height: BTheme.Metric.touchField)
     }
 
     private func swatch(_ linear: SIMD4<Float>?) -> some View {
@@ -340,6 +351,7 @@ struct GreasePencilMaterialPanels: View {
                 UIColor(colour).getRed(&r, green: &g, blue: &b, alpha: &a)
                 adding = false
                 editing = false
+                editingFill = false
                 apply(SIMD3(Float(r), Float(g), Float(b)))
             }
         }

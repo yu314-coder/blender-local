@@ -32,17 +32,21 @@ public struct UnitSettings: Equatable, Sendable {
     /// take their precision from when the scene has no unit system
     /// (`DRW_text_edit_mesh_measure_stats`: `unit.system ? unit.scale_length : v3d->grid`).
     public var grid: Float = 1
+    /// `overlay.grid_subdivisions`: how many times finer each step of the grid
+    /// is than the next, in a scene without a unit system (`GridSteps`).
+    public var gridSubdivisions = 10
 
     public init(system: System = .metric, rotation: Rotation = .degrees, scaleLength: Float = 1,
-                lengthUnit: String = "METERS", separate: Bool = false, grid: Float = 1) {
+                lengthUnit: String = "METERS", separate: Bool = false, grid: Float = 1, gridSubdivisions: Int = 10) {
         self.system = system; self.rotation = rotation; self.scaleLength = scaleLength
         self.lengthUnit = lengthUnit; self.separate = separate; self.grid = grid
+        self.gridSubdivisions = gridSubdivisions
     }
 
     /// Blender's factory scene: Metric, Degrees, 1.0, Meters (5.2.1).
     public static let factory = UnitSettings()
 
-    /// `system=METRIC;rotation=DEGREES;scale=1;length=METERS;split=0;grid=1`,
+    /// `system=METRIC;rotation=DEGREES;scale=1;length=METERS;split=0;grid=1;subdiv=10`,
     /// as `_blenderkit_cursor.units_record` writes it; nil for anything else.
     public init?(record: String) {
         var fields: [String: String] = [:]
@@ -58,7 +62,8 @@ public struct UnitSettings: Equatable, Sendable {
               let split = fields["split"], let grid = fields["grid"].flatMap(Float.init), grid.isFinite
         else { return nil }
         self.init(system: system, rotation: rotation, scaleLength: scale, lengthUnit: length,
-                  separate: split == "1", grid: grid)
+                  separate: split == "1", grid: grid,
+                  gridSubdivisions: fields["subdiv"].flatMap(Int.init) ?? 10)
     }
 }
 

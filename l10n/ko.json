@@ -1603,5 +1603,8 @@
  "Fur and hair": "모피와 헤어",
  "2D keyframes": "2D 키프레임",
  "{Object ▸ Quick Effects ▸ Quick Fur} covers the selected mesh in fur. Then comb, cut and thicken it in Sculpt Mode; curls, braids and clumps are in {Properties ▸ Modifiers ▸ Add Modifier ▸ Hair}.": "{Object ▸ Quick Effects ▸ Quick Fur}는 선택한 메시를 모피로 덮습니다. 그런 다음 스컬프트 모드에서 빗고, 자르고, 촘촘하게 만드세요. 컬, 땋기, 뭉치는 {Properties ▸ Modifiers ▸ Add Modifier ▸ Hair}에 있습니다.",
- "The Dope Sheet lists the layers of a Grease Pencil drawing. Move, duplicate and delete their keyframes there. In Draw Mode, {Draw ▸ Animation} inserts a blank one.": "도프 시트에 그리스 펜슬 드로잉의 레이어가 표시됩니다. 여기에서 키프레임을 이동, 복제, 삭제하세요. 그리기 모드에서는 {Draw ▸ Animation}으로 빈 키프레임을 삽입합니다."
+ "The Dope Sheet lists the layers of a Grease Pencil drawing. Move, duplicate and delete their keyframes there. In Draw Mode, {Draw ▸ Animation} inserts a blank one.": "도프 시트에 그리스 펜슬 드로잉의 레이어가 표시됩니다. 여기에서 키프레임을 이동, 복제, 삭제하세요. 그리기 모드에서는 {Draw ▸ Animation}으로 빈 키프레임을 삽입합니다.",
+ "How far apart the grid's lines are. Front, Top and the other straight views show finer lines as you zoom in. Any other view stops at 1 m, or 1 ft in Imperial, so set 0.1 for 10 cm.": "격자선의 간격입니다. 앞쪽, 위쪽처럼 축을 따라 보는 뷰에서는 줌인할수록 더 촘촘한 선이 나타납니다. 다른 뷰에서는 1 m(야드파운드법에서는 1 ft)가 최소이므로, 10 cm로 하려면 0.1로 설정합니다.",
+ "Closer zoom, finer grid": "더 가까운 줌, 더 촘촘한 격자",
+ "Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show finer grid lines as you zoom in, and the grid's unit is under the view's name.": "물체에서 1 mm까지 줌인하고 500 m까지 줌아웃할 수 있습니다. 앞쪽, 위쪽처럼 축을 따라 보는 뷰에서는 줌인할수록 더 촘촘한 격자선이 나타나고, 격자의 단위가 뷰 이름 아래에 표시됩니다."
 }

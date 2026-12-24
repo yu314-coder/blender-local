@@ -1289,22 +1289,21 @@ public struct EditTopology: Sendable, Equatable {
     public var polygonCount: Int
     /// For each viewport triangle, the Blender polygon it belongs to.
     public var trianglePolygons: [UInt32]
-    /// Which of the viewport's edges are Blender's edges.
+    /// Which of the viewport's edges are Blender's edges, when some are not.
     ///
-    /// The viewport's edge list is built from triangles, so a quad contributes
-    /// a diagonal Blender has no edge for. Blender draws no line there and
-    /// cannot select one, so edit mode draws and picks only these. Empty means
-    /// nobody has said — a mesh mirrored without a report — and then every edge
-    /// is drawn, as it was before Blender was asked.
+    /// An edge list built from triangles has a diagonal for every quad, which
+    /// Blender has no edge for: it draws no line there and cannot select one,
+    /// so edit mode draws and picks only these. Empty means every edge — a
+    /// mesh with Blender's own list (`MeshData.hasBlenderEdges`), or one
+    /// mirrored without a report.
     public var realEdges: Set<Int>
     /// Vertices Blender has hidden (`mesh.hide`). They keep their index, and
     /// edit mode gives them no dot, no tap and no place in a box. Their faces
-    /// never reach the viewport while editing, and neither does an edge that
-    /// only hidden faces use.
+    /// never reach the viewport while editing, and neither does a hidden edge.
     public var hiddenVertices: Set<Int>
-    /// Blender's edges, two vertex indices each, in Blender's own order —
-    /// loose edges and the edges of hidden faces included, which the viewport
-    /// list (`realEdges`) cannot hold. Topology Mirror pairs vertices by them,
+    /// Blender's edges, two vertex indices each, in Blender's own order, the
+    /// hidden ones included, which the viewport's list leaves out. Topology
+    /// Mirror pairs vertices by them,
     /// and its pass count depends on their order
     /// (`SymmetricEdit.topologyTable`). Empty when nobody has said.
     public var blenderEdges: [UInt32]
@@ -1400,8 +1399,9 @@ public extension EditSelection {
     /// mesh is not Blender's mesh index for index.
     ///
     /// Faces come back as every triangle of a selected polygon, and edges by
-    /// their two ends — the viewport's edge list is built from triangles and
-    /// has diagonals Blender does not, so its numbering is its own.
+    /// their two ends — the viewport's edge list leaves out the hidden ones, or
+    /// is built from triangles and has diagonals Blender does not, so its
+    /// numbering is its own.
     static func mirrored(_ report: BlenderEditReport,
                          display mesh: MeshData) -> (selection: EditSelection,
                                                      topology: EditTopology)? {
@@ -1432,7 +1432,7 @@ public extension EditSelection {
         // (`EdgeMatch`): a table of every edge by its ends and a set of every
         // edge cost 40 ms a report at 491,520 edges.
         let match = EdgeMatch.of(shown: mesh.edges, blender: report.edgeVertices)
-        let realEdges = match.realEdges
+        let realEdges = mesh.hasBlenderEdges ? [] : match.realEdges
         for e in 0..<report.edgeSelected.count where report.edgeSelected[e] != 0 {
             let shown = match.shownOf[e]
             if shown >= 0 { selection.edges.insert(Int(shown)) }
@@ -1469,13 +1469,20 @@ public extension EditSelection {
         var blender: [UInt32] = []
         /// For each of Blender's edges, the viewport's edge, or -1.
         var shownOf: [Int32] = []
+        /// The viewport's edges that are Blender's; empty when all of them are.
         var realEdges: Set<Int> = []
-        var sortedRealEdges: [Int] = []
         nonisolated(unsafe) static var last = EdgeMatch()
 
         static func of(shown: [UInt32], blender: [UInt32]) -> EdgeMatch {
             if last.shown == shown, last.blender == blender { return last }
             var made = EdgeMatch(shown: shown, blender: blender)
+            // Blender's own list, less the hidden ones, is in its order: one
+            // walk down the two finds every edge.
+            if let own = inOrder(shown: shown, blender: blender) {
+                made.shownOf = own
+                last = made
+                return made
+            }
             var byEnds: [UInt64: Int32] = [:]
             byEnds.reserveCapacity(shown.count / 2)
             for e in 0..<(shown.count / 2) {
@@ -1489,15 +1496,22 @@ public extension EditSelection {
                 made.shownOf[e] = at
                 made.realEdges.insert(Int(at))
             }
-            made.sortedRealEdges = made.realEdges.sorted()
             last = made
             return made
         }
 
-        /// `edges` in rising order: the kept list when they are the last
-        /// match's, which they are for the mesh being edited.
-        public static func sorted(_ edges: Set<Int>) -> [Int] {
-            last.realEdges == edges ? last.sortedRealEdges : edges.sorted()
+        /// `shownOf` when `shown` is `blender` with some edges left out, or nil.
+        private static func inOrder(shown: [UInt32], blender: [UInt32]) -> [Int32]? {
+            let count = blender.count / 2, wanted = shown.count / 2
+            guard wanted <= count else { return nil }
+            var places = [Int32](repeating: -1, count: count)
+            var at = 0
+            for e in 0..<count where at < wanted {
+                guard blender[2 * e] == shown[2 * at], blender[2 * e + 1] == shown[2 * at + 1] else { continue }
+                places[e] = Int32(at)
+                at += 1
+            }
+            return at == wanted ? places : nil
         }
     }
 
