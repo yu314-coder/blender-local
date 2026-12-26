@@ -1607,5 +1607,14 @@
  "The Dope Sheet lists the layers of a Grease Pencil drawing. Move, duplicate and delete their keyframes there. In Draw Mode, {Draw ▸ Animation} inserts a blank one.": "도프 시트에 그리스 펜슬 드로잉의 레이어가 표시됩니다. 여기에서 키프레임을 이동, 복제, 삭제하세요. 그리기 모드에서는 {Draw ▸ Animation}으로 빈 키프레임을 삽입합니다.",
  "How far apart the grid's lines are. Front, Top and the other straight views show finer lines as you zoom in. Any other view stops at 1 m, or 1 ft in Imperial, so set 0.1 for 10 cm.": "격자선의 간격입니다. 앞쪽, 위쪽처럼 축을 따라 보는 뷰에서는 줌인할수록 더 촘촘한 선이 나타납니다. 다른 뷰에서는 1 m(야드파운드법에서는 1 ft)가 최소이므로, 10 cm로 하려면 0.1로 설정합니다.",
  "Closer zoom, finer grid": "더 가까운 줌, 더 촘촘한 격자",
- "Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show finer grid lines as you zoom in, and the grid's unit is under the view's name.": "물체에서 1 mm까지 줌인하고 500 m까지 줌아웃할 수 있습니다. 앞쪽, 위쪽처럼 축을 따라 보는 뷰에서는 줌인할수록 더 촘촘한 격자선이 나타나고, 격자의 단위가 뷰 이름 아래에 표시됩니다."
+ "Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show finer grid lines as you zoom in, and the grid's unit is under the view's name.": "물체에서 1 mm까지 줌인하고 500 m까지 줌아웃할 수 있습니다. 앞쪽, 위쪽처럼 축을 따라 보는 뷰에서는 줌인할수록 더 촘촘한 격자선이 나타나고, 격자의 단위가 뷰 이름 아래에 표시됩니다.",
+ "Attach an object to another, or to the camera": "오브젝트를 다른 오브젝트나 카메라에 붙이기",
+ "In {Object Mode}, tap the object, turn Shift on and tap the camera, or the object to follow, last.": "{Object Mode}에서 오브젝트를 탭하고, Shift를 켠 다음 마지막으로 카메라나 따라갈 오브젝트를 탭하세요.",
+ "Choose {Object ▸ Parent ▸ Object}. It now moves along with the last one you tapped.": "{Object ▸ Parent ▸ Object} 항목을 선택하세요. 이제 마지막에 탭한 것과 함께 움직입니다.",
+ "To detach it, select it and choose {Object ▸ Parent ▸ Clear and Keep Transformation}.": "떼어 내려면 오브젝트를 선택하고 {Object ▸ Parent ▸ Clear and Keep Transformation} 항목을 선택하세요.",
+ "Make something see-through": "투명하게 만들기",
+ "Select it and lower {Alpha} in {Properties ▸ Material}.": "오브젝트를 선택하고 {Properties ▸ Material}에서 {Alpha} 값을 낮추세요.",
+ "In the same tab, open {Settings} and set {Render Method} to {Blended}.": "같은 탭에서 {Settings} 패널을 열고 {Render Method} 항목을 {Blended}로 설정하세요.",
+ "To see it, tap the … button and pick {Viewport Shading ▸ Rendered}.": "결과를 보려면 … 버튼을 탭하고 {Viewport Shading ▸ Rendered} 항목을 선택하세요.",
+ "For a picture to model from, use {Add ▸ Image ▸ Reference...}. {Mesh Plane...} makes a flat object with the picture on it. Its picture shows in {Viewport Shading ▸ Material Preview} and {Rendered}.": "모델링할 때 참고할 그림에는 {Add ▸ Image ▸ Reference...} 항목을 사용하세요. {Mesh Plane...} 항목은 그림을 입힌 평면 오브젝트를 만듭니다. 그 그림은 {Viewport Shading ▸ Material Preview} 및 {Rendered}에서 보입니다."
 }

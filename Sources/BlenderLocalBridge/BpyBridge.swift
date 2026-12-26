@@ -1374,6 +1374,12 @@ public enum Bpy {
         """
     }
 
+    /// Object Properties ▸ Relations ▸ Parent: Blender's `parent`, nil for
+    /// None.
+    public static func setParent(_ name: String, _ parent: String?) -> String {
+        "bpy.data.objects[\(quote(name))].parent = " + (parent.map { "bpy.data.objects[\(quote($0))]" } ?? "None")
+    }
+
     // MARK: show and hide
 
     /// Object ▸ Show/Hide and edit mode's Mesh ▸ Show/Hide, Blender's

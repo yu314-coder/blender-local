@@ -39,6 +39,8 @@ struct ReferenceImagePicker: ViewModifier {
     @Binding var request: ReferenceImages.Kind?
     /// The picture, read, and the file name it had.
     var picked: (ReferenceImages.Kind, Data, String) -> Void
+    /// A picture that could not be read, and why, in words.
+    var failed: (ReferenceImages.Kind, String) -> Void
 
     @State private var asking = false
     @State private var kind: ReferenceImages.Kind = .reference
@@ -52,9 +54,24 @@ struct ReferenceImagePicker: ViewModifier {
                 request = nil
             }
             .modifier(PictureSource(isPresented: $asking, title: kind.label.replacingOccurrences(of: "...", with: ""),
-                                    launchHook: true) { data, name in
+                                    launchHook: true, failed: { failed(kind, $0) }) { data, name in
+                #if DEBUG
+                print("[bk] picture picked: \(kind.rawValue) \(name) \(data.count) bytes"); fflush(stdout)
+                #endif
                 picked(kind, data, name)
             })
+            #if DEBUG
+            // `-ask-image reference|background|plane`: Add ▸ Image's row,
+            // 3 s after launch, from its question on (the simulator's
+            // stand-in for Blender does not draw the rows).
+            .onAppear {
+                let args = ProcessInfo.processInfo.arguments
+                guard let i = args.firstIndex(of: "-ask-image"), i + 1 < args.count else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    request = ReferenceImages.Kind(rawValue: args[i + 1])
+                }
+            }
+            #endif
     }
 }
 
@@ -66,6 +83,9 @@ struct PictureSource: ViewModifier {
     var title: String
     /// Whether `-reference-photos` opens this one's Photos picker.
     var launchHook = false
+    /// What to say when the picture could not be read: nothing happened at
+    /// all then, and Add ▸ Image looked broken (python-ios-lib issue 4).
+    var failed: (String) -> Void
     /// The picture, read, and the file name it had.
     var picked: (Data, String) -> Void
 
@@ -75,6 +95,8 @@ struct PictureSource: ViewModifier {
 
     /// Whether the Photos picker has been asked for yet.
     @State private var photosWanted = false
+
+    private func unread(_ name: String) -> String { String(localized: "\(name) could not be read.") }
 
     private func showPhotos() {
         photosWanted = true
@@ -99,8 +121,11 @@ struct PictureSource: ViewModifier {
                         guard let item else { return }
                         selection = nil
                         Task { @MainActor in
-                            guard let data = try? await item.loadTransferable(type: Data.self) else { return }
                             let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "png"
+                            guard let data = try? await item.loadTransferable(type: Data.self) else {
+                                failed(unread("Photo.\(ext)"))
+                                return
+                            }
                             picked(data, "Photo.\(ext)")
                         }
                     }
@@ -116,10 +141,15 @@ struct PictureSource: ViewModifier {
             }
             #endif
             .fileImporter(isPresented: $files, allowedContentTypes: [.image]) { result in
-                guard case .success(let url) = result else { return }
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                guard let data = try? Data(contentsOf: url) else { return }
+                let url: URL
+                switch result {
+                case .success(let chosen): url = chosen
+                case .failure(let error): failed(error.localizedDescription); return
+                }
+                guard let data = LibraryFiles.contents(of: url) else {
+                    failed(unread(url.lastPathComponent))
+                    return
+                }
                 picked(data, url.lastPathComponent)
             }
     }

@@ -395,6 +395,7 @@
 "At First" = "처음에";
 "At Last" = "마지막에";
 "Attach Hair Curves to Surface" = "헤어 커브를 표면에 붙임함";
+"Attach an object to another, or to the camera" = "오브젝트를 다른 오브젝트나 카메라에 붙이기";
 "Attribute" = "속성";
 "Attribute Specials" = "속성 특수 메뉴";
 "Attributes" = "속성";
@@ -479,6 +480,7 @@
 "Blank" = "공백";
 "Blend" = "블렌딩";
 "Blend Hair Curves" = "블렌드 헤어 커브함";
+"Blend Mode" = "혼합 모드";
 "Blend Path" = "혼합 경로";
 "Blend Surface" = "혼합 표면";
 "Blend to Neighbor" = "이웃에 블렌딩";
@@ -678,6 +680,7 @@
 "Choose what to bake, tap {New Image}, then {Bake}." = "베이크할 항목을 고르고 {New Image}, {Bake} 버튼을 차례로 탭하세요.";
 "Choose {Add ▸ Armature}. In its Edit Mode, extrude the bones to fit the character." = "{Add ▸ Armature} 항목을 선택하세요. 아마츄어의 편집 모드에서 캐릭터에 맞게 뼈대를 돌출하세요.";
 "Choose {Add ▸ Light} and move the light like any object. Its power is in {Properties ▸ Data}." = "{Add ▸ Light} 메뉴에서 라이트를 고르고 다른 오브젝트처럼 옮기세요. 세기는 {Properties ▸ Data}에 있습니다.";
+"Choose {Object ▸ Parent ▸ Object}. It now moves along with the last one you tapped." = "{Object ▸ Parent ▸ Object} 항목을 선택하세요. 이제 마지막에 탭한 것과 함께 움직입니다.";
 "Choose {Render ▸ Render Image}, then tap {Render Image} in the sheet." = "{Render ▸ Render Image} 항목을 선택한 다음, 시트에서 {Render Image} 버튼을 탭하세요.";
 "Choose {Select ▸ Select Loops ▸ Edge Loops}." = "{Select ▸ Select Loops ▸ Edge Loops} 항목을 선택하세요.";
 "Circle" = "원형";
@@ -1401,11 +1404,13 @@
 "Flush" = "맞추기";
 "Focal Length" = "초점의 길이";
 "Fold" = "접기";
+"Follow" = "따라가기";
 "Follow Active Quads" = "활성 쿼드를 따라가기";
 "Follow Curve" = "커브를 따라가기";
 "Follow Path" = "경로를 따라가기";
 "Follow Track" = "트랙을 따라가기";
 "For a beard, or hair in one place only, choose {Add ▸ Curve ▸ Empty Hair} and plant it with the brushes of Sculpt Mode." = "수염처럼 한 곳에만 헤어를 두려면 {Add ▸ Curve ▸ Empty Hair}를 선택하고 스컬프트 모드의 브러시로 심으세요.";
+"For a picture to model from, use {Add ▸ Image ▸ Reference...}. {Mesh Plane...} makes a flat object with the picture on it. Its picture shows in {Viewport Shading ▸ Material Preview} and {Rendered}." = "모델링할 때 참고할 그림에는 {Add ▸ Image ▸ Reference...} 항목을 사용하세요. {Mesh Plane...} 항목은 그림을 입힌 평면 오브젝트를 만듭니다. 그 그림은 {Viewport Shading ▸ Material Preview} 및 {Rendered}에서 보입니다.";
 "For a whole object, use {Properties ▸ Modifiers ▸ Add Modifier ▸ Generate ▸ Mirror} and model one half." = "오브젝트 전체에는 {Properties ▸ Modifiers ▸ Add Modifier ▸ Generate ▸ Mirror} 모디파이어를 사용하고 한쪽 절반만 모델링하세요.";
 "Force Axis" = "힘 축";
 "Force Field" = "포스 필드";
@@ -1615,7 +1620,9 @@
 "In Object Mode, tap the character, turn Shift on and tap the armature last. Choose {Object ▸ Parent ▸ Armature Deform With Automatic Weights}." = "오브젝트 모드에서 캐릭터를 탭하고, Shift를 켠 다음 마지막으로 아마츄어를 탭하세요. {Object ▸ Parent ▸ Armature Deform With Automatic Weights} 항목을 선택하세요.";
 "In Range" = "범위에서";
 "In the 3D Viewport a two-finger tap undoes and a three-finger tap redoes." = "3D 뷰포트에서 두 손가락 탭은 실행 취소, 세 손가락 탭은 다시 실행입니다.";
+"In the same tab, open {Settings} and set {Render Method} to {Blended}." = "같은 탭에서 {Settings} 패널을 열고 {Render Method} 항목을 {Blended}로 설정하세요.";
 "In {Object Mode}, select the mesh and choose {Object ▸ Quick Effects ▸ Quick Fur}. The panel that opens sets {Density}, {Length} and {Hair Radius}." = "{Object Mode}에서 메시를 선택하고 {Object ▸ Quick Effects ▸ Quick Fur}를 선택하세요. 열리는 패널에서 {Density}, {Length}, {Hair Radius}를 설정합니다.";
+"In {Object Mode}, tap the object, turn Shift on and tap the camera, or the object to follow, last." = "{Object Mode}에서 오브젝트를 탭하고, Shift를 켠 다음 마지막으로 카메라나 따라갈 오브젝트를 탭하세요.";
 "In-Betweens" = "사이에서";
 "Inches" = "인치";
 "Include" = "포함";
@@ -1926,6 +1933,7 @@
 "Make Uniform" = "균일하게 만들기";
 "Make cloth fall, or things collide" = "천을 떨어뜨리거나 물체를 충돌시키기";
 "Make curls, braids or clumps" = "컬, 땋기, 뭉치 만들기";
+"Make something see-through" = "투명하게 만들기";
 "Manage Unused Data…" = "사용하지 않는 데이터 관리…";
 "Manual" = "메뉴얼";
 "Manual Range" = "사용자 지정 범위";
@@ -3028,6 +3036,7 @@
 "Select a whole loop of edges" = "에지 루프 전체 선택하기";
 "Select by Attribute" = "속성별 선택";
 "Select by Type" = "유형별 선택";
+"Select it and lower {Alpha} in {Properties ▸ Material}." = "오브젝트를 선택하고 {Properties ▸ Material}에서 {Alpha} 값을 낮추세요.";
 "Select it, open the mode menu at the left of the header and pick {Edit Mode}." = "오브젝트를 선택하고 헤더 왼쪽의 모드 메뉴를 열어 {Edit Mode} 항목을 고르세요.";
 "Select it, open {Properties ▸ Material} and tap {New}." = "오브젝트를 선택하고 {Properties ▸ Material} 탭을 연 다음 {New} 버튼을 탭하세요.";
 "Select several things" = "여러 개 선택하기";
@@ -3632,9 +3641,11 @@
 "To copy painted weights to the other side, use {Weights ▸ Mirror} in Weight Paint." = "칠한 웨이트를 반대쪽으로 복사하려면 웨이트 페인트에서 {Weights ▸ Mirror} 항목을 사용하세요.";
 "To cut it, pick {Grow/Shrink}, tap − in the header and drag. With + the same brush makes it longer." = "자르려면 {Grow/Shrink}를 고르고 헤더의 −를 탭한 다음 드래그하세요. +에서는 같은 브러시로 길어집니다.";
 "To delete it, choose {Object ▸ Delete}." = "삭제하려면 {Object ▸ Delete} 항목을 선택하세요.";
+"To detach it, select it and choose {Object ▸ Parent ▸ Clear and Keep Transformation}." = "떼어 내려면 오브젝트를 선택하고 {Object ▸ Parent ▸ Clear and Keep Transformation} 항목을 선택하세요.";
 "To go back many steps at once, choose one in {Edit ▸ Undo History}." = "한 번에 여러 단계를 되돌리려면 {Edit ▸ Undo History}에서 단계를 고르세요.";
 "To light everything with a picture, use {Properties ▸ World}: {Environment Texture}, then {Open}." = "그림으로 전체를 비추려면 {Properties ▸ World}에서 {Environment Texture}, {Open} 항목을 차례로 고르세요.";
 "To see it, tap the … button and pick {Viewport Shading ▸ Material Preview}." = "결과를 보려면 … 버튼을 탭하고 {Viewport Shading ▸ Material Preview} 항목을 고르세요.";
+"To see it, tap the … button and pick {Viewport Shading ▸ Rendered}." = "결과를 보려면 … 버튼을 탭하고 {Viewport Shading ▸ Rendered} 항목을 선택하세요.";
 "Toggle All" = "모두 토글";
 "Toggle Camera View" = "카메라 뷰 토글";
 "Toggle Channel Setting" = "채널 설정을 토글";
@@ -3710,6 +3721,7 @@
 "Translate Z" = "Z 이동";
 "Translation" = "번역";
 "Translucent BSDF" = "반투명 BSDF";
+"Transparency" = "투명도";
 "Transparency Overlap" = "투명성 오버랩";
 "Transparent" = "투명";
 "Transparent BSDF" = "투명 BSDF";

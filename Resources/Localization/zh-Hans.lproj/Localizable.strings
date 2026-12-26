@@ -384,6 +384,7 @@
 "At First" = "到首选点";
 "At Last" = "到末选点";
 "Attach Hair Curves to Surface" = "毛发曲线附着到表面";
+"Attach an object to another, or to the camera" = "将物体附着到另一个物体或摄像机";
 "Attribute" = "属性";
 "Attribute Specials" = "属性专用项";
 "Attributes" = "属性";
@@ -468,6 +469,7 @@
 "Blank" = "空白";
 "Blend" = "混合";
 "Blend Hair Curves" = "混合毛发曲线";
+"Blend Mode" = "混合模式";
 "Blend Path" = "混合路径";
 "Blend Surface" = "混合曲面";
 "Blend to Neighbor" = "混合至邻帧";
@@ -666,6 +668,7 @@
 "Choose what to bake, tap {New Image}, then {Bake}." = "选择要烘焙的内容，轻点{New Image}，再轻点{Bake}。";
 "Choose {Add ▸ Armature}. In its Edit Mode, extrude the bones to fit the character." = "选取{Add ▸ Armature}。在骨架的编辑模式下挤出骨骼，使其贴合角色。";
 "Choose {Add ▸ Light} and move the light like any object. Its power is in {Properties ▸ Data}." = "选取{Add ▸ Light}，然后像移动其他物体一样移动灯光。它的功率在{Properties ▸ Data}中。";
+"Choose {Object ▸ Parent ▸ Object}. It now moves along with the last one you tapped." = "选取{Object ▸ Parent ▸ Object}。它现在会随最后轻点的对象一起移动。";
 "Choose {Render ▸ Render Image}, then tap {Render Image} in the sheet." = "选取{Render ▸ Render Image}，然后在面板中轻点{Render Image}。";
 "Choose {Select ▸ Select Loops ▸ Edge Loops}." = "选取{Select ▸ Select Loops ▸ Edge Loops}。";
 "Circle" = "圆环";
@@ -1377,11 +1380,13 @@
 "Flush" = "分散对齐";
 "Focal Length" = "焦距";
 "Fold" = "折叠";
+"Follow" = "跟随";
 "Follow Active Quads" = "沿活动四边面展开";
 "Follow Curve" = "跟随曲线";
 "Follow Path" = "跟随路径";
 "Follow Track" = "跟随轨迹";
 "For a beard, or hair in one place only, choose {Add ▸ Curve ▸ Empty Hair} and plant it with the brushes of Sculpt Mode." = "如果只想在一处长毛发，例如胡须，请选择{Add ▸ Curve ▸ Empty Hair}，再用雕刻模式的笔刷种植。";
+"For a picture to model from, use {Add ▸ Image ▸ Reference...}. {Mesh Plane...} makes a flat object with the picture on it. Its picture shows in {Viewport Shading ▸ Material Preview} and {Rendered}." = "要参照图片建模，请使用{Add ▸ Image ▸ Reference...}。{Mesh Plane...}会创建一个贴有图片的平面物体。它的图片会在{Viewport Shading ▸ Material Preview}和{Rendered}中显示。";
 "For a whole object, use {Properties ▸ Modifiers ▸ Add Modifier ▸ Generate ▸ Mirror} and model one half." = "若要对整个物体对称建模，请使用{Properties ▸ Modifiers ▸ Add Modifier ▸ Generate ▸ Mirror}，只需制作其中一半。";
 "Force Axis" = "力场轴向";
 "Force Field" = "力场";
@@ -1596,7 +1601,9 @@
 "In Object Mode, tap the character, turn Shift on and tap the armature last. Choose {Object ▸ Parent ▸ Armature Deform With Automatic Weights}." = "在物体模式下，轻点角色，打开 Shift，最后轻点骨架。选取{Object ▸ Parent ▸ Armature Deform With Automatic Weights}。";
 "In Range" = "帧区间内";
 "In the 3D Viewport a two-finger tap undoes and a three-finger tap redoes." = "在 3D 视图中，双指轻点撤销，三指轻点重做。";
+"In the same tab, open {Settings} and set {Render Method} to {Blended}." = "在同一标签页中打开{Settings}，将{Render Method}设为{Blended}。";
 "In {Object Mode}, select the mesh and choose {Object ▸ Quick Effects ▸ Quick Fur}. The panel that opens sets {Density}, {Length} and {Hair Radius}." = "在{Object Mode}中选中网格，然后选择{Object ▸ Quick Effects ▸ Quick Fur}。在打开的面板中设置{Density}、{Length}和{Hair Radius}。";
+"In {Object Mode}, tap the object, turn Shift on and tap the camera, or the object to follow, last." = "在{Object Mode}下，轻点物体，打开 Shift，最后轻点摄像机或要跟随的物体。";
 "In-Betweens" = "间帧调整";
 "Inches" = "英寸";
 "Include" = "包括";
@@ -1908,6 +1915,7 @@
 "Make Uniform" = "使一致";
 "Make cloth fall, or things collide" = "让布料下落或让物体碰撞";
 "Make curls, braids or clumps" = "制作卷发、辫子或发束";
+"Make something see-through" = "让物体变透明";
 "Manage Unused Data…" = "管理未使用数据…";
 "Manual" = "手册";
 "Manual Range" = "手动帧范围";
@@ -3014,6 +3022,7 @@
 "Select a whole loop of edges" = "选择一整圈循环边";
 "Select by Attribute" = "按属性选择";
 "Select by Type" = "按类型选择";
+"Select it and lower {Alpha} in {Properties ▸ Material}." = "选中物体，在{Properties ▸ Material}中调低{Alpha}。";
 "Select it, open the mode menu at the left of the header and pick {Edit Mode}." = "选中物体，打开顶栏左侧的模式菜单，然后选取{Edit Mode}。";
 "Select it, open {Properties ▸ Material} and tap {New}." = "选中物体，打开{Properties ▸ Material}，然后轻点{New}。";
 "Select several things" = "选择多个物体";
@@ -3616,9 +3625,11 @@
 "To copy painted weights to the other side, use {Weights ▸ Mirror} in Weight Paint." = "要将绘制的权重复制到另一侧，请在权重绘制中使用{Weights ▸ Mirror}。";
 "To cut it, pick {Grow/Shrink}, tap − in the header and drag. With + the same brush makes it longer." = "要剪短毛发，请选择{Grow/Shrink}，点按标题栏中的 − 并拖动。切换到 +，同一笔刷会使毛发变长。";
 "To delete it, choose {Object ▸ Delete}." = "要删除物体，请选取{Object ▸ Delete}。";
+"To detach it, select it and choose {Object ▸ Parent ▸ Clear and Keep Transformation}." = "要解除附着，请选中它，然后选取{Object ▸ Parent ▸ Clear and Keep Transformation}。";
 "To go back many steps at once, choose one in {Edit ▸ Undo History}." = "要一次返回多步，请在{Edit ▸ Undo History}中选择一个步骤。";
 "To light everything with a picture, use {Properties ▸ World}: {Environment Texture}, then {Open}." = "要用一张图片照亮整个场景，请使用{Properties ▸ World}：先选{Environment Texture}，再选{Open}。";
 "To see it, tap the … button and pick {Viewport Shading ▸ Material Preview}." = "要查看效果，请轻点 … 按钮，然后选取{Viewport Shading ▸ Material Preview}。";
+"To see it, tap the … button and pick {Viewport Shading ▸ Rendered}." = "要查看效果，请轻点 … 按钮，然后选取{Viewport Shading ▸ Rendered}。";
 "Toggle All" = "切换全选";
 "Toggle Camera View" = "切换摄像机视图";
 "Toggle Channel Setting" = "切换通道设置";
@@ -3694,6 +3705,7 @@
 "Translate Z" = "移动 Z";
 "Translation" = "翻译";
 "Translucent BSDF" = "半透 BSDF";
+"Transparency" = "透明";
 "Transparency Overlap" = "透明度重叠";
 "Transparent" = "透明";
 "Transparent BSDF" = "透明 BSDF";

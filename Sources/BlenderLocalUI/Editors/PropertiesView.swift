@@ -207,8 +207,12 @@ struct PropertiesView: View {
                             // the last command — the Outliner's tree reads the
                             // same value. It said "None" whatever Object ▸
                             // Parent had done.
-                            labelled("Parent", name: obj.parentName ?? Translation.iface("None"))
+                            // Tapping it chooses one, as in Blender; it was
+                            // text only, and read as a field that did nothing
+                            // (python-ios-lib issue 4).
+                            parentField(obj)
                         }
+                        .id("object-relations")
 
                         // Blender's Object ▸ Visibility ▸ Show In ▸ Viewports
                         // (OBJECT_PT_visibility, 5.2.1): `hide_viewport`, and
@@ -1496,6 +1500,35 @@ struct PropertiesView: View {
     @ViewBuilder
     private func labelled(_ label: String, _ value: String) -> some View {
         labelled(label, name: Translation.iface(value))
+    }
+
+    /// Relations ▸ Parent: the scene's objects and None. Choosing one writes
+    /// Blender's `parent`, as its field does, so the object keeps its own
+    /// location and now counts it from the parent (measured in 5.2.1; Object ▸
+    /// Parent is what leaves it where it is). An object under this one is not
+    /// listed: Blender answers that loop by clearing the parent.
+    private func parentField(_ obj: BKObject) -> some View {
+        let below = Set(scene.carried(by: [obj.id]).map(\.object.id))
+        let others = scene.objects.filter { $0.id != obj.id && !below.contains($0.id) }
+        return HStack {
+            Text("Parent").font(BTheme.Font.ui(13)).foregroundStyle(BTheme.textDim)
+            Spacer()
+            Menu {
+                Button("None") { bridge?.run(Bpy.setParent(obj.name, nil), undo: "Parent") }
+                Divider()
+                ForEach(others) { other in
+                    Button { bridge?.run(Bpy.setParent(obj.name, other.name), undo: "Parent") } label: {
+                        Text(verbatim: other.name)
+                    }
+                }
+            } label: {
+                SettingValueLabel(name: obj.parentName ?? Translation.iface("None"))
+            }
+            .disabled(session.isRunning)
+            .accessibilityLabel("Parent")
+            .accessibilityValue(Text(verbatim: obj.parentName ?? Translation.iface("None")))
+        }
+        .frame(minHeight: BTheme.Metric.touchField)
     }
 
     /// With a value that is a name: shown as its owner wrote it.

@@ -69,6 +69,11 @@ enum HowTo {
                 "Turn on the Shift key on the screen, then tap each thing. Turn it off when you are done.",
                 "Or hold the first tool button, pick {Select Box} and drag over them.",
             ], also: ["Select All", "Box"]),
+            HowToTopic(icon: "link", title: "Attach an object to another, or to the camera", steps: [
+                "In {Object Mode}, tap the object, turn Shift on and tap the camera, or the object to follow, last.",
+                "Choose {Object ▸ Parent ▸ Object}. It now moves along with the last one you tapped.",
+                "To detach it, select it and choose {Object ▸ Parent ▸ Clear and Keep Transformation}.",
+            ], also: ["Parent", "Child", "Follow", "Group"]),
             HowToTopic(icon: "ruler", title: "Set an exact size or position", steps: [
                 "Select the object and open {Properties ▸ Object}.",
                 "Tap a number under {Transform} and type the new one.",
@@ -136,8 +141,14 @@ enum HowTo {
                 "Tap {Base Color} and choose the color.",
                 "To see it, tap the … button and pick {Viewport Shading ▸ Material Preview}.",
             ], also: ["Roughness", "Metallic"]),
+            HowToTopic(icon: "circle.lefthalf.filled", title: "Make something see-through", steps: [
+                "Select it and lower {Alpha} in {Properties ▸ Material}.",
+                "In the same tab, open {Settings} and set {Render Method} to {Blended}.",
+                "To see it, tap the … button and pick {Viewport Shading ▸ Rendered}.",
+            ], also: ["Transparent", "Transparency", "Opacity", "Blend Mode", "Glass"]),
             HowToTopic(icon: "photo", title: "Put pictures on an object", steps: [
                 "With a set of texture images, select the object and use {File ▸ Import ▸ PBR Textures as Material}.",
+                "For a picture to model from, use {Add ▸ Image ▸ Reference...}. {Mesh Plane...} makes a flat object with the picture on it. Its picture shows in {Viewport Shading ▸ Material Preview} and {Rendered}.",
                 "With one picture, open the {Shading} tab, add an {Image Texture} node, open the picture in it and connect its Color to {Base Color}.",
             ], also: ["Texture", "UV Editing"]),
             HowToTopic(icon: "lightbulb", title: "Light the scene", steps: [

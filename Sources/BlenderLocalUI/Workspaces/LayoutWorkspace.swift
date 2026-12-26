@@ -1819,6 +1819,8 @@ struct LayoutWorkspace: View {
         .onChange(of: scene.localView) { before, after in localViewChanged(from: before, to: after) }
         .modifier(ReferenceImagePicker(request: $imageRequest) { kind, data, name in
             bridge?.addReferenceImage(kind, data: data, name: name, at: scene.cursor, view: camera)
+        } failed: { kind, why in
+            bridge?.showReport(kind.undo, why)
         })
         .sheet(item: $bodyTextObject) { text in
             BodyTextSheet(scene: scene, bridge: bridge, object: text) { bodyTextObject = nil }
@@ -2053,6 +2055,12 @@ struct LayoutWorkspace: View {
             case "convert-mesh":  performObjectRow(.convert(to: .mesh))
             case "convert-curve": performObjectRow(.convert(to: .curve))
             case "shear":         bridge?.perform(editing ? LastOperator.shear() : LastOperator.shearObjects())
+            // `relparent:Camera`, `relparent:` for None: Relations ▸ Parent.
+            case _ where token.hasPrefix("relparent:"):
+                let parent = String(token.dropFirst(10))
+                if let name = scene.active?.name {
+                    bridge?.run(Bpy.setParent(name, parent.isEmpty ? nil : parent), undo: "Parent")
+                }
             case _ where token.hasPrefix("field:"):
                 // `field:<location|rotation|scale>:<axis>=<value>`: one
                 // Transform field of the active object, through the type

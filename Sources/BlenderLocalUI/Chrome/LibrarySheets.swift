@@ -50,6 +50,22 @@ enum LibraryFiles {
         return url.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(home + "/")
     }
 
+    /// What a picked file holds: the file itself for one from the app's own
+    /// location (`resolve`), and through a file coordinator otherwise, so
+    /// that iCloud or another app's File Provider fetches the contents first.
+    /// Nil when it cannot be read.
+    static func contents(of picked: URL) -> Data? {
+        let url = resolve(picked)
+        let access = picked.startAccessingSecurityScopedResource()
+        defer { if access { picked.stopAccessingSecurityScopedResource() } }
+        var data: Data?
+        var failure: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &failure) { readable in
+            data = try? Data(contentsOf: readable)
+        }
+        return data ?? (try? Data(contentsOf: url))
+    }
+
     /// A copy of `url` at `target`, read through a file coordinator so that
     /// another app's File Provider hands over the contents first.
     static func copy(_ url: URL, to target: URL) -> Bool {

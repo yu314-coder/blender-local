@@ -1708,5 +1708,14 @@
  "The Dope Sheet lists the layers of a Grease Pencil drawing. Move, duplicate and delete their keyframes there. In Draw Mode, {Draw ▸ Animation} inserts a blank one.": "律表會列出蠟筆繪圖的各層，可在其中移動、製作複本和刪除關鍵影格。在繪製模式中，{Draw ▸ Animation}可插入空白關鍵影格。",
  "How far apart the grid's lines are. Front, Top and the other straight views show finer lines as you zoom in. Any other view stops at 1 m, or 1 ft in Imperial, so set 0.1 for 10 cm.": "格線之間的距離。前、頂部等正對軸向的檢視在放大時會顯示更細的線；其他檢視最細到 1 公尺（英制為 1 英呎），設為 0.1 即為 10 公分。",
  "Closer zoom, finer grid": "更近的縮放，更細的格線",
- "Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show finer grid lines as you zoom in, and the grid's unit is under the view's name.": "可放大到距物體 1 公釐，也可縮小到 500 公尺。前、頂部等正對軸向的檢視在放大時會顯示更細的格線，格線的單位寫在檢視名稱下方。"
+ "Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show finer grid lines as you zoom in, and the grid's unit is under the view's name.": "可放大到距物體 1 公釐，也可縮小到 500 公尺。前、頂部等正對軸向的檢視在放大時會顯示更細的格線，格線的單位寫在檢視名稱下方。",
+ "Attach an object to another, or to the camera": "將物體附著到另一個物體或攝影機",
+ "In {Object Mode}, tap the object, turn Shift on and tap the camera, or the object to follow, last.": "在{Object Mode}下，點一下物體，開啟 Shift，最後點一下攝影機或要跟隨的物體。",
+ "Choose {Object ▸ Parent ▸ Object}. It now moves along with the last one you tapped.": "選擇{Object ▸ Parent ▸ Object}。它現在會隨最後點選的對象一起移動。",
+ "To detach it, select it and choose {Object ▸ Parent ▸ Clear and Keep Transformation}.": "要解除附著，請選取它，然後選擇{Object ▸ Parent ▸ Clear and Keep Transformation}。",
+ "Make something see-through": "讓物體變透明",
+ "Select it and lower {Alpha} in {Properties ▸ Material}.": "選取物體，在{Properties ▸ Material}中調低{Alpha}。",
+ "In the same tab, open {Settings} and set {Render Method} to {Blended}.": "在同一分頁中開啟{Settings}，將{Render Method}設為{Blended}。",
+ "To see it, tap the … button and pick {Viewport Shading ▸ Rendered}.": "要查看效果，請點一下 … 按鈕，然後選擇{Viewport Shading ▸ Rendered}。",
+ "For a picture to model from, use {Add ▸ Image ▸ Reference...}. {Mesh Plane...} makes a flat object with the picture on it. Its picture shows in {Viewport Shading ▸ Material Preview} and {Rendered}.": "要參照圖片建模，請使用{Add ▸ Image ▸ Reference...}。{Mesh Plane...}會建立一個貼有圖片的平面物體。它的圖片會在{Viewport Shading ▸ Material Preview}和{Rendered}中顯示。"
 }

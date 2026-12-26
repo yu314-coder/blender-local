@@ -520,9 +520,8 @@ struct ImageToModelSheet: View {
             switch result {
             case .success(let url):
                 load(name: url.lastPathComponent) {
-                    let access = url.startAccessingSecurityScopedResource()
-                    defer { if access { url.stopAccessingSecurityScopedResource() } }
-                    return try Data(contentsOf: url)
+                    guard let data = LibraryFiles.contents(of: url) else { throw CocoaError(.fileReadUnknown) }
+                    return data
                 }
             case .failure(let error):
                 problem = error.localizedDescription

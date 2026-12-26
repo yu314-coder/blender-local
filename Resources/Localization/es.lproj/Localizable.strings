@@ -390,6 +390,7 @@
 "At First" = "En el inicio";
 "At Last" = "En el final";
 "Attach Hair Curves to Surface" = "Anclar curvas de pelo a superficie";
+"Attach an object to another, or to the camera" = "Unir un objeto a otro o a la cámara";
 "Attribute" = "Atributo";
 "Attribute Specials" = "Especiales de atributos";
 "Attributes" = "Atributos";
@@ -472,6 +473,7 @@
 "Blank" = "En blanco";
 "Blend" = "Fundido";
 "Blend Hair Curves" = "Fundir curvas de pelo";
+"Blend Mode" = "Modo de fundido";
 "Blend Path" = "Fundir trayectoria";
 "Blend Surface" = "Fundir superficie";
 "Blend to Neighbor" = "Fundir a cercano";
@@ -670,6 +672,7 @@
 "Choose what to bake, tap {New Image}, then {Bake}." = "Elija qué capturar, toque {New Image} y luego {Bake}.";
 "Choose {Add ▸ Armature}. In its Edit Mode, extrude the bones to fit the character." = "Elija {Add ▸ Armature}. En su Modo Edición, extruya los huesos para ajustarlos al personaje.";
 "Choose {Add ▸ Light} and move the light like any object. Its power is in {Properties ▸ Data}." = "Elija {Add ▸ Light} y mueva la luz como cualquier objeto. Su potencia está en {Properties ▸ Data}.";
+"Choose {Object ▸ Parent ▸ Object}. It now moves along with the last one you tapped." = "Elija {Object ▸ Parent ▸ Object}. Ahora se mueve junto con el último que tocó.";
 "Choose {Render ▸ Render Image}, then tap {Render Image} in the sheet." = "Elija {Render ▸ Render Image} y luego toque {Render Image} en el panel que se abre.";
 "Choose {Select ▸ Select Loops ▸ Edge Loops}." = "Elija {Select ▸ Select Loops ▸ Edge Loops}.";
 "Circle" = "Círculo";
@@ -1374,11 +1377,13 @@
 "Flush" = "Fluir";
 "Focal Length" = "Distancia focal";
 "Fold" = "Plegar";
+"Follow" = "Seguir";
 "Follow Active Quads" = "Seguir cuadriláteros activos";
 "Follow Curve" = "Seguir curva";
 "Follow Path" = "Seguir trayectoria";
 "Follow Track" = "Seguir rastro";
 "For a beard, or hair in one place only, choose {Add ▸ Curve ▸ Empty Hair} and plant it with the brushes of Sculpt Mode." = "Para una barba, o pelo en un solo lugar, elegir {Add ▸ Curve ▸ Empty Hair} y plantarlo con los pinceles del Modo Esculpido.";
+"For a picture to model from, use {Add ▸ Image ▸ Reference...}. {Mesh Plane...} makes a flat object with the picture on it. Its picture shows in {Viewport Shading ▸ Material Preview} and {Rendered}." = "Para una imagen que sirva de guía al modelar, use {Add ▸ Image ▸ Reference...}. {Mesh Plane...} crea un objeto plano con la imagen. Su imagen se ve en {Viewport Shading ▸ Material Preview} y {Rendered}.";
 "For a whole object, use {Properties ▸ Modifiers ▸ Add Modifier ▸ Generate ▸ Mirror} and model one half." = "Para un objeto entero, use {Properties ▸ Modifiers ▸ Add Modifier ▸ Generate ▸ Mirror} y modele una mitad.";
 "Force Axis" = "Eje de la fuerza";
 "Force Field" = "Campo de fuerza";
@@ -1586,7 +1591,9 @@
 "In Object Mode, tap the character, turn Shift on and tap the armature last. Choose {Object ▸ Parent ▸ Armature Deform With Automatic Weights}." = "En Modo Objeto, toque el personaje, active Shift y toque el esqueleto en último lugar. Elija {Object ▸ Parent ▸ Armature Deform With Automatic Weights}.";
 "In Range" = "Rango fijo";
 "In the 3D Viewport a two-finger tap undoes and a three-finger tap redoes." = "En la Vista 3D, un toque con dos dedos deshace y un toque con tres dedos rehace.";
+"In the same tab, open {Settings} and set {Render Method} to {Blended}." = "En la misma pestaña, abra {Settings} y ponga {Render Method} en {Blended}.";
 "In {Object Mode}, select the mesh and choose {Object ▸ Quick Effects ▸ Quick Fur}. The panel that opens sets {Density}, {Length} and {Hair Radius}." = "En {Object Mode}, seleccionar la malla y elegir {Object ▸ Quick Effects ▸ Quick Fur}. El panel que se abre define {Density}, {Length} y {Hair Radius}.";
+"In {Object Mode}, tap the object, turn Shift on and tap the camera, or the object to follow, last." = "En {Object Mode}, toque el objeto, active Shift y toque en último lugar la cámara o el objeto que debe seguir.";
 "In-Betweens" = "Intermedios";
 "Inches" = "Pulgadas";
 "Include" = "Incluir";
@@ -1894,6 +1901,7 @@
 "Make Uniform" = "Hacer uniforme";
 "Make cloth fall, or things collide" = "Hacer que caiga una tela o que choquen objetos";
 "Make curls, braids or clumps" = "Hacer rizos, trenzas o mechones";
+"Make something see-through" = "Hacer algo transparente";
 "Manage Unused Data…" = "Administrar datos no usados…";
 "Manual Range" = "Rango manual";
 "Mapping" = "Mapeo";
@@ -2992,6 +3000,7 @@
 "Select a whole loop of edges" = "Seleccionar un bucle de bordes completo";
 "Select by Attribute" = "Seleccionar por atributo";
 "Select by Type" = "Seleccionar por tipo";
+"Select it and lower {Alpha} in {Properties ▸ Material}." = "Selecciónelo y baje {Alpha} en {Properties ▸ Material}.";
 "Select it, open the mode menu at the left of the header and pick {Edit Mode}." = "Selecciónelo, abra el menú de modo a la izquierda de la cabecera y elija {Edit Mode}.";
 "Select it, open {Properties ▸ Material} and tap {New}." = "Selecciónelo, abra {Properties ▸ Material} y toque {New}.";
 "Select several things" = "Seleccionar varias cosas";
@@ -3590,9 +3599,11 @@
 "To copy painted weights to the other side, use {Weights ▸ Mirror} in Weight Paint." = "Para copiar al otro lado las influencias pintadas, use {Weights ▸ Mirror} en Pintar influencias.";
 "To cut it, pick {Grow/Shrink}, tap − in the header and drag. With + the same brush makes it longer." = "Para cortarlo, elegir {Grow/Shrink}, tocar − en el encabezado y arrastrar. Con +, el mismo pincel lo alarga.";
 "To delete it, choose {Object ▸ Delete}." = "Para borrarlo, elija {Object ▸ Delete}.";
+"To detach it, select it and choose {Object ▸ Parent ▸ Clear and Keep Transformation}." = "Para separarlo, selecciónelo y elija {Object ▸ Parent ▸ Clear and Keep Transformation}.";
 "To go back many steps at once, choose one in {Edit ▸ Undo History}." = "Para retroceder muchos pasos a la vez, elija uno en {Edit ▸ Undo History}.";
 "To light everything with a picture, use {Properties ▸ World}: {Environment Texture}, then {Open}." = "Para iluminarlo todo con una imagen, use {Properties ▸ World}: {Environment Texture} y luego {Open}.";
 "To see it, tap the … button and pick {Viewport Shading ▸ Material Preview}." = "Para verlo, toque el botón … y elija {Viewport Shading ▸ Material Preview}.";
+"To see it, tap the … button and pick {Viewport Shading ▸ Rendered}." = "Para verlo, toque el botón … y elija {Viewport Shading ▸ Rendered}.";
 "Toggle All" = "Alternar todo";
 "Toggle Camera View" = "Alternar vista de cámara";
 "Toggle Channel Setting" = "Alternar propiedad de canal";
@@ -3667,6 +3678,7 @@
 "Translate Z" = "Trasladar Z";
 "Translation" = "Traducción";
 "Translucent BSDF" = "BSDF Translúcido";
+"Transparency" = "Transparencia";
 "Transparency Overlap" = "Superposición de transparencias";
 "Transparent" = "Transparencia";
 "Transparent BSDF" = "BSDF Transparente";

@@ -710,7 +710,7 @@ struct ImageOpenRow: View {
         .buttonStyle(.plain)
         .hoverEffect(.highlight)
         .accessibilityLabel("Open Image")
-        .modifier(PictureSource(isPresented: $asking, title: "Open Image") { data, name in
+        .modifier(PictureSource(isPresented: $asking, title: "Open Image", failed: { opened(nil, $0) }) { data, name in
             do {
                 let picture = try ReferenceImages.prepare(data, name: name)
                 opened(try ReferenceImages.store(picture.data, name: picture.name).path, nil)

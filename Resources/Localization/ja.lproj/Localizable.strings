@@ -366,6 +366,7 @@
 "At First" = "最初に";
 "At Last" = "最後に";
 "Attach Hair Curves to Surface" = "ヘアーカーブをサーフェスに植え付け";
+"Attach an object to another, or to the camera" = "オブジェクトを別のオブジェクトやカメラに固定する";
 "Attribute" = "属性";
 "Attribute Specials" = "属性スペシャル";
 "Attributes" = "属性";
@@ -450,6 +451,7 @@
 "Blank" = "ブランク";
 "Blend" = "ブレンド";
 "Blend Hair Curves" = "ヘアーカーブをブレンド";
+"Blend Mode" = "ブレンドモード";
 "Blend Path" = "経路をブレンド";
 "Blend Surface" = "表面をブレンド";
 "Blend to Neighbor" = "隣とブレンド";
@@ -650,6 +652,7 @@
 "Choose what to bake, tap {New Image}, then {Bake}." = "ベイクする内容を選び、{New Image}、続いて {Bake} をタップします。";
 "Choose {Add ▸ Armature}. In its Edit Mode, extrude the bones to fit the character." = "{Add ▸ Armature} を選びます。アーマチュアの編集モードで、キャラクターに合わせてボーンを押し出します。";
 "Choose {Add ▸ Light} and move the light like any object. Its power is in {Properties ▸ Data}." = "{Add ▸ Light} を選び、ほかのオブジェクトと同じようにライトを移動します。強さは {Properties ▸ Data} にあります。";
+"Choose {Object ▸ Parent ▸ Object}. It now moves along with the last one you tapped." = "{Object ▸ Parent ▸ Object} を選びます。最後にタップしたものと一緒に動くようになります。";
 "Choose {Render ▸ Render Image}, then tap {Render Image} in the sheet." = "{Render ▸ Render Image} を選び、シートの {Render Image} をタップします。";
 "Choose {Select ▸ Select Loops ▸ Edge Loops}." = "{Select ▸ Select Loops ▸ Edge Loops} を選びます。";
 "Circle" = "円";
@@ -1374,11 +1377,13 @@
 "Flush" = "均等割付";
 "Focal Length" = "焦点距離";
 "Fold" = "折りたたみ";
+"Follow" = "追従";
 "Follow Active Quads" = "アクティブ四角形面に追従";
 "Follow Curve" = "カーブに従う";
 "Follow Path" = "パスに追従";
 "Follow Track" = "トラック追従";
 "For a beard, or hair in one place only, choose {Add ▸ Curve ▸ Empty Hair} and plant it with the brushes of Sculpt Mode." = "ひげなど一か所だけに生やすには、{Add ▸ Curve ▸ Empty Hair} を選び、スカルプトモードのブラシで植えます。";
+"For a picture to model from, use {Add ▸ Image ▸ Reference...}. {Mesh Plane...} makes a flat object with the picture on it. Its picture shows in {Viewport Shading ▸ Material Preview} and {Rendered}." = "モデリングの下絵にする画像には {Add ▸ Image ▸ Reference...} を使います。{Mesh Plane...} は画像を貼った平面オブジェクトを作ります。その画像は {Viewport Shading ▸ Material Preview} と {Rendered} で表示されます。";
 "For a whole object, use {Properties ▸ Modifiers ▸ Add Modifier ▸ Generate ▸ Mirror} and model one half." = "オブジェクト全体なら、{Properties ▸ Modifiers ▸ Add Modifier ▸ Generate ▸ Mirror} を使い、片側だけをモデリングします。";
 "Force Axis" = "力の軸";
 "Force Field" = "フォースフィールド";
@@ -1593,7 +1598,9 @@
 "In Object Mode, tap the character, turn Shift on and tap the armature last. Choose {Object ▸ Parent ▸ Armature Deform With Automatic Weights}." = "オブジェクトモードでキャラクターをタップし、Shift をオンにして、最後にアーマチュアをタップします。{Object ▸ Parent ▸ Armature Deform With Automatic Weights} を選びます。";
 "In Range" = "指定範囲";
 "In the 3D Viewport a two-finger tap undoes and a three-finger tap redoes." = "3Dビューポートでは、2本指タップで元に戻し、3本指タップでやり直します。";
+"In the same tab, open {Settings} and set {Render Method} to {Blended}." = "同じタブで {Settings} を開き、{Render Method} を {Blended} にします。";
 "In {Object Mode}, select the mesh and choose {Object ▸ Quick Effects ▸ Quick Fur}. The panel that opens sets {Density}, {Length} and {Hair Radius}." = "{Object Mode} でメッシュを選択し、{Object ▸ Quick Effects ▸ Quick Fur} を選びます。開いたパネルで {Density}、{Length}、{Hair Radius} を設定します。";
+"In {Object Mode}, tap the object, turn Shift on and tap the camera, or the object to follow, last." = "{Object Mode} でオブジェクトをタップし、Shift をオンにして、最後にカメラ、または追従させたい相手のオブジェクトをタップします。";
 "In-Betweens" = "中間ポーズ";
 "Inches" = "インチ";
 "Include" = "内容";
@@ -1904,6 +1911,7 @@
 "Make Uniform" = "均一にする";
 "Make cloth fall, or things collide" = "布を落とす・物をぶつける";
 "Make curls, braids or clumps" = "カール・三つ編み・束を作る";
+"Make something see-through" = "オブジェクトを透明にする";
 "Manage Unused Data…" = "未使用データを管理…";
 "Manual" = "マニュアル";
 "Manual Range" = "手動で指定";
@@ -3010,6 +3018,7 @@
 "Select a whole loop of edges" = "辺のループ全体を選択する";
 "Select by Attribute" = "属性で選択";
 "Select by Type" = "タイプで選択";
+"Select it and lower {Alpha} in {Properties ▸ Material}." = "オブジェクトを選択し、{Properties ▸ Material} で {Alpha} を下げます。";
 "Select it, open the mode menu at the left of the header and pick {Edit Mode}." = "オブジェクトを選択し、ヘッダーの左端にあるモードメニューを開いて {Edit Mode} を選びます。";
 "Select it, open {Properties ▸ Material} and tap {New}." = "オブジェクトを選択し、{Properties ▸ Material} を開いて {New} をタップします。";
 "Select several things" = "複数のものを選択する";
@@ -3617,9 +3626,11 @@
 "To copy painted weights to the other side, use {Weights ▸ Mirror} in Weight Paint." = "ペイントしたウェイトを反対側にコピーするには、ウェイトペイントで {Weights ▸ Mirror} を使います。";
 "To cut it, pick {Grow/Shrink}, tap − in the header and drag. With + the same brush makes it longer." = "切るには {Grow/Shrink} を選び、ヘッダーの − をタップしてドラッグします。+ にすると同じブラシで伸ばせます。";
 "To delete it, choose {Object ▸ Delete}." = "削除するには、{Object ▸ Delete} を選びます。";
+"To detach it, select it and choose {Object ▸ Parent ▸ Clear and Keep Transformation}." = "外すには、オブジェクトを選択して {Object ▸ Parent ▸ Clear and Keep Transformation} を選びます。";
 "To go back many steps at once, choose one in {Edit ▸ Undo History}." = "一度に何段階も戻るには、{Edit ▸ Undo History} で戻りたい操作を選びます。";
 "To light everything with a picture, use {Properties ▸ World}: {Environment Texture}, then {Open}." = "画像で全体を照らすには、{Properties ▸ World} で {Environment Texture}、続いて {Open} を選びます。";
 "To see it, tap the … button and pick {Viewport Shading ▸ Material Preview}." = "表示するには、… ボタンをタップして {Viewport Shading ▸ Material Preview} を選びます。";
+"To see it, tap the … button and pick {Viewport Shading ▸ Rendered}." = "確認するには、… ボタンをタップして {Viewport Shading ▸ Rendered} を選びます。";
 "Toggle All" = "すべて切り替え";
 "Toggle Camera View" = "カメラビュー切り替え";
 "Toggle Channel Setting" = "チャンネル設定の切り替え";
@@ -3695,6 +3706,7 @@
 "Translate Z" = "Z 移動";
 "Translation" = "翻訳";
 "Translucent BSDF" = "半透明BSDF";
+"Transparency" = "透過";
 "Transparency Overlap" = "透過で重ね合わせ";
 "Transparent" = "透過";
 "Transparent BSDF" = "透過BSDF";

@@ -2161,5 +2161,14 @@
  "Thou": "Thou",
  "Yards": "Yards",
  "Closer zoom, finer grid": "Näher zoomen, feineres Raster",
- "Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show finer grid lines as you zoom in, and the grid's unit is under the view's name.": "Zoomen Sie bis auf 1 mm an ein Objekt heran oder bis auf 500 m heraus. Vorne, Oben und die anderen geraden Ansichten zeigen beim Heranzoomen feinere Rasterlinien, und die Einheit des Rasters steht unter dem Namen der Ansicht."
+ "Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show finer grid lines as you zoom in, and the grid's unit is under the view's name.": "Zoomen Sie bis auf 1 mm an ein Objekt heran oder bis auf 500 m heraus. Vorne, Oben und die anderen geraden Ansichten zeigen beim Heranzoomen feinere Rasterlinien, und die Einheit des Rasters steht unter dem Namen der Ansicht.",
+ "Attach an object to another, or to the camera": "Ein Objekt an ein anderes oder an die Kamera hängen",
+ "In {Object Mode}, tap the object, turn Shift on and tap the camera, or the object to follow, last.": "Tippen Sie im {Object Mode} auf das Objekt, schalten Sie Shift ein und tippen Sie zuletzt auf die Kamera oder das Objekt, dem es folgen soll.",
+ "Choose {Object ▸ Parent ▸ Object}. It now moves along with the last one you tapped.": "Wählen Sie {Object ▸ Parent ▸ Object}. Es bewegt sich nun mit dem zuletzt angetippten Objekt mit.",
+ "To detach it, select it and choose {Object ▸ Parent ▸ Clear and Keep Transformation}.": "Zum Lösen wählen Sie es aus und dann {Object ▸ Parent ▸ Clear and Keep Transformation}.",
+ "Make something see-through": "Etwas durchsichtig machen",
+ "Select it and lower {Alpha} in {Properties ▸ Material}.": "Wählen Sie es aus und verringern Sie {Alpha} unter {Properties ▸ Material}.",
+ "In the same tab, open {Settings} and set {Render Method} to {Blended}.": "Öffnen Sie im selben Tab {Settings} und stellen Sie {Render Method} auf {Blended}.",
+ "To see it, tap the … button and pick {Viewport Shading ▸ Rendered}.": "Um es zu sehen, tippen Sie auf die Taste … und wählen {Viewport Shading ▸ Rendered}.",
+ "For a picture to model from, use {Add ▸ Image ▸ Reference...}. {Mesh Plane...} makes a flat object with the picture on it. Its picture shows in {Viewport Shading ▸ Material Preview} and {Rendered}.": "Für ein Bild als Modelliervorlage nehmen Sie {Add ▸ Image ▸ Reference...}. {Mesh Plane...} erstellt ein flaches Objekt mit dem Bild darauf. Sein Bild ist in {Viewport Shading ▸ Material Preview} und {Rendered} zu sehen."
 }

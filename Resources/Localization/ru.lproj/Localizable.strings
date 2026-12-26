@@ -362,6 +362,7 @@
 "At First" = "К первой";
 "At Last" = "К последней";
 "Attach Hair Curves to Surface" = "Прикрепить кривые волос к поверхности";
+"Attach an object to another, or to the camera" = "Прикрепить объект к другому объекту или к камере";
 "Attribute" = "Атрибут";
 "Attribute Specials" = "Настройки атрибута";
 "Attributes" = "Атрибуты";
@@ -446,6 +447,7 @@
 "Blank" = "Пустое";
 "Blend" = "Смеше́ние";
 "Blend Hair Curves" = "Смешать кривые волос";
+"Blend Mode" = "Режим смешивания";
 "Blend Path" = "Смешивать пути";
 "Blend Surface" = "Смешивать поверхности";
 "Blend to Neighbor" = "Сочетать с соседним";
@@ -646,6 +648,7 @@
 "Choose what to bake, tap {New Image}, then {Bake}." = "Выберите, что запекать, нажмите {New Image}, затем {Bake}.";
 "Choose {Add ▸ Armature}. In its Edit Mode, extrude the bones to fit the character." = "Выберите {Add ▸ Armature}. В режиме редактирования арматуры экструдируйте кости по форме персонажа.";
 "Choose {Add ▸ Light} and move the light like any object. Its power is in {Properties ▸ Data}." = "Выберите {Add ▸ Light} и перемещайте источник света как любой объект. Его мощность — в разделе {Properties ▸ Data}.";
+"Choose {Object ▸ Parent ▸ Object}. It now moves along with the last one you tapped." = "Выберите {Object ▸ Parent ▸ Object}. Теперь он движется вместе с тем, чего вы коснулись последним.";
 "Choose {Render ▸ Render Image}, then tap {Render Image} in the sheet." = "Выберите {Render ▸ Render Image}, затем нажмите {Render Image} в открывшемся окне.";
 "Choose {Select ▸ Select Loops ▸ Edge Loops}." = "Выберите {Select ▸ Select Loops ▸ Edge Loops}.";
 "Circle" = "Окружность";
@@ -1357,11 +1360,13 @@
 "Flush" = "Вровень";
 "Focal Length" = "Фокусное расстояние";
 "Fold" = "Свернуть";
+"Follow" = "Следить";
 "Follow Active Quads" = "Следовать активным граням";
 "Follow Curve" = "Следование по кривой";
 "Follow Path" = "Следовать по пути";
 "Follow Track" = "Следование по треку";
 "For a beard, or hair in one place only, choose {Add ▸ Curve ▸ Empty Hair} and plant it with the brushes of Sculpt Mode." = "Для бороды или волос только в одном месте выберите {Add ▸ Curve ▸ Empty Hair} и посадите их кистями режима скульптинга.";
+"For a picture to model from, use {Add ▸ Image ▸ Reference...}. {Mesh Plane...} makes a flat object with the picture on it. Its picture shows in {Viewport Shading ▸ Material Preview} and {Rendered}." = "Для изображения, по которому вы моделируете, используйте {Add ▸ Image ▸ Reference...}. {Mesh Plane...} создаёт плоский объект с этим изображением. Его изображение видно в режимах {Viewport Shading ▸ Material Preview} и {Rendered}.";
 "For a whole object, use {Properties ▸ Modifiers ▸ Add Modifier ▸ Generate ▸ Mirror} and model one half." = "Для целого объекта используйте {Properties ▸ Modifiers ▸ Add Modifier ▸ Generate ▸ Mirror} и моделируйте одну половину.";
 "Force Axis" = "Ось силы";
 "Force Field" = "Силовое поле";
@@ -1574,7 +1579,9 @@
 "In Object Mode, tap the character, turn Shift on and tap the armature last. Choose {Object ▸ Parent ▸ Armature Deform With Automatic Weights}." = "В объектном режиме коснитесь персонажа, включите Shift и последней коснитесь арматуры. Выберите {Object ▸ Parent ▸ Armature Deform With Automatic Weights}.";
 "In Range" = "Интервал";
 "In the 3D Viewport a two-finger tap undoes and a three-finger tap redoes." = "В 3D-вьюпорте касание двумя пальцами отменяет действие, а касание тремя пальцами повторяет его.";
+"In the same tab, open {Settings} and set {Render Method} to {Blended}." = "На той же вкладке откройте {Settings} и установите для {Render Method} значение {Blended}.";
 "In {Object Mode}, select the mesh and choose {Object ▸ Quick Effects ▸ Quick Fur}. The panel that opens sets {Density}, {Length} and {Hair Radius}." = "В {Object Mode} выделите меш и выберите {Object ▸ Quick Effects ▸ Quick Fur}. В открывшейся панели задаются {Density}, {Length} и {Hair Radius}.";
+"In {Object Mode}, tap the object, turn Shift on and tap the camera, or the object to follow, last." = "В {Object Mode} коснитесь объекта, включите Shift и последней коснитесь камеры или объекта, за которым он должен следовать.";
 "In-Betweens" = "Промежуточные";
 "Inches" = "Дюймы";
 "Include" = "Включить";
@@ -1884,6 +1891,7 @@
 "Make Uniform" = "Сделать равномерным";
 "Make cloth fall, or things collide" = "Падение ткани и столкновения объектов";
 "Make curls, braids or clumps" = "Сделать локоны, косы или пряди";
+"Make something see-through" = "Сделать объект прозрачным";
 "Manage Unused Data…" = "Управление неиспользуемыми данными…";
 "Manual" = "Руководство";
 "Manual Range" = "Ручной диапазон";
@@ -2986,6 +2994,7 @@
 "Select a whole loop of edges" = "Выделить целую петлю рёбер";
 "Select by Attribute" = "Выделить по атрибуту";
 "Select by Type" = "Выделить по типу";
+"Select it and lower {Alpha} in {Properties ▸ Material}." = "Выделите его и уменьшите {Alpha} в {Properties ▸ Material}.";
 "Select it, open the mode menu at the left of the header and pick {Edit Mode}." = "Выделите его, откройте меню режима в левой части заголовка и выберите {Edit Mode}.";
 "Select it, open {Properties ▸ Material} and tap {New}." = "Выделите его, откройте {Properties ▸ Material} и нажмите {New}.";
 "Select several things" = "Выделить несколько элементов";
@@ -3587,9 +3596,11 @@
 "To copy painted weights to the other side, use {Weights ▸ Mirror} in Weight Paint." = "Чтобы скопировать нарисованные веса на другую сторону, используйте {Weights ▸ Mirror} в режиме рисования весов.";
 "To cut it, pick {Grow/Shrink}, tap − in the header and drag. With + the same brush makes it longer." = "Чтобы подстричь, выберите {Grow/Shrink}, коснитесь − в заголовке и проведите по волосам. С + та же кисть их удлиняет.";
 "To delete it, choose {Object ▸ Delete}." = "Чтобы удалить его, выберите {Object ▸ Delete}.";
+"To detach it, select it and choose {Object ▸ Parent ▸ Clear and Keep Transformation}." = "Чтобы открепить объект, выделите его и выберите {Object ▸ Parent ▸ Clear and Keep Transformation}.";
 "To go back many steps at once, choose one in {Edit ▸ Undo History}." = "Чтобы вернуться сразу на много шагов, выберите нужный в списке {Edit ▸ Undo History}.";
 "To light everything with a picture, use {Properties ▸ World}: {Environment Texture}, then {Open}." = "Чтобы осветить всё изображением, откройте {Properties ▸ World}: {Environment Texture}, затем {Open}.";
 "To see it, tap the … button and pick {Viewport Shading ▸ Material Preview}." = "Чтобы увидеть его, нажмите кнопку «…» и выберите {Viewport Shading ▸ Material Preview}.";
+"To see it, tap the … button and pick {Viewport Shading ▸ Rendered}." = "Чтобы увидеть результат, нажмите кнопку … и выберите {Viewport Shading ▸ Rendered}.";
 "Toggle All" = "Переключить все";
 "Toggle Camera View" = "Переключить вид из камеры";
 "Toggle Channel Setting" = "Переключить настройку канала";
@@ -3665,6 +3676,7 @@
 "Translate Z" = "Переместить по Z";
 "Translation" = "Перевод";
 "Translucent BSDF" = "Просвечивающий BSDF";
+"Transparency" = "Прозрачность";
 "Transparency Overlap" = "Перекрытие прозрачности";
 "Transparent" = "С прозрачностью";
 "Transparent BSDF" = "Прозрачный BSDF";

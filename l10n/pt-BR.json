@@ -2308,5 +2308,14 @@
  "Thou": "Milésimos de polegada",
  "Yards": "Jardas",
  "Closer zoom, finer grid": "Zoom mais próximo, grade mais fina",
- "Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show finer grid lines as you zoom in, and the grid's unit is under the view's name.": "Aproxime o zoom até 1 mm de um objeto ou afaste até 500 m. As visualizações frontal, superior e as demais visualizações retas mostram linhas de grade mais finas ao aproximar, e a unidade da grade aparece abaixo do nome da visualização."
+ "Zoom in to 1 mm from an object, or out to 500 m. Front, Top and the other straight views show finer grid lines as you zoom in, and the grid's unit is under the view's name.": "Aproxime o zoom até 1 mm de um objeto ou afaste até 500 m. As visualizações frontal, superior e as demais visualizações retas mostram linhas de grade mais finas ao aproximar, e a unidade da grade aparece abaixo do nome da visualização.",
+ "Attach an object to another, or to the camera": "Prender um objeto a outro ou à câmera",
+ "In {Object Mode}, tap the object, turn Shift on and tap the camera, or the object to follow, last.": "No {Object Mode}, toque no objeto, ligue Shift e toque por último na câmera ou no objeto que ele deve seguir.",
+ "Choose {Object ▸ Parent ▸ Object}. It now moves along with the last one you tapped.": "Escolha {Object ▸ Parent ▸ Object}. Agora ele se move junto com o último em que você tocou.",
+ "To detach it, select it and choose {Object ▸ Parent ▸ Clear and Keep Transformation}.": "Para soltar, selecione o objeto e escolha {Object ▸ Parent ▸ Clear and Keep Transformation}.",
+ "Make something see-through": "Deixar algo transparente",
+ "Select it and lower {Alpha} in {Properties ▸ Material}.": "Selecione o objeto e diminua {Alpha} em {Properties ▸ Material}.",
+ "In the same tab, open {Settings} and set {Render Method} to {Blended}.": "Na mesma aba, abra {Settings} e defina {Render Method} como {Blended}.",
+ "To see it, tap the … button and pick {Viewport Shading ▸ Rendered}.": "Para ver o resultado, toque no botão … e escolha {Viewport Shading ▸ Rendered}.",
+ "For a picture to model from, use {Add ▸ Image ▸ Reference...}. {Mesh Plane...} makes a flat object with the picture on it. Its picture shows in {Viewport Shading ▸ Material Preview} and {Rendered}.": "Para uma imagem que sirva de referência ao modelar, use {Add ▸ Image ▸ Reference...}. {Mesh Plane...} cria um objeto plano com a imagem. A imagem dele aparece em {Viewport Shading ▸ Material Preview} e {Rendered}."
 }
